@@ -21,9 +21,12 @@ import { coastalSunlight, createCoastalUniforms, createGeltingSky, type CoastalU
 import { buildMotorhomeFleet } from './motorhomeModels.ts';
 import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
 import {
+  CAMPGROUND_ENTRY,
   OSTSEESONNE_PLATZ_162_LOCAL,
   SANITAER_2_LOCAL,
   buildOstseesonneCampground,
+  campgroundElevationM,
+  gradeCampground,
 } from './ostseesonneCampground.ts';
 import { buildGeltingBirkCorridor } from './geltingBirkCorridor.ts';
 import { applySeaBreeze, createCoastalCrown } from './coastalVegetation.ts';
@@ -42,14 +45,19 @@ export const FALSHOFT_BASE_Y_M = -3.55; // Lighthouse plinth elevation relative 
 export const APPROACH_DIKE_CREST_OFFSET_M = 78.55; // Virtual dike crest above earthR so Falshöft base sits at +75.00 m (cleanly above z=15 Earth tiles at +70.08 m)
 export const GAMMELDAMM_PUMPHOUSE_LOCAL = { u: -68, z: 7.2 } as const; // Red-brick Schöpfwerk on Gammeldamm inland slope
 export const OSTSEESONNE_RECEPTION_LOCAL = { u: -34, z: 12.0 } as const; // Ostseesonne Anmeldung / Rezeption parallel to Ostsee & Deichweg
-export const OSTSEESONNE_SCHRANKE_LOCAL = { u: -36.5, z: 20.5 } as const; // Red-white campground barrier gate next to reception
+export const OSTSEESONNE_SCHRANKE_LOCAL = { u: CAMPGROUND_ENTRY.u, z: 20.5 } as const;
 export const BOAT_SLIP_RAMP_LOCAL = {
   u: -41.5,
   widthM: 3.8,
   startZ: 0.2,
   endZ: -17.5,
 } as const; // Concrete boat launch slip ramp ("Sliprampe") off Vorplatz before Fahrradgitter down into the Ostsee
-export const GELTING_ENTRANCE_VIEW_COAST = { u: -50.5, y: -0.08, z: 13.5 } as const; // Gammeldamm forecourt viewpoint facing entrance & Schranke
+const crownPathStartU = BOAT_SLIP_RAMP_LOCAL.u + BOAT_SLIP_RAMP_LOCAL.widthM / 2 + 0.45;
+const crownPathEndU = 105.2;
+const approachStartU = -54.75;
+const turnEndU = CAMPGROUND_ENTRY.u + CAMPGROUND_ENTRY.width / 2;
+const forecourt = { minU: -48.25, maxU: -21, minZ: 1.8, maxZ: CAMPGROUND_ENTRY.rampStartZ };
+export const GELTING_ENTRANCE_VIEW_COAST = { u: -46.5, y: 0.115, z: 10.5 } as const;
 export const GELTING_WALK_BOUNDS = {
   minU: -60,
   maxU: 360,
@@ -63,7 +71,7 @@ export const GELTING_STAND_SPOTS: Record<
   GeltingStandSpotId,
   { u: number; z: number; azDeg: number; elDeg: number }
 > = {
-  entrance: { u: -46.5, z: 10.5, azDeg: 148, elDeg: 2 },
+  entrance: { u: GELTING_ENTRANCE_VIEW_COAST.u, z: GELTING_ENTRANCE_VIEW_COAST.z, azDeg: 148, elDeg: 2 },
   dike: { u: 0, z: 0, azDeg: 308, elDeg: 2 },
   beach: { u: 185, z: -18.0, azDeg: 332, elDeg: 2 },
   pond: { u: 152.0, z: 5.4, azDeg: 204, elDeg: -15 },
@@ -603,7 +611,6 @@ function beachAccessHalfWidth(t: number): number {
 export function canGrowDikeGrass(u: number, z: number): boolean {
   if (z < -5.2 || z > 8.4) return false;
   if (u <= -21 && (z > -2.1 || Math.abs(u - BOAT_SLIP_RAMP_LOCAL.u) < BOAT_SLIP_RAMP_LOCAL.widthM / 2 + 0.4)) return false;
-  if (Math.abs(u + 9.5) < 0.86 && z >= 2.3) return false;
   const { benchU, benchZ } = SE_TRAMPELPFAD_BENCH_LOCAL;
   if (Math.abs(u - benchU) < 1.4 && Math.abs(z - benchZ) < 0.8) return false;
   const { rampStartU, rampEndU } = SE_BIG_BEACH_TRANSITION;
@@ -970,28 +977,6 @@ function createGravelPathTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createSignTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 96;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#e7dec9';
-  ctx.fillRect(0, 0, 256, 96);
-  ctx.strokeStyle = '#384b36';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(4, 4, 248, 88);
-  ctx.fillStyle = '#1f2e20';
-  ctx.font = 'bold 26px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('Gammeldamm', 128, 42);
-  ctx.font = '600 18px system-ui, sans-serif';
-  ctx.fillStyle = '#2d4f5c';
-  ctx.fillText('Geltinger Bucht · Deich', 128, 72);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 function createStrandkorbStripeTexture(navy: boolean): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 128;
@@ -1320,6 +1305,7 @@ function createBarrierStripeTexture(repeats = 12): THREE.CanvasTexture {
     ctx.fillRect(i * segW, 0, Math.ceil(segW + 1), 64);
   }
   const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 8;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -1480,22 +1466,52 @@ export function dikeElevationMeters(zCross: number): number {
   return -3.55 + Math.sin(zCross * 0.05) * 0.06;
 }
 
+function drivewayHeightM(z: number): number {
+  const t = THREE.MathUtils.smoothstep(z, CAMPGROUND_ENTRY.rampStartZ, CAMPGROUND_ENTRY.endZ);
+  return THREE.MathUtils.lerp(0.115, campgroundElevationM(z) + 0.065, t);
+}
+
+function approachHeightM(u: number, z: number): number {
+  const t = THREE.MathUtils.smoothstep(u, approachStartU, forecourt.minU);
+  return THREE.MathUtils.lerp(dikeElevationMeters(z) + 0.045, drivewayHeightM(0), t);
+}
+
+function geltingTerrainHeightM(u: number, z: number): number {
+  const coast = dikeElevationMeters(z);
+  if (z <= 2.4 || u <= -115 || u >= 140 || z >= 200) return coast;
+  // Only raise the campground side of the crest. Fade out before the pond and fields.
+  const weight = THREE.MathUtils.smoothstep(u, -115, -90)
+    * (1 - THREE.MathUtils.smoothstep(u, 127.5, 140))
+    * (1 - THREE.MathUtils.smoothstep(z, 172, 200));
+  const meadow = campgroundElevationM(z) * THREE.MathUtils.smoothstep(z, 2.4, 10.5);
+  let ground = THREE.MathUtils.lerp(coast, meadow, weight);
+
+  // Earth shoulders under the reception and driveway, also used by walkers and the dog.
+  const apronEdge = Math.max(forecourt.minU - u, u - forecourt.maxU, z - forecourt.maxZ);
+  const laneEdge = Math.abs(u - CAMPGROUND_ENTRY.u) - CAMPGROUND_ENTRY.width / 2;
+  if (apronEdge < 3) {
+    ground = THREE.MathUtils.lerp(0.075, ground, THREE.MathUtils.smoothstep(apronEdge, 0, 3));
+  }
+  if (laneEdge < 2 && z > forecourt.maxZ && z < CAMPGROUND_ENTRY.endZ) {
+    const shoulder = THREE.MathUtils.lerp(drivewayHeightM(z) - 0.065, meadow, THREE.MathUtils.smoothstep(laneEdge, 0, 2));
+    ground = Math.max(ground, shoulder);
+  }
+  return ground;
+}
+
 export function sampleGeltingWalkHeightM(u: number, z: number): number {
-  let y = dikeElevationMeters(z);
+  let y = geltingTerrainHeightM(u, z);
 
-  // Unified Vorhof slab (top at +0.105 m) + smooth Gammeldamm entry ramp
-  if (u >= -52 && u <= -21.0 && z >= -1.9 && z <= 22.8) {
-    y = Math.max(y, 0.105);
+  if ((u >= forecourt.minU && u <= forecourt.maxU && z >= forecourt.minZ && z <= forecourt.maxZ)
+    || (u >= forecourt.minU && u <= crownPathStartU && z >= -1.9 && z <= forecourt.minZ)) {
+    y = 0.105;
   }
-  if (u >= -54.8 && u <= -48.2 && z >= -2.1 && z <= 2.1) {
-    const t = THREE.MathUtils.clamp((u + 54.75) / 6.5, 0, 1);
-    y = Math.max(y, THREE.MathUtils.lerp(0.125, 0.106, t * t * (3 - 2 * t)));
+  if (u >= approachStartU && u <= turnEndU && Math.abs(z) <= forecourt.minZ) {
+    y = approachHeightM(u, z);
   }
 
-  // Sloped campground driveway passing under the Schranke from Vorhof down onto Campingplatz Ostseesonne
-  if (u >= -39.6 && u <= -33.4 && z >= 22.0 && z <= 40.0) {
-    const t = THREE.MathUtils.clamp((z - 22.0) / 18.0, 0, 1);
-    y = Math.max(y, THREE.MathUtils.lerp(0.105, -3.50, t * t * (3 - 2 * t)));
+  if (Math.abs(u - CAMPGROUND_ENTRY.u) <= CAMPGROUND_ENTRY.width / 2 && z >= 0 && z <= CAMPGROUND_ENTRY.endZ) {
+    y = drivewayHeightM(z);
   }
 
   // Boat launch slip ramp descending smoothly off the Vorplatz into the Ostsee
@@ -1537,8 +1553,8 @@ export function sampleGeltingWalkHeightM(u: number, z: number): number {
 }
 
 function promenadeHeightM(u: number, z: number): number {
-  if (u >= -21.2 && u <= 105.2 && Math.abs(z) <= 0.875) return 0.115;
-  if (u < -54.75 && Math.abs(z) <= 1.8) return dikeElevationMeters(z) + 0.045;
+  if (u >= crownPathStartU && u <= crownPathEndU && Math.abs(z) <= 0.875) return 0.115;
+  if (u < approachStartU && Math.abs(z) <= 1.8) return dikeElevationMeters(z) + 0.045;
   return sampleGeltingWalkHeightM(u, z);
 }
 
@@ -2515,23 +2531,36 @@ export class GeltingDikeScene {
     const widthZ = 14000;
     const outerSegments = lite ? 24 : 36;
     const inlandSegments = lite ? 32 : 48;
-    const segU = 176 + 2 * outerSegments;
-    const segZ = 68 + inlandSegments;
+    const along: number[] = [];
+    for (let i = -outerSegments; i <= 176 + outerSegments; i++) {
+      const u = i * 2.5 - 65;
+      along.push(i < 0 ? -65 - (-i / outerSegments) ** 3 * (lenU / 2 - 65)
+        : i > 176 ? 375 + ((i - 176) / outerSegments) ** 3 * (lenU / 2 - 375) : u);
+    }
+    for (const side of [-1, 1]) {
+      const edge = CAMPGROUND_ENTRY.u + side * CAMPGROUND_ENTRY.width / 2;
+      along.push(edge, edge + side, edge + side * 2);
+    }
+    along.push(-115, -90, forecourt.minU, forecourt.minU - 1.5, forecourt.maxU, forecourt.maxU + 1.5);
+    along.sort((a, b) => a - b);
+    const across: number[] = [];
+    for (let i = 0; i <= 68; i++) across.push(i < 4 ? -12 - (4 - i) * 3 : (i - 36) * 0.375);
+    // Resolve the shoulders of the entrance without subdividing the distant fields.
+    for (let z = forecourt.maxZ; z < CAMPGROUND_ENTRY.endZ; z += 1.5) across.push(z);
+    across.push(CAMPGROUND_ENTRY.endZ, 172, 200);
+    for (let i = 1; i <= inlandSegments; i++) across.push(12 + (i / inlandSegments) ** 3 * (widthZ - 12));
+    across.sort((a, b) => a - b);
+    const segU = along.length - 1;
+    const segZ = across.length - 1;
     const tPos: number[] = [];
     const tUv: number[] = [];
     const tCol: number[] = [];
     const turf = makePerm(481);
     const tIdx: number[] = [];
 
-    for (let iz = 0; iz <= segZ; iz++) {
-      const zCross = iz < 4 ? -12 - (4 - iz) * 3 :
-        iz <= 68 ? (iz - 36) * 0.375 : 12 + ((iz - 68) / inlandSegments) ** 3 * (widthZ - 12);
-      const y = dikeElevationMeters(zCross);
-      for (let iu = 0; iu <= segU; iu++) {
-        const u = (iu - outerSegments) * 2.5 - 65;
-        const edgeSpan = outerSegments * 2.5;
-        const uAlong = u < -65 ? -65 - ((-65 - u) / edgeSpan) ** 3 * (lenU / 2 - 65)
-          : u > 375 ? 375 + ((u - 375) / edgeSpan) ** 3 * (lenU / 2 - 375) : u;
+    for (const zCross of across) {
+      for (const uAlong of along) {
+        const y = geltingTerrainHeightM(uAlong, zCross);
         const tuft = fbm2D(uAlong / 98, zCross / 52, turf, 4, 8);
         const dry = THREE.MathUtils.smoothstep(tuft, 0.32, 0.76);
         tCol.push(0.55 + dry * 1.16, 0.72 + dry * 0.52, 0.67 + dry * 0.36);
@@ -2593,11 +2622,11 @@ export class GeltingDikeScene {
       polygonOffsetUnits: -2,
       opacity: 1,
     });
-    const crownPathLen = 126.4;
+    const crownPathLen = crownPathEndU - crownPathStartU;
     const crownPath = new THREE.Mesh(new THREE.PlaneGeometry(crownPathLen, 1.75), this.pathMat);
     crownPath.receiveShadow = true;
     crownPath.rotation.x = -Math.PI / 2;
-    crownPath.position.set(42.0, 0.115, 0.0); // Starts cleanly at Vorhof SE edge (u = -21.2) to left-curving SE Strandabgang (u = +105.2)
+    crownPath.position.set((crownPathStartU + crownPathEndU) / 2, 0.115, 0);
     crownPath.renderOrder = 3;
     this.coastGroup.add(crownPath);
 
@@ -2638,8 +2667,8 @@ export class GeltingDikeScene {
       this.wetSurfaces.push({ mat, dry: mat.color.clone(), roughness: mat.roughness });
     }
 
-    // Gammeldamm coastal road hugging the dike crown from Falshöft (u = -575) to Forecourt (u = -50)
-    const gdLen = 525;
+    // Gammeldamm coastal road hugging the dike crown from Falshöft to the forecourt
+    const gdLen = approachStartU + 575;
     const gdGeo = new THREE.PlaneGeometry(gdLen, 3.6, 1, 8);
     gdGeo.rotateX(-Math.PI / 2);
     const gdPos = gdGeo.attributes.position as THREE.BufferAttribute;
@@ -2650,90 +2679,54 @@ export class GeltingDikeScene {
     gdGeo.computeVertexNormals();
     const gammeldammRoad = new THREE.Mesh(gdGeo, asphaltRoadMat);
     gammeldammRoad.receiveShadow = true;
-    gammeldammRoad.position.set(-50 - gdLen * 0.5, 0, 0);
+    gammeldammRoad.position.set(approachStartU - gdLen * 0.5, 0, 0);
     gammeldammRoad.renderOrder = 3;
     this.coastGroup.add(gammeldammRoad);
 
-    // Sloped earthen embankment supporting the unified Vorhof (Vorplatz + Hütte + Op'n Diek at u = -52..-21.0, z = -1.9..22.8)
-    const fcU0 = -52;
-    const fcU1 = -21.0;
-    const fcZ0 = -1.9;
-    const fcZ1 = 22.8;
-    const fcTopY = 0.08;
-    const fcBotY = -3.70;
-    const skirt = 5.2;
-    const mVerts = [
-      fcU0, fcTopY, fcZ0,
-      fcU1, fcTopY, fcZ0,
-      fcU1, fcTopY, fcZ1,
-      fcU0, fcTopY, fcZ1,
-      fcU0 - skirt, fcBotY, fcZ0 - 2.0,
-      fcU1 + skirt, fcBotY, fcZ0 - 2.0,
-      fcU1 + skirt, fcBotY, fcZ1 + skirt,
-      fcU0 - skirt, fcBotY, fcZ1 + skirt,
-    ];
-    const mIndices = [
-      0, 3, 2, 0, 2, 1,
-      0, 1, 5, 0, 5, 4,
-      1, 2, 6, 1, 6, 5,
-      2, 3, 7, 2, 7, 6,
-      3, 0, 4, 3, 4, 7,
-    ];
-    const moundGeo = new THREE.BufferGeometry();
-    moundGeo.setAttribute('position', new THREE.Float32BufferAttribute(mVerts, 3));
-    const moundUv = mVerts.filter((_, i) => i % 3 !== 1).map((v) => v / 3.6);
-    moundGeo.setAttribute('uv', new THREE.Float32BufferAttribute(moundUv, 2));
-    moundGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(mVerts.length).fill(1), 3));
-    moundGeo.setIndex(mIndices);
-    moundGeo.computeVertexNormals();
-    const moundMesh = new THREE.Mesh(moundGeo, this.terrainMat);
-    moundMesh.receiveShadow = true;
-    moundMesh.renderOrder = 1;
-    this.coastGroup.add(moundMesh);
+    // Stop the paved approach just past the slipway; the gravel path continues past the hut.
+    for (const [u0, u1, z0, z1] of [
+      [forecourt.minU, crownPathStartU, -1.9, forecourt.minZ],
+      [forecourt.minU, forecourt.maxU, forecourt.minZ, forecourt.maxZ],
+    ]) {
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(u1 - u0, 0.18, z1 - z0), this.vorhofMat);
+      pad.receiveShadow = true;
+      pad.position.set((u0 + u1) / 2, 0.015, (z0 + z1) / 2);
+      pad.renderOrder = 2;
+      this.coastGroup.add(pad);
+    }
 
-    // Unified single-surface Vorhof slab cleanly above dike crest (top = +0.105 m, zero grass bleed-through)
-    const forecourtPad = new THREE.Mesh(
-      new THREE.BoxGeometry(fcU1 - fcU0, 0.18, fcZ1 - fcZ0),
-      this.vorhofMat
-    );
-    forecourtPad.receiveShadow = true;
-    forecourtPad.position.set((fcU0 + fcU1) * 0.5, 0.015, (fcZ0 + fcZ1) * 0.5);
-    forecourtPad.renderOrder = 2;
-    this.coastGroup.add(forecourtPad);
-
-    // Smooth entry ramp connecting Gammeldamm crest (u = -54.75, y = +0.125) flush onto the unified Vorhof (u = -48.25, y = +0.106)
-    const rampGeo = new THREE.PlaneGeometry(6.5, 4.2, 6, 1);
+    // Flatten the crowned road before the right-angle junction.
+    const rampGeo = new THREE.PlaneGeometry(turnEndU - approachStartU, forecourt.minZ * 2, 14, 8);
     rampGeo.rotateX(-Math.PI / 2);
-    const rPos = rampGeo.attributes.position as THREE.BufferAttribute;
+    rampGeo.translate((approachStartU + turnEndU) / 2, 0, 0);
+    const rPos = rampGeo.getAttribute('position');
+    const rUv = rampGeo.getAttribute('uv');
     for (let i = 0; i < rPos.count; i++) {
-      const rx = rPos.getX(i);
-      const t = THREE.MathUtils.clamp((rx + 3.25) / 6.5, 0, 1);
-      rPos.setY(i, THREE.MathUtils.lerp(0.125, 0.106, t * t * (3 - 2 * t)));
+      rPos.setY(i, approachHeightM(rPos.getX(i), rPos.getZ(i)));
+      rUv.setX(i, (rPos.getX(i) - approachStartU) / gdLen);
     }
     rampGeo.computeVertexNormals();
-    const forecourtRamp = new THREE.Mesh(rampGeo, this.vorhofMat);
+    const forecourtRamp = new THREE.Mesh(rampGeo, asphaltRoadMat);
     forecourtRamp.receiveShadow = true;
-    forecourtRamp.position.set(-51.5, 0, 0.0);
     forecourtRamp.renderOrder = 3;
     this.coastGroup.add(forecourtRamp);
 
-    // Sloped campground driveway passing under the Schranke in the SAME unified Vorhof surface down into Campingplatz Ostseesonne
-    const driveGeo = new THREE.PlaneGeometry(6.2, 18.0, 1, 12);
+    // Gammeldamm arrives along +U. Turn right (+Z) before the hut and pass under the boom.
+    const driveLen = CAMPGROUND_ENTRY.endZ - forecourt.minZ;
+    const driveGeo = new THREE.PlaneGeometry(CAMPGROUND_ENTRY.width, driveLen, 1, Math.ceil(driveLen));
     driveGeo.rotateX(-Math.PI / 2);
-    const dUv = driveGeo.attributes.uv as THREE.BufferAttribute;
-    for (let i = 0; i < dUv.count; i++) {
-      dUv.setXY(i, dUv.getX(i) * 0.25, dUv.getY(i) * 0.7);
-    }
-    const dPos = driveGeo.attributes.position as THREE.BufferAttribute;
+    driveGeo.translate(0, 0, forecourt.minZ + driveLen / 2);
+    const dUv = driveGeo.getAttribute('uv');
+    const dPos = driveGeo.getAttribute('position');
     for (let i = 0; i < dPos.count; i++) {
-      const dz = dPos.getZ(i);
-      const t = THREE.MathUtils.clamp((dz + 9.0) / 18.0, 0, 1);
-      dPos.setY(i, THREE.MathUtils.lerp(0.105, -3.50, t * t * (3 - 2 * t)));
+      const z = dPos.getZ(i);
+      dPos.setY(i, drivewayHeightM(z));
+      dUv.setXY(i, z / gdLen, dUv.getX(i));
     }
     driveGeo.computeVertexNormals();
-    const entranceDriveway = new THREE.Mesh(driveGeo, this.vorhofMat);
+    const entranceDriveway = new THREE.Mesh(driveGeo, asphaltRoadMat);
     entranceDriveway.receiveShadow = true;
-    entranceDriveway.position.set(-36.5, 0, 31.0);
+    entranceDriveway.position.x = CAMPGROUND_ENTRY.u;
     entranceDriveway.renderOrder = 3;
     this.coastGroup.add(entranceDriveway);
 
@@ -2755,7 +2748,8 @@ export class GeltingDikeScene {
     });
     this.solidMaterials.push(brickMat, corRoofMat);
     const pumpGroup = new THREE.Group();
-    pumpGroup.position.set(GAMMELDAMM_PUMPHOUSE_LOCAL.u, -3.55, GAMMELDAMM_PUMPHOUSE_LOCAL.z);
+    const pump = GAMMELDAMM_PUMPHOUSE_LOCAL;
+    pumpGroup.position.set(pump.u, geltingTerrainHeightM(pump.u, pump.z) - 0.22, pump.z);
     pumpGroup.rotation.y = 0.08;
     const pumpBody = new THREE.Mesh(new THREE.BoxGeometry(4.2, 3.8, 2.9), brickMat);
     pumpBody.castShadow = true;
@@ -2777,7 +2771,7 @@ export class GeltingDikeScene {
     pumpGroup.add(pumpBody, pumpRoof, pumpAnnex);
     this.coastGroup.add(pumpGroup);
 
-    // Wooden dike stairs leading down toward the campground meadow
+    // Timber used by the roadside bollards and the playground.
     this.fencePostMat = new THREE.MeshStandardMaterial({
       color: 0x5c4b3a,
       roughness: 0.92,
@@ -2793,30 +2787,6 @@ export class GeltingDikeScene {
       opacity: 1,
     });
     this.solidMaterials.push(this.fencePostMat, this.fenceRailMat);
-    const stairGeo = new THREE.BoxGeometry(1.4, 0.08, 0.36);
-    for (let sz = 2.6; sz <= 9.8; sz += 0.72) {
-      const step = new THREE.Mesh(stairGeo, this.fenceRailMat);
-      step.castShadow = true;
-      step.receiveShadow = true;
-      step.position.set(-9.5, dikeElevationMeters(sz) + 0.06, sz);
-      step.renderOrder = 2;
-      this.coastGroup.add(step);
-    }
-
-    // Small coastal wooden info sign on the dike shoulder
-    const signPost = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 1.35, 6), this.fencePostMat);
-    signPost.castShadow = true;
-    signPost.position.set(-4.6, 0.65, 2.05);
-    signPost.renderOrder = 2;
-    const signBoard = new THREE.Mesh(
-      new THREE.BoxGeometry(0.95, 0.36, 0.05),
-      new THREE.MeshStandardMaterial({ map: createSignTexture(), roughness: 0.8 })
-    );
-    signBoard.castShadow = true;
-    signBoard.position.set(-4.6, 1.25, 2.05);
-    signBoard.rotation.y = 0.25;
-    signBoard.renderOrder = 2;
-    this.coastGroup.add(signPost, signBoard);
 
     // 2c. Low weathered wooden bollards ONLY along the Gammeldamm Zufahrt NW of the Häuschen (none past u = -44)
     const zufahrtPosts: number[] = [];
@@ -2853,8 +2823,10 @@ export class GeltingDikeScene {
       depthWrite: false,
       opacity: 0.88,
     });
-    this.coastGroup.add(buildMotorhomeFleet(this.windowMat, this.solidMaterials));
-    this.coastGroup.add(
+    const campground = new THREE.Group();
+    gradeCampground(campground);
+    campground.add(
+      buildMotorhomeFleet(this.windowMat, this.solidMaterials),
       buildOstseesonneCampground({
         weather: this.weather,
         shrubCrowns: this.shrubCrowns,
@@ -2866,6 +2838,7 @@ export class GeltingDikeScene {
         solidMaterials: this.solidMaterials,
       })
     );
+    this.coastGroup.add(campground);
     this.coastGroup.add(
       buildGeltingBirkCorridor({
         terrain: terrainMesh,
@@ -3703,12 +3676,12 @@ export class GeltingDikeScene {
         if (growth < 0.21 + 0.15 * rnd()) continue;
         const height = (0.46 + 1.08 * growth) * (0.56 + rnd() * 0.8);
         const spread = 0.85 + rnd() * 0.8;
-        plant.position.set(u, dikeElevationMeters(z) - 0.014, z);
+        plant.position.set(u, geltingTerrainHeightM(u, z) - 0.014, z);
         plant.rotation.y = rnd() * Math.PI * 2;
         plant.scale.set(spread, height, spread);
         plant.updateMatrix();
         // Match the slope under the entire clump, including roots on the downhill side.
-        const slope = (dikeElevationMeters(z + 0.06) - dikeElevationMeters(z - 0.06)) / 0.12;
+        const slope = (geltingTerrainHeightM(u, z + 0.06) - geltingTerrainHeightM(u, z - 0.06)) / 0.12;
         const m = plant.matrix.elements;
         m[1] = m[2] * slope;
         m[9] = m[10] * slope;
@@ -6459,11 +6432,11 @@ export class GeltingDikeScene {
     const blockerReflectGeo = new THREE.CylinderGeometry(0.033, 0.033, 0.18, 6);
     blockerReflectGeo.rotateX(Math.PI / 2);
     for (const [bu, bzCenter] of [
-      [-33.3, 0.5],
-      [-31.9, -0.46],
+      [crownPathStartU + 0.45, 0.5],
+      [crownPathStartU + 1.85, -0.46],
     ] as const) {
       const frame = new THREE.Group();
-      frame.position.set(bu, 0.105, bzCenter);
+      frame.position.set(bu, 0.08, bzCenter);
       for (const zOff of [-0.66, 0.66]) {
         const post = new THREE.Mesh(blockerPostGeo, galvSteelMat);
         post.position.set(0, 0.5, zOff);
@@ -6491,7 +6464,6 @@ export class GeltingDikeScene {
     // Barrier Gate ("Schranke") across campground driveway on the inland flank of Reception
     const gate = new THREE.Group();
     gate.position.set(OSTSEESONNE_SCHRANKE_LOCAL.u, 0.105, OSTSEESONNE_SCHRANKE_LOCAL.z);
-    gate.rotation.y = Math.PI / 2 - 0.14;
 
     const catchPost = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.12, 0.14), barrierRedMat);
     catchPost.castShadow = true;
@@ -6504,15 +6476,15 @@ export class GeltingDikeScene {
     const boomArm = new THREE.Mesh(new THREE.BoxGeometry(6.95, 0.11, 0.07), stripeMat);
     boomArm.castShadow = true;
     boomArm.position.set(0.05, 0.96, 0);
-    const sign10Front = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.03, 18), speed10Mat);
-    sign10Front.rotation.x = Math.PI / 2;
+    const sign10Front = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.03, 32), speed10Mat);
+    sign10Front.rotation.set(Math.PI / 2, 0, -Math.PI / 2, 'ZXY');
     sign10Front.position.set(-0.45, 1.32, 0);
     gate.add(catchPost, pivotPost, counterWeight, boomArm, sign10Front);
     this.coastGroup.add(gate);
 
     // "Betreten des Platzes nur nach Anmeldung! ←" signpost with coastal boulders & shrubs
     const cautionGrp = new THREE.Group();
-    cautionGrp.position.set(-40.8, 0.105, 22.0);
+    cautionGrp.position.set(CAMPGROUND_ENTRY.u + 4.45, 0.105, 22.0);
     cautionGrp.rotation.y = Math.PI - 0.25;
     const cPost = new THREE.Mesh(new THREE.BoxGeometry(0.11, 1.65, 0.11), this.fencePostMat);
     cPost.castShadow = true;

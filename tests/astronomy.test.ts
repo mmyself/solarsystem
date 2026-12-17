@@ -84,6 +84,7 @@ import {
 import { LUNAR_LANDING_SITES } from '../src/scene/lunarSitesLayer.ts';
 import { OSTSEESONNE_MOTORHOMES } from '../src/scene/motorhomeModels.ts';
 import {
+  CAMPGROUND_ENTRY,
   CAMPGROUND_GRABEN_BRIDGES,
   CAMPGROUND_GRABEN_SEGMENTS,
   CAMPGROUND_GRABEN_WATER_Y,
@@ -93,6 +94,7 @@ import {
   DAUERSTELLPLATZ_PITCHES,
   OSTSEESONNE_PLATZ_162_LOCAL,
   SANITAER_2_LOCAL,
+  gradeCampground,
 } from '../src/scene/ostseesonneCampground.ts';
 import {
   BIRK_CORRIDOR_ROADS,
@@ -1488,12 +1490,6 @@ test('Spacecraft fleet catalog (18 probes), L2/Comet/Didymos metadata, and Mars 
   assert.ok(Number.isFinite(hOrigin) && Math.abs(hOrigin) < 0.05);
   assert.ok(Number.isFinite(hNear) && Math.abs(hNear) < 1.5);
   assert.ok(Number.isFinite(hRim) && hRim > 20, `Expected elevated crater rim, got ${hRim}`);
-
-  const dCrest = dikeHeightAtEnuXZ(0, 0);
-  const dSeaward = dikeHeightAtEnuXZ(0, -18);
-  const dInland = dikeHeightAtEnuXZ(0, 18);
-  assert.ok(Math.abs(dCrest - 0.08) < 1e-4, `Expected dike crest 0.08m, got ${dCrest}`);
-  assert.ok(dSeaward < -3.0 && dInland < -2.0, `Expected slopes down both sides: sea=${dSeaward}, inland=${dInland}`);
 });
 
 test('Andromeda (M31) Gelting evening sky position and PA = 35 deg orientation match astronomical coordinates', () => {
@@ -1694,12 +1690,12 @@ test('Gelting Baltic horizon shows thin Denmark (North), delicate Ærø (East), 
   }
 });
 
-test('Dike grass keeps the road, stairs, bench and both branches of the beach fork clear', () => {
+test('Dike grass reclaims the former stairs but keeps the road, bench and beach fork clear', () => {
   assert.ok(canGrowDikeGrass(0, -1.3));
   assert.ok(canGrowDikeGrass(0, 3));
   assert.ok(canGrowDikeGrass(150, -2));
   assert.ok(!canGrowDikeGrass(0, 0.7));
-  assert.ok(!canGrowDikeGrass(-9.5, 3));
+  assert.ok(canGrowDikeGrass(-9.5, 3));
   assert.ok(!canGrowDikeGrass(-34, 4));
   assert.ok(!canGrowDikeGrass(BOAT_SLIP_RAMP_LOCAL.u, -3));
   assert.ok(!canGrowDikeGrass(SE_TRAMPELPFAD_BENCH_LOCAL.benchU, SE_TRAMPELPFAD_BENCH_LOCAL.benchZ));
@@ -1832,6 +1828,11 @@ function distToSeg(px: number, pz: number, s: { u0: number; z0: number; u1: numb
 
 test('Campingplatz Ostseesonne: the alder and willow row crosses the meadows without blocking lanes or pitches', () => {
   const row = CAMPGROUND_TREE_ROW;
+  const hedge = DAUERSTELLPLATZ_PITCHES.filter(p => p.zoneId === 'mittlere-hecken-reihe');
+  for (const pitch of hedge) {
+    assert.ok(row.some(([u, z]) => Math.abs(u - pitch.u) < 4 && Math.abs(z - (pitch.z - 4.5)) < 1),
+      `Missing tree beside the hedge at pitch ${pitch.id}`);
+  }
   assert.deepEqual(new Set(row.map(t => t[3])), new Set(['alder', 'willow']));
   assert.ok(row[0][0] < -35 && row[row.length - 1][0] > 100);
   for (const [i, [u, z]] of row.entries()) {
@@ -2001,7 +2002,7 @@ test('Baltic harbor porpoises (Schweinswale) and plunge-diving tern (Seeschwalbe
 
 test('Gelting walkable surface follows Vorhof, boat slip ramp, dike crest, and SE beach with waterline & Hütte collision', () => {
   assert.ok(GELTING_WALK_BOUNDS.minU <= -55 && GELTING_WALK_BOUNDS.maxU >= 250);
-  assert.equal(sampleGeltingWalkHeightM(-45, 10), 0.105);
+  assert.equal(sampleGeltingWalkHeightM(-39, 10), 0.105);
   assert.ok(Math.abs(sampleGeltingWalkHeightM(0, 0) - 0.08) < 1e-4);
   assert.ok(sampleGeltingWalkHeightM(-41.5, -10) < -2.5, 'Slip ramp should descend smoothly toward Ostsee');
   const beachPt = sampleGeltingWalkHeightM(GELTING_STAND_SPOTS.beach.u, GELTING_STAND_SPOTS.beach.z);
@@ -2136,7 +2137,7 @@ test('Gelting promenade turns stay clear of barriers and keep the gait continuou
       if (activity === 'walk') {
         assert.ok(pose.u > -31 && pose.u < 105 && Math.abs(pose.z) < 0.875);
       } else {
-        assert.ok(pose.u < -34.5 && Math.abs(pose.z) < 1.8);
+        assert.ok(pose.u < CAMPGROUND_ENTRY.u - CAMPGROUND_ENTRY.width / 2 - 1 && Math.abs(pose.z) < 1.8);
       }
       if (du < 0) turned = true;
       prev = pose;
@@ -3238,6 +3239,45 @@ test('Grey Heron far lateral landing onto shore, wading into lily-pad pond, 3/4-
   }
 });
 
+test('Ostseesonne slopes from one metre below the crest to Platz 162 without changing the seaward face', () => {
+  const group = new THREE.Group();
+  gradeCampground(group);
+  const crest = dikeHeightAtEnuXZ(0, 0);
+  assert.ok(Math.abs(crest - 0.08) < 1e-4);
+  assert.ok(dikeHeightAtEnuXZ(0, -18) < -3);
+  assert.ok(Math.abs(crest - dikeHeightAtEnuXZ(0, 18) - 1) < 0.1);
+  assert.ok(Math.abs(crest - sampleGeltingWalkHeightM(0, 14) - 1) < 0.1);
+  assert.equal(sampleGeltingWalkHeightM(0, -9), sampleGeltingWalkHeightM(-150, -9));
+  assert.equal(sampleGeltingWalkHeightM(0, -5), sampleGeltingWalkHeightM(152, -5));
+  assert.ok(sampleGeltingWalkHeightM(152, 10.5) < -3.5);
+  let previous = crest;
+  for (const z of [14, 40, 82, 110, OSTSEESONNE_PLATZ_162_LOCAL.standZ]) {
+    const foot = group.localToWorld(new THREE.Vector3(OSTSEESONNE_PLATZ_162_LOCAL.standU, -3.55, z));
+    const y = sampleGeltingWalkHeightM(foot.x, z);
+    assert.ok(y < previous && Math.abs(foot.y - y) < 1e-6);
+    assert.equal(foot.z, z);
+    previous = y;
+  }
+  assert.ok(Math.abs(previous + 3.55) < 1e-6);
+});
+
+test('The right turn before reception runs straight through the barrier to the campground road', () => {
+  const { u, width, endZ } = CAMPGROUND_ENTRY;
+  const main = CAMPGROUND_ROADS.find(r => r.id === 'hauptweg-asphalt')!;
+  assert.equal(main.u0, OSTSEESONNE_SCHRANKE_LOCAL.u);
+  assert.equal(main.z0, endZ);
+  assert.ok(u + width / 2 < -37.8);
+  let last = sampleGeltingWalkHeightM(u, 0);
+  for (let z = 0; z <= endZ; z += 0.25) {
+    const pos = clampGeltingWalkPosition(u, z);
+    assert.equal(pos.u, u);
+    assert.equal(pos.z, z);
+    assert.ok(pos.y <= last + 1e-6 && last - pos.y < 0.05);
+    last = pos.y;
+  }
+  assert.ok(Math.abs(last - sampleGeltingWalkHeightM(u, endZ + 0.1)) < 0.08);
+});
+
 test('Campingplatz Ostseesonne structure: Wege, Wiesen vs Dauerstellplätze, Sanitär II & Platz 162', () => {
   // 1. Road network covers asphalt Hauptweg, gravel cross/longitudinal lanes & meadow spurs
   assert.ok(CAMPGROUND_ROADS.length >= 12, `Expected >= 12 road segments, got ${CAMPGROUND_ROADS.length}`);
@@ -3273,10 +3313,7 @@ test('Campingplatz Ostseesonne structure: Wege, Wiesen vs Dauerstellplätze, San
     }
   }
 
-  // 4. Walkable campground navigation: Schranke ramp descent, Platz 162 stand spot & Sanitär II collision
-  const rampMidY = sampleGeltingWalkHeightM(-36.5, 31.0);
-  assert.ok(rampMidY > -2.5 && rampMidY < -0.5, `Expected mid-ramp height around -1.7 m, got ${rampMidY}`);
-
+  // 4. Walkable campground navigation: Platz 162 stand spot & Sanitär II collision
   const p162Stand = clampGeltingWalkPosition(GELTING_STAND_SPOTS.platz162.u, GELTING_STAND_SPOTS.platz162.z);
   assert.ok(
     Math.hypot(p162Stand.u - GELTING_STAND_SPOTS.platz162.u, p162Stand.z - GELTING_STAND_SPOTS.platz162.z) < 1e-4,

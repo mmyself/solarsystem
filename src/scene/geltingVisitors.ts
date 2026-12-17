@@ -6,7 +6,7 @@ const TAU = Math.PI * 2;
 // wider asphalt, with enough room for both wheels to turn back at the forecourt.
 const routes = {
   walk: { start: -27, end: 100, radius: 0.48, speed: 1.22, turnSpeed: 0.62 },
-  ride: { start: -138, end: -37, radius: 1.25, speed: 4.1, turnSpeed: 1.7 },
+  ride: { start: -138, end: -49, radius: 1.25, speed: 4.1, turnSpeed: 1.7 },
 };
 type Activity = keyof typeof routes | 'sit';
 

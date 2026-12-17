@@ -57,7 +57,7 @@ export interface CampgroundGrabenBridge {
   yawRad: number;
 }
 
-/** Water surface height of the perimeter Graben (above terrain undulations with earth berms framing the channel). */
+/** Local water surface before the campground's inland grade is applied. */
 export const CAMPGROUND_GRABEN_WATER_Y = -3.425;
 
 /**
@@ -92,6 +92,24 @@ export const OSTSEESONNE_PLATZ_162_LOCAL = {
   standElDeg: -4,
 } as const;
 
+const campgroundBaseY = -3.55;
+const grade = (-1 - campgroundBaseY) / (OSTSEESONNE_PLATZ_162_LOCAL.standZ - 14);
+
+export function campgroundElevationM(z: number): number {
+  return campgroundBaseY + (OSTSEESONNE_PLATZ_162_LOCAL.standZ - z) * grade;
+}
+
+// Shear only Y: all road ends, wheel contacts and planted roots follow the same
+// plane as the walk surface, without tilting the tree trunks or shifting the plan.
+export function gradeCampground(group: THREE.Group): void {
+  group.matrixAutoUpdate = false;
+  group.matrix.makeShear(0, 0, 0, 0, 0, -grade);
+  group.matrix.setPosition(0, campgroundElevationM(0) - campgroundBaseY, 0);
+  group.matrixWorldNeedsUpdate = true;
+}
+
+export const CAMPGROUND_ENTRY = { u: -43.5, width: 6.2, rampStartZ: 22.8, endZ: 39 } as const;
+
 export const SANITAER_2_LOCAL = {
   u: 55.0,
   z: 58.0,
@@ -104,7 +122,7 @@ export const SANITAER_2_LOCAL = {
  * and Esri World Imagery. Coordinates are in GeltingDikeScene.coastGroup meters.
  */
 export const CAMPGROUND_ROADS: readonly CampgroundRoadSegment[] = [
-  { id: 'hauptweg-asphalt', label: 'Zufahrt & Hauptweg (Schranke → Sanitär II)', surface: 'asphalt', u0: -36.5, z0: 39.0, u1: 49.0, z1: 42.0, widthM: 4.6 },
+  { id: 'hauptweg-asphalt', label: 'Zufahrt & Hauptweg (Schranke → Sanitär II)', surface: 'asphalt', u0: CAMPGROUND_ENTRY.u, z0: CAMPGROUND_ENTRY.endZ, u1: 49.0, z1: 42.0, widthM: 4.6 },
   { id: 'querweg-1-nw', label: 'Querweg West (Plätze 105–147)', surface: 'gravel', u0: -39.0, z0: 39.0, u1: -39.0, z1: 136.0, widthM: 3.4 },
   { id: 'querweg-2-mitte', label: 'Querweg Mitte (an Platz 162 vorbei)', surface: 'gravel', u0: -4.0, z0: 40.5, u1: -4.0, z1: 136.0, widthM: 3.4 },
   { id: 'querweg-3-sanitaer', label: 'Querweg Ost (Sanitär II → 121–170)', surface: 'gravel', u0: 48.5, z0: 42.0, u1: 48.5, z1: 136.0, widthM: 3.4 },
@@ -145,14 +163,16 @@ export const CAMPGROUND_ZONES: readonly CampgroundZoneSpec[] = [
   { id: 'sportfeld-f', label: 'Sportfeld (F) & Tischtennis (E)', kind: 'sportfeld', minU: -76, maxU: -48, minZ: 18, maxZ: 46 },
 ];
 
-// The tree line crosses the meadow just seaward of pitches 111–120, with gaps at the access lanes.
+// Follow the seaward face of the hedge at z = 83, leaving the cross lanes open.
 export const CAMPGROUND_TREE_ROW: readonly [u: number, z: number, height: number, species: 'alder' | 'willow'][] = [
-  [-44, 74, 3.2, 'alder'], [-34, 77, 3.6, 'alder'], [-27, 78, 3.3, 'willow'],
-  [-17, 79, 3.8, 'alder'], [-10, 78, 3.4, 'alder'], [2, 78, 3.2, 'willow'],
-  [11, 79, 3.9, 'alder'], [18, 78, 3.6, 'alder'], [27, 79, 3.5, 'willow'],
-  [36, 78, 3.7, 'alder'], [43, 78, 3.2, 'willow'], [54, 80, 3.6, 'alder'],
-  [61, 80, 3.4, 'alder'], [72, 80, 3.3, 'willow'], [82, 80, 3.8, 'alder'],
-  [89, 79, 3.4, 'alder'], [99, 79, 3.2, 'willow'], [109, 79, 3.6, 'alder'],
+  [-44, 82.2, 3.2, 'alder'], [-34, 82.5, 3.6, 'alder'], [-29, 82.4, 3.3, 'willow'],
+  [-24, 82.6, 3.5, 'alder'], [-19, 82.3, 3.8, 'alder'], [-14, 82.5, 3.2, 'willow'],
+  [-9, 82.4, 3.4, 'alder'], [1, 82.6, 3.2, 'willow'], [6, 82.3, 3.7, 'alder'],
+  [11, 82.5, 3.9, 'alder'], [17, 82.3, 3.6, 'alder'], [22, 82.4, 3.4, 'willow'],
+  [27, 82.5, 3.5, 'willow'], [32, 82.6, 3.2, 'alder'], [37, 82.4, 3.7, 'alder'],
+  [43, 82.5, 3.2, 'willow'], [52, 82.4, 3.6, 'alder'],
+  [61, 82.3, 3.4, 'alder'], [72, 82.5, 3.3, 'willow'], [82, 82.4, 3.8, 'alder'],
+  [89, 82.3, 3.4, 'alder'], [99, 82.5, 3.2, 'willow'], [110, 82.4, 3.6, 'alder'],
 ];
 
 /**
@@ -373,7 +393,7 @@ export function buildOstseesonneCampground(
   params: OstseesonneCampgroundBuildParams
 ): THREE.Group {
   const root = new THREE.Group();
-  const baseY = -3.55;
+  const baseY = campgroundBaseY;
 
   // 1. Materials (matching existing coastal & photo palette)
   const wieseMat = new THREE.MeshStandardMaterial({
@@ -1012,7 +1032,7 @@ export function buildOstseesonneCampground(
   }
   treeCoords.push(
     [-32, 92, 3.1], [-14, 92, 3.2], [10, 92, 3.1], [32, 92, 3.3],
-    [-40, 44, 3.1], [-19, 34, 3.1], [34, 34, 3.2], [54, 38, 3.3],
+    [-35, 44, 3.1], [-19, 34, 3.1], [34, 34, 3.2], [54, 38, 3.3],
     [-33, 59, 3.6], [-21, 61, 3.5], [3, 61, 3.4], [19, 63, 3.2], [42, 62, 3.6],
     [-33, 116, 3.6], [-21, 117, 3.7], [-9, 112, 3.3],
     [62, 93, 3.4], [88, 96, 3.6], [112, 112, 3.8],
