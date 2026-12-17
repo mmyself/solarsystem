@@ -2,23 +2,27 @@ import './style.css';
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { getBodyLiveInfo, getGalacticToSceneMatrix } from './astronomy/ephemeris.ts';
 import {
   GELTING_DIKE_LOCATION,
+  computeGeltingSunsetView,
   computeLocalEnuFrame,
   computeSunAltitudeDeg,
   computeTodayDayDate,
   computeTonightNightDate,
 } from './astronomy/groundObserver.ts';
 import { CosmicSoundscape } from './audio/soundscape.ts';
+import { weatherModes } from './scene/coastalWeather.ts';
 import { CameraController, type Selection, type SpaceDomain } from './controls/cameraController.ts';
 import { CosmicJourneyController, type JourneyStage } from './controls/cosmicJourney.ts';
 import {
   computeHandoffVeilColors,
   computeInterstellarParallaxVec,
   computeInterstellarSkyOptics,
+  geltingApproachEyeMeters,
 } from './controls/flightMath.ts';
 import { ScaleMode, ScaleSystem } from './core/scaleSystem.ts';
 import { NEBULA_KIND_LABELS } from './data/nebulaeData.ts';
@@ -167,6 +171,27 @@ let approachFalshoftGroup: THREE.Group | null = null;
 const approachUpAxis = new THREE.Vector3(0, 1, 0);
 const approachHeadingQuat = new THREE.Quaternion().setFromAxisAngle(approachUpAxis, DIKE_HEADING_OFFSET_RAD);
 const tmpApproachFalshoftOff = new THREE.Vector3();
+const coastalCamera = new THREE.PerspectiveCamera(50, 1, 0.25, 250_000);
+let approachFrame: THREE.FramebufferTexture | null = null;
+const approachMaterial = new THREE.ShaderMaterial({
+  uniforms: { mapFrame: { value: null }, landscapeMix: { value: 0 } },
+  depthTest: false, depthWrite: false, transparent: true, toneMapped: false,
+  vertexShader: `
+    varying vec2 screenUv;
+    void main() {
+      screenUv = uv;
+      gl_Position = vec4(position.xy, 0.0, 1.0);
+    }`,
+  fragmentShader: `
+    uniform sampler2D mapFrame;
+    uniform float landscapeMix;
+    varying vec2 screenUv;
+    void main() {
+      float reveal = smoothstep(0.0, 1.0, landscapeMix * 1.35 - 0.35 * (1.0 - screenUv.y));
+      gl_FragColor = vec4(texture2D(mapFrame, screenUv).rgb, 1.0 - reveal);
+    }`,
+});
+const approachQuad = new FullScreenQuad(approachMaterial);
 const marsSurfaceScene = new MarsSurfaceScene(renderer);
 const interstellarScene = new InterstellarScene();
 const warpStreaks = new WarpStreaks();
@@ -208,7 +233,7 @@ let nebulaeVisible = true;
 let gridVisible = true;
 let lastSelection: Selection = null;
 let dikeNightBaseMs: number | null = null;
-let dikeSkyMode: 'day' | 'night' | 'live' = 'day';
+let dikeSkyMode: 'day' | 'sunset' | 'night' | 'live' = 'day';
 let xrGroundSite: 'none' | 'gelting' | 'mars' = 'none';
 let smoothSimTimeTransition: {
   startMs: number;
@@ -239,6 +264,18 @@ function shiftToGeltingDaySky(smoothDurationSec = 0): void {
   dikeNightBaseMs = targetMs;
   simTimeMs = targetMs;
   dikeSkyMode = 'day';
+}
+
+function shiftToGeltingSunset(): void {
+  const view = computeGeltingSunsetView(new Date(simTimeMs));
+  smoothSimTimeTransition = null;
+  dikeNightBaseMs = simTimeMs = view.date.getTime();
+  dikeSkyMode = 'sunset';
+  if (!xrManager.inXr) {
+    const az = THREE.MathUtils.radToDeg(cameraCtrl.groundAzRad);
+    const delta = THREE.MathUtils.euclideanModulo(view.azDeg - az + 180, 360) - 180;
+    cameraCtrl.panGroundView(az + delta, 6);
+  }
 }
 
 function shiftToGeltingNightSky(): void {
@@ -721,7 +758,7 @@ const hud = new Hud({
   onLandGeltingDike: () => {
     journeyCtrl.stop();
     shiftToGeltingDaySky(4.5);
-    cameraCtrl.landOnGeltingDike(24.0);
+    cameraCtrl.landOnGeltingDike(31.0);
   },
   onLaunchFromDike: () => {
     journeyCtrl.stop();
@@ -730,6 +767,8 @@ const hud = new Hud({
   onDikeDayMode: () => {
     shiftToGeltingDaySky();
   },
+  onDikeSunsetMode: shiftToGeltingSunset,
+  onDikeWeather: (mode) => geltingDikeScene.forecast.select(mode),
   onDikeNightMode: () => {
     shiftToGeltingNightSky();
   },
@@ -1065,6 +1104,11 @@ const xrManager: XRManager = new XRManager(
     onDikeDayMode: () => {
       shiftToGeltingDaySky();
     },
+    onDikeSunsetMode: shiftToGeltingSunset,
+    onCycleDikeWeather: () => {
+      const forecast = geltingDikeScene.forecast;
+      forecast.select(weatherModes[(weatherModes.indexOf(forecast.mode) + 1) % weatherModes.length]);
+    },
     onDikeNightMode: () => {
       shiftToGeltingNightSky();
     },
@@ -1134,6 +1178,7 @@ const xrManager: XRManager = new XRManager(
         journeyStageIndex: snap.stageIndex,
         journeyLabel: `${snap.stage.shortLabel}`,
         dikeAurora: geltingDikeScene.isAuroraEnabled(),
+        dikeWeather: geltingDikeScene.forecast.label,
         dikeSkyMode,
         marsSunset: marsSurfaceScene.isSunsetMode(),
         timeFactorLabel: getTimeFactorLabel(timeFactor),
@@ -1458,7 +1503,7 @@ renderer.setAnimationLoop(() => {
     journeyCtrl.update(dt);
     // Prewarm destination 1:1 scene during Phase 1 descent so handoff has zero shader/texture stall
     if (cameraCtrl.groundMode === 'landing') {
-      if (cameraCtrl.groundSite === 'gelting') geltingDikeScene.ensureInitialized();
+      if (cameraCtrl.groundSite === 'gelting') geltingDikeScene.ensureInitialized(qualityPreset === 'quest');
       else if (cameraCtrl.groundSite === 'mars') marsSurfaceScene.ensureInitialized();
     }
   }
@@ -1480,6 +1525,7 @@ renderer.setAnimationLoop(() => {
 
   const approachAltKm =
     domain === 'solar-system' && !xrManager.inXr ? cameraCtrl.getGeltingApproachAltitudeKm() : null;
+  const landscapeMix = approachAltKm !== null ? cameraCtrl.geltingLandscapeMix : 0;
   if (earthBody && approachAltKm !== null && approachAltKm < 12.0 && geltingMix < 0.015) {
     if (!approachFalshoftGroup) {
       approachFalshoftGroup = createApproachFalshoftLighthouseGroup(undefined, true);
@@ -1491,6 +1537,14 @@ renderer.setAnimationLoop(() => {
       earthBody.mesh.quaternion
     );
     const meterToSolar = Math.max(0.015, earthBody.currentRadius) / 6_371_000;
+    if (landscapeMix > 0) {
+      // Same eye and viewing direction, but measured in metres relative to the virtual dike crest.
+      geltingApproachEyeMeters(camera.position, enu.up, Math.max(0.015, earthBody.currentRadius), coastalCamera.position);
+      coastalCamera.quaternion.copy(camera.quaternion);
+      coastalCamera.fov = camera.fov;
+      coastalCamera.aspect = camera.aspect;
+      coastalCamera.updateProjectionMatrix();
+    }
     // Align virtual dike crest (+78.55 m) + lighthouse plinth (-3.55 m) = +75.00 m above earthR (cleanly atop z=15 tiles at +70.08 m)
     const surfaceR =
       earthBody.currentRadius + (APPROACH_DIKE_CREST_OFFSET_M + FALSHOFT_BASE_Y_M) * meterToSolar;
@@ -1517,15 +1571,18 @@ renderer.setAnimationLoop(() => {
   const showGround = showGelting || showMars;
 
   let geltingSky = null;
-  if (showGelting && earthBody) {
+  if ((showGelting || landscapeMix > 0) && earthBody) {
     geltingSky = geltingDikeScene.update(
       elapsed,
       simDate,
       earthBody.mesh.quaternion,
-      geltingMix,
+      landscapeMix > 0 ? 1 : geltingMix,
       solarScene.issElements,
-      cameraCtrl.getGeltingStandCoastPos()
+      cameraCtrl.getGeltingStandCoastPos(),
+      xrManager.inXr || qualityPreset === 'quest',
+      xrManager.inXr ? undefined : landscapeMix > 0 ? coastalCamera.position : camera.position
     );
+    if (landscapeMix > 0) geltingDikeScene.group.visible = false;
   } else {
     geltingDikeScene.group.visible = false;
   }
@@ -1624,13 +1681,10 @@ renderer.setAnimationLoop(() => {
     }
   }
   warpStreaks.update(dt, camWorldPos, cameraCtrl.travelDirection, cameraCtrl.warpIntensity, xrManager.inXr);
-  const soundMode =
-    !xrManager.inXr && cameraCtrl.groundMix > 0.25
-      ? cameraCtrl.groundSite === 'mars'
-        ? 'mars'
-        : 'dike'
-      : 'space';
-  soundscape.setContext(soundMode, Math.min(1, cameraCtrl.warpIntensity), dt);
+  const soundMode = showGelting && geltingMix > 0.25 ? 'dike'
+    : !xrManager.inXr && showMars && marsMix > 0.25 ? 'mars' : 'space';
+  soundscape.setContext(soundMode, Math.min(1, cameraCtrl.warpIntensity), dt,
+    soundscape.enabled && soundMode === 'dike' ? geltingDikeScene.coastalListener(camera) : undefined);
 
   uiTimer += dt;
   if (uiTimer >= 0.2) {
@@ -1653,7 +1707,9 @@ renderer.setAnimationLoop(() => {
     hud.updateGroundTelemetry(
       cameraCtrl.getGroundTelemetry(),
       groundSunAlt,
-      simDate
+      simDate,
+      geltingDikeScene.forecast.mode,
+      geltingDikeScene.forecast.label
     );
   }
 
@@ -1693,6 +1749,30 @@ renderer.setAnimationLoop(() => {
     renderer.render(scene, camera);
   } else {
     ensureComposer().render();
+  }
+
+  if (landscapeMix > 0) {
+    // Blend two live, already tone-mapped views. Never share depth between orbital and metre scales.
+    renderer.getDrawingBufferSize(drawBufSize);
+    if (approachFrame?.image.width !== drawBufSize.x || approachFrame.image.height !== drawBufSize.y) {
+      approachFrame?.dispose();
+      approachFrame = new THREE.FramebufferTexture(drawBufSize.x, drawBufSize.y);
+      approachMaterial.uniforms.mapFrame.value = approachFrame;
+    }
+    renderer.copyFramebufferToTexture(approachFrame);
+    approachMaterial.uniforms.landscapeMix.value = landscapeMix;
+    solarScene.solarRoot.visible = sunPoint.visible = beltAmbient.visible = false;
+    geltingDikeScene.group.visible = true;
+    skyDome.update(coastalCamera.position);
+    renderer.render(scene, coastalCamera);
+    renderer.autoClear = false;
+    approachQuad.render(renderer);
+    renderer.autoClear = true;
+    geltingDikeScene.group.visible = false;
+    solarScene.solarRoot.visible = sunPoint.visible = beltAmbient.visible = true;
+  } else if (approachFrame) {
+    approachFrame.dispose();
+    approachFrame = approachMaterial.uniforms.mapFrame.value = null;
   }
 
   if (timerExt && activeQuery) {

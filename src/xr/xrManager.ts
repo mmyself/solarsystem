@@ -33,7 +33,9 @@ export interface XrCallbacks {
   onTogglePause: () => void;
   onToggleLightPulse: () => void;
   onToggleDikeAurora: () => boolean;
+  onCycleDikeWeather: () => void;
   onDikeDayMode: () => void;
+  onDikeSunsetMode: () => void;
   onDikeNightMode: () => void;
   onDikeLiveMode: () => void;
   onSetMarsSunset: (sunset: boolean) => void;
@@ -63,7 +65,8 @@ export interface XrCallbacks {
     journeyStageIndex: number;
     journeyLabel: string;
     dikeAurora: boolean;
-    dikeSkyMode: 'day' | 'night' | 'live';
+    dikeSkyMode: 'day' | 'sunset' | 'night' | 'live';
+    dikeWeather: string;
     marsSunset: boolean;
     timeFactorLabel: string;
     info: XrInfoSummary | null;
@@ -607,6 +610,10 @@ export class XRManager {
       this.callbacks.onToggleDikeAurora();
     } else if (id === 'ground:dike-day') {
       this.callbacks.onDikeDayMode();
+    } else if (id === 'ground:dike-sunset') {
+      this.callbacks.onDikeSunsetMode();
+    } else if (id === 'ground:dike-weather') {
+      this.callbacks.onCycleDikeWeather();
     } else if (id === 'ground:dike-night') {
       this.callbacks.onDikeNightMode();
     } else if (id === 'ground:dike-live') {

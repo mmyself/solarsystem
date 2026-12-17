@@ -1,0 +1,110 @@
+import * as THREE from 'three';
+import type { CoastalUniforms } from '../shaders/geltingSky.ts';
+import { makeRandom } from './proceduralTextures.ts';
+
+// Deform in the planting frame, not along each randomly rotated plant's local axes.
+export function applySeaBreeze(
+  material: THREE.MeshStandardMaterial,
+  weather: CoastalUniforms,
+  shortGrass = false
+): void {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uWind = weather.uWind;
+    shader.uniforms.uConditions = weather.uConditions;
+    shader.uniforms.uLite = weather.uLite;
+    shader.uniforms.uShortGrass = { value: shortGrass };
+    shader.vertexShader = /* glsl */ `
+      uniform vec2 uWind;
+      uniform vec4 uConditions;
+      uniform bool uLite;
+      uniform bool uShortGrass;
+    ` + shader.vertexShader.replace('#include <begin_vertex>', /* glsl */ `
+      #include <begin_vertex>
+      vec3 root = instanceMatrix[3].xyz;
+      vec2 phase = root.xz + uWind;
+      float gust = 0.58 + 0.27 * sin(dot(phase, vec2(0.52, 0.38)))
+                 + 0.15 * sin(dot(phase, vec2(-0.83, 1.15)));
+      float flex = max(position.y, 0.0);
+      if (uShortGrass) {
+        float distanceM = length((modelViewMatrix * vec4(root, 1.0)).xyz);
+        float rangeM = uLite ? 10.0 : 23.0;
+        transformed.y -= 0.21 * smoothstep(rangeM * 0.6, rangeM, distanceM);
+      }
+      vec3 bend = vec3(0.31, 0.0, 0.95) * gust * flex * (uShortGrass ? 0.42 : 0.15);
+      bend *= 1.0 + 0.86 * uConditions.w - 0.65 * uConditions.y;
+      transformed.x += dot(normalize(instanceMatrix[0].xyz), bend);
+      transformed.z += dot(normalize(instanceMatrix[2].xyz), bend);
+    `);
+  };
+}
+
+// A shaded, irregular interior with overlapping sprays of folded leaves at the edges.
+export function createCoastalCrown(radius: number, sprays: number) {
+  const rnd = makeRandom(6421 + sprays);
+  const pos: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const detail: number[] = [];
+  const tint = new THREE.Color();
+  const normal = new THREE.Vector3();
+  const side = new THREE.Vector3();
+  const forward = new THREE.Vector3();
+  const center = new THREE.Vector3();
+  const vertex = (along: number, across: number, lift: number, light: number) => {
+    pos.push(
+      (center.x + forward.x * along + side.x * across + normal.x * lift) * radius,
+      (center.y + forward.y * along + side.y * across + normal.y * lift) * radius,
+      (center.z + forward.z * along + side.z * across + normal.z * lift) * radius
+    );
+    colors.push(tint.r * light, tint.g * light, tint.b * light);
+  };
+  const outline = (v: THREE.Vector3) =>
+    0.86 + 0.11 * Math.sin(5 * v.x + v.y) * Math.cos(6 * v.z) + 0.065 * Math.sin(9 * v.y + 4 * v.z);
+
+  const core = new THREE.IcosahedronGeometry(1, 1);
+  const points = core.getAttribute('position');
+  for (let i = 0; i < points.count; i++) {
+    normal.fromBufferAttribute(points, i);
+    center.copy(normal).multiplyScalar(outline(normal) * 0.92);
+    tint.setRGB(0.44, 0.56, 0.31);
+    vertex(0, 0, 0, 0.75 + 0.4 * normal.y);
+    indices.push(i);
+  }
+  core.dispose();
+
+  for (let i = 0; i < sprays; i++) {
+    const yaw = i * 2.39996;
+    const y = (i + 0.5) * 2 / sprays - 1;
+    const r = Math.sqrt(1 - y * y);
+    normal.set(Math.cos(yaw) * r, y, Math.sin(yaw) * r);
+    side.set(-Math.sin(yaw), 0, Math.cos(yaw));
+    forward.crossVectors(side, normal).applyAxisAngle(normal, rnd() * Math.PI * 2);
+    side.crossVectors(normal, forward);
+    const length = outline(normal) + 0.19 * rnd();
+    const size = Math.min(0.38, 1.95 / Math.sqrt(sprays));
+    for (let j = 0; j < 5; j++) {
+      const step = j / 4;
+      const sign = j % 2 ? 1 : -1;
+      center.copy(normal).multiplyScalar(length - (1 - step) * size * 0.85);
+      center.addScaledVector(forward, size * (step - 0.55) * 1.8);
+      const w = size * (0.5 + rnd() * 0.35);
+      const level = (0.9 + 0.42 * y) * (0.74 + rnd() * 0.52);
+      tint.setRGB(level * (0.84 + 0.58 * rnd()), level, level * 0.72);
+      const v = pos.length / 3;
+      vertex(0, 0, 0, 0.53);
+      vertex(w * 0.69, sign * w * 0.48, w * 0.27, 0.95);
+      vertex(w * 0.69, sign * w * 1.36, w * 0.05, 1.32);
+      vertex(w * 0.81, sign * w * 0.04, -w * 0.08, 0.81);
+      vertex(-w * 0.25, sign * w * 0.74, -w * 0.12, 1.03);
+      // Keep one leaf on every spray when the XR draw range omits the finer layers.
+      const layer = j === 3 ? indices : detail;
+      layer.push(v, v + 1, v + 3, v + 3, v + 1, v + 2, v, v + 4, v + 1, v + 1, v + 4, v + 2);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.setIndex(indices.concat(detail));
+  geo.computeVertexNormals();
+  return { geometry: geo, liteCount: indices.length };
+}

@@ -1,4 +1,31 @@
 import * as THREE from 'three';
+import { addGeltingHinterland } from './geltingHinterland.ts';
+import { fbm2D, makePerm, makeRandom } from './proceduralTextures.ts';
+
+function createFieldTexture(arable: boolean) {
+  const perm = makePerm(arable ? 223 : 147);
+  const random = makeRandom(146);
+  const pixels = new Uint8Array(256 * 256 * 4);
+  for (let y = 0; y < 256; y++) {
+    for (let x = 0; x < 256; x++) {
+      const soil = fbm2D(x / 256, y / 256, perm, 5, 3);
+      const row = x % 32;
+      const track = arable && (row === 4 || row === 8);
+      const stripe = arable ? 10 * Math.sin(x * Math.PI / 8) : 0;
+      const shade = 123 + 132 * soil + stripe + 24 * random() - (track ? 56 : 0);
+      const i = (y * 256 + x) * 4;
+      pixels[i] = pixels[i + 1] = pixels[i + 2] = Math.min(255, shade);
+      pixels[i + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(pixels, 256, 256);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.generateMipmaps = true;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
 
 export interface BirkCorridorRoad {
   id: string;
@@ -222,6 +249,8 @@ export interface GeltingBirkCorridorBuildParams {
   vorhofMat: THREE.Material;
   pathMat: THREE.Material;
   solidMaterials: THREE.Material[];
+  terrain: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  lite: boolean;
 }
 
 function addPolylineSurface(
@@ -322,18 +351,24 @@ function addRaisedDikeSegment(
 export function buildGeltingBirkCorridor(
   params: GeltingBirkCorridorBuildParams
 ): THREE.Group {
+  const corridor = new THREE.Group();
   const root = new THREE.Group();
+  corridor.add(root, addGeltingHinterland(params.terrain, root, params.lite));
   const baseY = -3.55;
 
   // 1. Materials aligned with northern German Bing Aerial palette
+  const cropRows = createFieldTexture(true);
+  const pasture = createFieldTexture(false);
   const rapsMat = new THREE.MeshStandardMaterial({
-    color: 0xc8bb32,
+    map: cropRows,
+    color: 0xb5ad3a,
     roughness: 0.94,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
   const getreideMat = new THREE.MeshStandardMaterial({
+    map: cropRows,
     color: 0x9c8f62,
     roughness: 0.95,
     polygonOffset: true,
@@ -341,6 +376,7 @@ export function buildGeltingBirkCorridor(
     polygonOffsetUnits: -1,
   });
   const weideMat = new THREE.MeshStandardMaterial({
+    map: pasture,
     color: 0x4f7639,
     roughness: 0.95,
     polygonOffset: true,
@@ -348,6 +384,7 @@ export function buildGeltingBirkCorridor(
     polygonOffsetUnits: -1,
   });
   const salzwieseMat = new THREE.MeshStandardMaterial({
+    map: pasture,
     color: 0x4b5f3c,
     roughness: 0.96,
     polygonOffset: true,
@@ -355,6 +392,7 @@ export function buildGeltingBirkCorridor(
     polygonOffsetUnits: -1,
   });
   const waldFloorMat = new THREE.MeshStandardMaterial({
+    map: pasture,
     color: 0x2a4524,
     roughness: 0.97,
     polygonOffset: true,
@@ -394,8 +432,7 @@ export function buildGeltingBirkCorridor(
     polygonOffsetFactor: -1.5,
     polygonOffsetUnits: -1.5,
   });
-  const knickHedgeMat = new THREE.MeshStandardMaterial({ color: 0x284720, roughness: 0.94 });
-  const canopyMat = new THREE.MeshStandardMaterial({ color: 0x335829, roughness: 0.92 });
+  const canopyMat = new THREE.MeshStandardMaterial({ color: 0x45652f, roughness: 0.92 });
   const houseWallMat = new THREE.MeshStandardMaterial({ color: 0xb75b42, roughness: 0.85 });
   const houseRoofMat = new THREE.MeshStandardMaterial({ color: 0x7e3124, roughness: 0.82 });
   const caravanWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf1f3f5, roughness: 0.56 });
@@ -412,7 +449,6 @@ export function buildGeltingBirkCorridor(
     waterMat,
     marshRimMat,
     beachSandMat,
-    knickHedgeMat,
     canopyMat,
     houseWallMat,
     houseRoofMat,
@@ -426,7 +462,7 @@ export function buildGeltingBirkCorridor(
   nwBeach.position.set(-1515, -3.96, -15.2);
   nwBeach.receiveShadow = true;
   nwBeach.renderOrder = 2;
-  root.add(nwBeach);
+  corridor.add(nwBeach);
 
   // 3. Field patchwork across Falshöft, Nieby & Geltinger Birk (high enough above terrain undulations)
   const cropMatMap: Record<BirkFieldPatch['crop'], THREE.Material> = {
@@ -441,6 +477,13 @@ export function buildGeltingBirkCorridor(
     const d = fp.maxZ - fp.minZ;
     const patchGeo = new THREE.PlaneGeometry(w, d);
     patchGeo.rotateX(-Math.PI / 2);
+    const uv = patchGeo.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) {
+      const u = (fp.minU + uv.getX(i) * w) / 128;
+      const v = (fp.minZ + uv.getY(i) * d) / 128;
+      if (w > d) uv.setXY(i, v, u);
+      else uv.setXY(i, u, v);
+    }
     const mesh = new THREE.Mesh(patchGeo, cropMatMap[fp.crop]);
     mesh.position.set((fp.minU + fp.maxU) * 0.5, -3.465, (fp.minZ + fp.maxZ) * 0.5);
     mesh.receiveShadow = true;
@@ -483,36 +526,59 @@ export function buildGeltingBirkCorridor(
   for (const road of BIRK_CORRIDOR_ROADS) {
     const y = road.surface === 'dike-path' ? 0.115 : -3.422;
     const mat = road.surface === 'asphalt' ? params.vorhofMat : gravelMat;
-    addPolylineSurface(root, road.points, road.widthM, y, mat, 3);
+    const modelled = road.surface === 'dike-path' || road.id.startsWith('camping-falshoeft-');
+    addPolylineSurface(modelled ? corridor : root, road.points, road.widthM, y, mat, 3);
   }
 
-  // 7. Instanced Campingplatz Falshöft caravans (u ∈ [-416, -322], z ∈ [34, 88])
+  // 7. Instanced Campingplatz Falshöft caravans, including the angled rows towards the lighthouse.
   const dummy = new THREE.Object3D();
-  const falshoeftSpots: Array<[number, number]> = [];
+  const falshoeftSpots: Array<[number, number, number]> = [];
   for (const rowZ of [36, 56, 63, 82, 89]) {
     for (let cu = -414; cu <= -324; cu += 13) {
-      falshoeftSpots.push([cu, rowZ]);
+      falshoeftSpots.push([cu, rowZ, 0]);
     }
   }
+  for (let row = 0; row < 5; row++) {
+    for (let col = 0; col < 9 - row; col++) {
+      falshoeftSpots.push([-580 + row * 22 + col * 11, 104 + row * 6 - col * 10, 0.76]);
+    }
+  }
+  addPolylineSurface(corridor, [[-582, 95], [-490, 12], [-465, 19], [-437, 54], [-418, 72]], 3, -3.422, gravelMat);
+  addPolylineSurface(corridor, [[-552, 117], [-462, 35], [-455, 32]], 3, -3.422, gravelMat);
+  addPolylineSurface(corridor, [[-508, 129], [-431, 59]], 3, -3.422, gravelMat);
   const fHullInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.3, 2.2, 5.6), caravanWhiteMat, falshoeftSpots.length);
-  const fRoofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.4, 0.14, 5.8), caravanRoofMat, falshoeftSpots.length);
-  falshoeftSpots.forEach(([cu, cz], idx) => {
-    dummy.position.set(cu, baseY + 1.35, cz);
-    dummy.rotation.set(0, (idx % 2) * 0.08 - 0.04, 0);
-    dummy.scale.set(1, 1, 1);
+  const fRoofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.4, 0.14, 5.8), caravanWhiteMat, falshoeftSpots.length);
+  const awnings = new THREE.InstancedMesh(new THREE.BoxGeometry(2.25, 2.05, 4.55), caravanWhiteMat, falshoeftSpots.length);
+  const gardens = new THREE.InstancedMesh(new THREE.BoxGeometry(0.85, 1.25, 6.1), canopyMat, falshoeftSpots.length);
+  const pitchRandom = makeRandom(912);
+  const pitchColor = new THREE.Color();
+  falshoeftSpots.forEach(([cu, cz, yaw], idx) => {
+    dummy.position.set(cu, baseY + 1.1, cz);
+    dummy.rotation.set(0, yaw + (pitchRandom() - 0.5) * 0.11, 0);
+    dummy.scale.set(1, 1, 0.89 + pitchRandom() * 0.14);
     dummy.updateMatrix();
     fHullInst.setMatrixAt(idx, dummy.matrix);
 
-    dummy.position.set(cu, baseY + 2.52, cz);
+    dummy.position.set(cu, baseY + 2.27, cz);
     dummy.updateMatrix();
     fRoofInst.setMatrixAt(idx, dummy.matrix);
+    fRoofInst.setColorAt(idx, pitchColor.setHex(idx % 6 === 0 ? 0x676b71 : 0xe1dfd6));
+    dummy.translateX(2.28);
+    dummy.position.y = baseY + 1.025;
+    dummy.updateMatrix();
+    awnings.setMatrixAt(idx, dummy.matrix);
+    awnings.setColorAt(idx, pitchColor.setHex([0x8096a4, 0xbfbcb1, 0x646c76, 0xe2d8c2][idx % 4]));
+    dummy.translateX(2.55);
+    dummy.position.y = baseY + 0.58;
+    dummy.updateMatrix();
+    gardens.setMatrixAt(idx, dummy.matrix);
   });
-  for (const m of [fHullInst, fRoofInst]) {
+  for (const m of [fHullInst, fRoofInst, awnings, gardens]) {
     m.instanceMatrix.needsUpdate = true;
     m.castShadow = true;
     m.receiveShadow = true;
     m.renderOrder = 2;
-    root.add(m);
+    corridor.add(m);
   }
 
   // 8. Instanced North-German cottages & farmstead silhouettes (Falshöft, Nieby, Hof + Silos)
@@ -577,21 +643,30 @@ export function buildGeltingBirkCorridor(
       knicks.push([fp.minU, (fp.minZ + fp.maxZ) * 0.5, fp.maxZ - fp.minZ, Math.PI * 0.5]);
     }
   }
-  const knickInst = new THREE.InstancedMesh(new THREE.BoxGeometry(1.0, 3.2, 3.8), knickHedgeMat, knicks.length);
-  knicks.forEach(([ku, kz, len, rot], idx) => {
-    dummy.position.set(ku, baseY + 1.55, kz);
-    dummy.rotation.set(0, rot, 0);
-    dummy.scale.set(len, 1, 1);
-    dummy.updateMatrix();
-    knickInst.setMatrixAt(idx, dummy.matrix);
+  const random = makeRandom(3285);
+  const trees: Array<[number, number, number]> = [];
+  const hedges: THREE.Matrix4[] = [];
+  for (const [ku, kz, len, rot] of knicks) {
+    for (let s = 3 - len / 2; s < len / 2; s += 6) {
+      const u = ku + Math.cos(rot) * s + random() - 0.5;
+      const z = kz + Math.sin(rot) * s + random() - 0.5;
+      const h = 1.6 + random() * 1.9;
+      dummy.position.set(u, baseY + 0.28 * h, z);
+      dummy.rotation.set(0, rot + 0.24 * (random() - 0.5), 0);
+      dummy.scale.set(4.3 + random(), h * 0.8, 1.6 + random());
+      dummy.updateMatrix();
+      hedges.push(dummy.matrix.clone());
+      if (random() < 0.16) trees.push([u, z, 0.86 + random() * 1.12]);
+    }
+  }
+  const knickInst = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), canopyMat, hedges.length);
+  hedges.forEach((matrix, i) => {
+    knickInst.setMatrixAt(i, matrix);
+    knickInst.setColorAt(i, new THREE.Color().setScalar(0.44 + random() * 0.67));
   });
-  knickInst.instanceMatrix.needsUpdate = true;
-  knickInst.receiveShadow = true;
-  knickInst.renderOrder = 2;
   root.add(knickInst);
 
   // Coastal & Birk woodlot tree crowns
-  const trees: Array<[number, number, number]> = [];
   for (let tu = -2400; tu <= -2010; tu += 48) {
     for (let tz = 38; tz <= 125; tz += 42) {
       trees.push([tu, tz, 2.2 + ((Math.abs(tu + tz) * 7) % 5) * 0.25]);
@@ -612,16 +687,17 @@ export function buildGeltingBirkCorridor(
   }
   const bCrownInst = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(3.2, 1), canopyMat, trees.length);
   trees.forEach(([tu, tz, sc], idx) => {
-    dummy.position.set(tu, baseY + 3.4 * sc, tz);
+    dummy.position.set(tu, baseY + 2.75 * sc, tz);
     dummy.rotation.set(0, idx * 0.9, 0);
     dummy.scale.set(sc * 1.25, sc * 0.9, sc * 1.15);
     dummy.updateMatrix();
     bCrownInst.setMatrixAt(idx, dummy.matrix);
+    bCrownInst.setColorAt(idx, new THREE.Color().setRGB(0.61 + random() * 0.55, 0.59 + random() * 0.45, 0.74));
   });
   bCrownInst.instanceMatrix.needsUpdate = true;
   bCrownInst.receiveShadow = true;
   bCrownInst.renderOrder = 2;
   root.add(bCrownInst);
 
-  return root;
+  return corridor;
 }

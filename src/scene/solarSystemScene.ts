@@ -321,7 +321,7 @@ export class SolarSystemScene {
   public readonly liveIssReady: Promise<void>;
   private startupIssFrozen = false;
   private readonly earthTexturePromises: Promise<void>[] = [];
-  public tileOverride: { latDeg: number; lonDeg: number; altitudeKm: number; mapClarity?: number } | null = null;
+  public tileOverride: { latDeg: number; lonDeg: number; altitudeKm: number; mapClarity?: number; labelOpacity?: number } | null = null;
   public lastSimDate = new Date();
   public marsShowcaseSpinOffsetRad = 0;
 
@@ -1665,7 +1665,8 @@ export class SolarSystemScene {
               sunWorldRadius,
               moonWorldPos,
               moonWorldRadius,
-              this.tileOverride.mapClarity ?? 0
+              this.tileOverride.mapClarity ?? 0,
+              this.tileOverride.labelOpacity
             );
           } else if (this.issOrbitActive && this.latestIssState) {
             let focusLatDeg = this.latestIssState.latitudeDeg;

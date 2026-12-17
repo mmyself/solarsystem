@@ -211,7 +211,7 @@ const UP_Y = new THREE.Vector3(0, 1, 0);
 const BASE_FOV_DEG = 50;
 
 // Coastal landing flight path in Gelting coastLocal coordinates (u along NW->SE dike, y up, z +inland/-sea):
-// Straight approach along the NW coastline -> parallel past Leuchtturm Falshöft -> Gammeldamm & Ostseesonne -> Dike touchdown.
+// NW coastline -> Falshöft -> Ostseesonne panorama -> dike touchdown.
 const GELTING_LAND_P0_COAST = new THREE.Vector3(...GELTING_LAND_COAST_POINTS[0]);
 
 const GELTING_LAND_POS_CURVE = new THREE.CatmullRomCurve3(
@@ -304,6 +304,7 @@ export class CameraController {
   private readonly groundStandCoastCur = new THREE.Vector3();
   private geltingStandSpot: GeltingStandSpotId = 'dike';
   private geltingApproachAltKm: number | null = null;
+  public geltingLandscapeMix = 0;
   private geltingDroneActive = false;
   private geltingDroneAltTargetM = GELTING_DRONE_START_ALT_M;
   private geltingDroneAltCurM = 1.67;
@@ -3993,6 +3994,7 @@ export class CameraController {
   public update(dt: number, paused = false): void {
     this.domainSwitchCooldown = Math.max(0, this.domainSwitchCooldown - dt);
     this.geltingApproachAltKm = null;
+    this.geltingLandscapeMix = 0;
 
     if (this.domain === 'solar-system') {
       this.syncOriginCompensation();
@@ -4446,7 +4448,7 @@ export class CameraController {
 
     if (gt.dir === 'land') {
       if (!isMars) {
-        const phase1End = 0.20;
+        const phase1End = 0.18;
         const phase2End = 0.54;
         const northApproachAltKm = 520;
         const approachStartHorizKm = 95;
@@ -4478,10 +4480,11 @@ export class CameraController {
           this.groundMix = 0;
           this.handoffVeilOpacity = 0;
           this.solarScene.tileOverride = {
-            latDeg: GELTING_DIKE_LOCATION.latDeg + (startNorthKm * 0.45 * p1) / 111.32,
+            latDeg: GELTING_DIKE_LOCATION.latDeg,
             lonDeg: GELTING_DIKE_LOCATION.lonDeg,
             altitudeKm: curAltKm,
             mapClarity: mapClar,
+            labelOpacity: 1 - smoothstep01(p1),
           };
 
           const desiredNear = Math.max(0.0004, Math.min(0.02, altUnits * 0.18));
@@ -4501,7 +4504,9 @@ export class CameraController {
           this.camera.lookAt(this.controls.target);
         } else if (k < phase2End) {
           // Phase 2: Steeper top-down descent over Northern Germany directly toward Falshöft Lighthouse (185 m above virtual dike crest P0)
-          const p2 = smoothstep01((k - phase1End) / (phase2End - phase1End));
+          // Leave the logarithmic descent moving at the entry speed of the coastal spline.
+          const descent = (k - phase1End) / (phase2End - phase1End);
+          const p2 = smoothstep01(descent) - 0.32 * descent * descent * (1 - descent);
           const pose = computeGeltingPhase2CameraPose(
             {
               p2,
@@ -4520,6 +4525,7 @@ export class CameraController {
             this.tmpLandVecD
           );
           this.geltingApproachAltKm = pose.crestAltKm;
+          this.geltingLandscapeMix = pose.landscapeMix;
           const altUnits = (pose.curAltKm / planetRadiusKm) * bodyR;
           // Hold clarity strictly at 0.88 throughout Phase 2 so orbital clouds never pop back on during descent
           const mapClar = 0.88;
@@ -4528,11 +4534,13 @@ export class CameraController {
           // Cloudless tiles + sub-pixel Falshöft handoff + atmosphere fade remove the need for a bright veil flash
           this.handoffVeilOpacity = 0;
           const latRad = THREE.MathUtils.degToRad(GELTING_DIKE_LOCATION.latDeg);
+          const focus = (1 - smoothstep01(pose.crestAltKm / 12)) * 0.58 / Math.hypot(pose.eastKm, pose.northKm);
           this.solarScene.tileOverride = {
-            latDeg: GELTING_DIKE_LOCATION.latDeg + (pose.northKm * 0.45) / 111.32,
-            lonDeg: GELTING_DIKE_LOCATION.lonDeg + (pose.eastKm * 0.45) / (111.32 * Math.max(0.25, Math.cos(latRad))),
+            latDeg: GELTING_DIKE_LOCATION.latDeg + (pose.northKm * focus) / 111.32,
+            lonDeg: GELTING_DIKE_LOCATION.lonDeg + (pose.eastKm * focus) / (111.32 * Math.cos(latRad)),
             altitudeKm: Math.max(0.45, pose.crestAltKm),
             mapClarity: mapClar,
+            labelOpacity: 0,
           };
 
           const desiredNear = Math.max(0.0000005, Math.min(0.004, altUnits * 0.10));
@@ -4552,7 +4560,7 @@ export class CameraController {
         } else {
           // Phase 3: Seamless 1:1 coastal flyby parallel past Leuchtturm Falshöft -> Gammeldamm beach & Ostseesonne -> Gelting Dike
           const uRaw = clamp01((k - phase2End) / (1 - phase2End));
-          const v = THREE.MathUtils.lerp(uRaw, smoothstep01(uRaw), 0.35);
+          const v = uRaw * (0.88 + uRaw * (1.24 - 1.12 * uRaw));
           this.groundMix = 1.0;
           this.handoffVeilOpacity = 0;
           this.solarScene.tileOverride = null;
@@ -4582,7 +4590,7 @@ export class CameraController {
             .addScaledVector(enu.east, Math.cos(this.groundElRad) * Math.sin(this.groundAzRad))
             .addScaledVector(enu.up, Math.sin(this.groundElRad))
             .normalize();
-          const horizonBlend = smootherstep01((v - 0.84) / 0.16);
+          const horizonBlend = smootherstep01((v - 0.85) / 0.15);
           const lookDir = slerpUnitVectors(splineLookDir, horizonLook, horizonBlend);
 
           this.camera.up.copy(enu.up);

@@ -55,9 +55,9 @@ export const JOURNEY_STAGES: JourneyStage[] = [
     title: 'Landung auf dem Deich · Gammeldamm (Gelting)',
     scaleLabel: '620 km → Deich (54,76° N, 9,97° O)',
     caption:
-      'Aus dem Orbit von Norden über die Flensburger Förde vorbei am Leuchtturm Falshöft direkt auf das Campingplatz-Häuschen zu und sanft auf den Deich (bei Tageslicht, 1-Klick auf Abendhimmel).',
+      'Aus dem Orbit über Schleswig-Holstein an die Ostsee. Wir gleiten an Falshöft vorbei, blicken über den Campingplatz Ostseesonne und landen auf dem Deich.',
     detail:
-      'Wir fliegen aus nördlicher Richtung über Dänemark und die Geltinger Bucht ein, passieren dicht den rot-weißen Leuchtturm Falshöft, folgen dem Gammeldamm direkt zum Anmelde-Häuschen von Camping Ostseesonne samt Schranke und setzen sanft auf dem Deich auf. Per Button lässt sich jederzeit zwischen Tag und exaktem Abendhimmel umschalten.',
+      'Über der Geltinger Bucht geht das Satellitenbild in die Küstenlandschaft über. Hinter dem Leuchtturm Falshöft öffnet sich der Blick auf die Stellplätze und das Café am Gammeldamm. Am Deich kannst du Tageszeit und Wetter wählen und mit „Klang“ die Küste hören.',
     highlights: ['Nordanflug über Falshöft', 'Ostseesonne-Häuschen & Schranke', 'Deich · Tag ↔ Abendhimmel'],
     domain: 'solar-system',
     solarBodyId: 'earth',

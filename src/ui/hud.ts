@@ -27,6 +27,7 @@ import { DEEP_SKY_SCULPTURES_CATALOG } from '../scene/deepSkySculpturesLayer.ts'
 import { EXOTIC_STARS_CATALOG } from '../scene/exoticStarsLayer.ts';
 import { EXTREME_COSMOS_CATALOG } from '../scene/extremeCosmosLayer.ts';
 import type { GeltingSkyTelemetry } from '../scene/geltingDikeScene.ts';
+import { weatherLabels, weatherModes, type WeatherMode } from '../scene/coastalWeather.ts';
 import { INTERSTELLAR_LANDMARKS, type InterstellarScene } from '../scene/interstellarScene.ts';
 import { LUNAR_LANDING_SITES, type LunarLandingSite } from '../scene/lunarSitesLayer.ts';
 import { latLonToSphereLocal } from '../scene/earthTileMath.ts';
@@ -99,12 +100,14 @@ export interface HudCallbacks {
   onLandGeltingDike: () => void;
   onLaunchFromDike: () => void;
   onDikeDayMode: () => void;
+  onDikeSunsetMode: () => void;
   onDikeNightMode: () => void;
   onDikeLiveMode: () => void;
   onDikeSelectSpot: (spot: GeltingStandSpotId) => void;
   onToggleDikeDrone: () => boolean;
   onDikeTimeOffsetHours: (offsetHours: number) => void;
   onToggleDikeAurora: () => boolean;
+  onDikeWeather: (mode: WeatherMode) => void;
   onUploadDikePano: (objectUrl: string) => void;
   onDikePanoYawChange: (deg: number) => void;
   onCycleDikeMapStyle: () => string;
@@ -252,6 +255,7 @@ export class Hud {
   private readonly geltingDikePanel = document.getElementById('geltingDikePanel')!;
   private readonly dikeTelemetry = document.getElementById('dikeTelemetry')!;
   private readonly dikeDayBtn = document.getElementById('dikeDayBtn') as HTMLButtonElement;
+  private readonly dikeSunsetBtn = document.getElementById('dikeSunsetBtn') as HTMLButtonElement;
   private readonly dikeNightBtn = document.getElementById('dikeNightBtn') as HTMLButtonElement;
   private readonly dikeLiveBtn = document.getElementById('dikeLiveBtn') as HTMLButtonElement;
   private readonly dikeSpotsMenuBtn = document.getElementById('dikeSpotsMenuBtn') as HTMLButtonElement;
@@ -267,6 +271,7 @@ export class Hud {
   private readonly dikePlatz162Btn = document.getElementById('dikePlatz162Btn') as HTMLButtonElement;
   private readonly dikeConstellationsBtn = document.getElementById('dikeConstellationsBtn') as HTMLButtonElement;
   private readonly dikeAuroraBtn = document.getElementById('dikeAuroraBtn') as HTMLButtonElement;
+  private readonly dikeWeather = document.getElementById('dikeWeather') as HTMLSelectElement;
   private readonly dikeMapStyleBtn = document.getElementById('dikeMapStyleBtn') as HTMLButtonElement;
   private readonly dikePanoBtn = document.getElementById('dikePanoBtn') as HTMLButtonElement;
   private readonly dikePanoInput = document.getElementById('dikePanoInput') as HTMLInputElement;
@@ -575,6 +580,10 @@ export class Hud {
       this.dikeTimeSlider.value = '0';
       this.callbacks.onDikeDayMode();
     });
+    this.dikeSunsetBtn.addEventListener('click', () => {
+      this.dikeTimeSlider.value = '0';
+      this.callbacks.onDikeSunsetMode();
+    });
     this.dikeNightBtn.addEventListener('click', () => {
       this.dikeTimeSlider.value = '0';
       this.callbacks.onDikeNightMode();
@@ -621,6 +630,12 @@ export class Hud {
       this.constellationsToggle.checked = !this.constellationsToggle.checked;
       this.callbacks.onToggleConstellations(this.constellationsToggle.checked);
       this.syncDikeConstellationBtn();
+    });
+    for (const mode of weatherModes) {
+      this.dikeWeather.add(new Option(weatherLabels[mode], mode));
+    }
+    this.dikeWeather.addEventListener('change', () => {
+      this.callbacks.onDikeWeather(weatherModes[this.dikeWeather.selectedIndex]);
     });
     this.dikeAuroraBtn.addEventListener('click', () => {
       const active = this.callbacks.onToggleDikeAurora();
@@ -1691,7 +1706,7 @@ export class Hud {
     }
   }
 
-  public updateGroundTelemetry(tel: GroundTelemetry, sunAltDeg: number, simDate: Date): void {
+  public updateGroundTelemetry(tel: GroundTelemetry, sunAltDeg: number, simDate: Date, weather: WeatherMode, weatherText: string): void {
     if (this.groundMode !== 'standing') return;
     const comp = formatCompassDirDe(tel.azDeg);
     const elSign = tel.elDeg >= 0 ? '+' : '';
@@ -1701,6 +1716,10 @@ export class Hud {
       return;
     }
     this.syncDikeDroneBtn(Boolean(tel.droneActive));
+    if (this.dikeWeather.value !== weather) this.dikeWeather.value = weather;
+    const auto = this.dikeWeather.options[weatherModes.indexOf('auto')];
+    const label = weather === 'auto' ? weatherText : weatherLabels.auto;
+    if (auto.text !== label) auto.text = label;
     if (tel.droneActive) {
       const altM = Math.max(1.7, tel.droneAltM);
       const altLabel =
@@ -1715,8 +1734,8 @@ export class Hud {
           'Scrollen = Hoch/Runter (unter 2 m = Laufen) · Ziehen = Drehen/Neigen · F = Laufen';
       }
     } else {
-      const skyLabel =
-        sunAltDeg > 1 ? 'Taghimmel' : sunAltDeg > -6 ? 'Abenddämmerung' : sunAltDeg > -12 ? 'Blaue Stunde' : 'Nachthimmel';
+      const skyLabel = sunAltDeg > 5 ? 'Taghimmel' : sunAltDeg > 0 ? 'Goldene Stunde'
+        : sunAltDeg > -6 ? 'Dämmerung' : sunAltDeg > -12 ? 'Blaue Stunde' : 'Nachthimmel';
       this.dikeTelemetry.textContent = `Blick: ${comp} ${Math.round(tel.azDeg)}° · Höhe ${elSign}${Math.round(tel.elDeg)}° · ${skyLabel}`;
       if (this.domain === 'solar-system') {
         this.hintEl.textContent =
@@ -1728,11 +1747,14 @@ export class Hud {
     const hh = String(simDate.getHours()).padStart(2, '0');
     const mm = String(simDate.getMinutes()).padStart(2, '0');
     this.dikeTimeVal.textContent = `${dd}.${mon}. · ${hh}:${mm} Uhr`;
-    const isDay = sunAltDeg > 0;
+    const isDay = sunAltDeg > 5;
+    const lowSun = !isDay && sunAltDeg > -5;
     this.dikeDayBtn.style.borderColor = isDay ? 'var(--accent)' : '';
     this.dikeDayBtn.style.background = isDay ? 'rgba(255, 204, 110, 0.24)' : '';
-    this.dikeNightBtn.style.borderColor = !isDay ? 'var(--accent)' : '';
-    this.dikeNightBtn.style.background = !isDay ? 'rgba(120, 176, 255, 0.26)' : '';
+    this.dikeSunsetBtn.style.borderColor = lowSun ? 'var(--accent)' : '';
+    this.dikeSunsetBtn.style.background = lowSun ? 'rgba(255, 140, 85, 0.26)' : '';
+    this.dikeNightBtn.style.borderColor = !isDay && !lowSun ? 'var(--accent)' : '';
+    this.dikeNightBtn.style.background = !isDay && !lowSun ? 'rgba(120, 176, 255, 0.26)' : '';
   }
 
   public syncDikeSpotBtn(spot: GeltingStandSpotId): void {

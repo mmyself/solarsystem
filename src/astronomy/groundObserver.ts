@@ -2,7 +2,7 @@ import * as Astronomy from 'astronomy-engine';
 import * as THREE from 'three';
 import { DEG, RAD } from '../core/coordinates.ts';
 import { latLonToSphereLocal } from '../scene/earthTileMath.ts';
-import { eqjToScene } from './ephemeris.ts';
+import { eqjToScene, getPlanetEphemeris } from './ephemeris.ts';
 
 export interface GroundObserverLocation {
   name: string;
@@ -110,6 +110,19 @@ export function computeTodayDayDate(
   return noon;
 }
 
+/** Aim just above the local treeline, on the descending branch of the Sun's path. */
+export function computeGeltingSunsetView(baseDate: Date): { date: Date; azDeg: number } {
+  const { latDeg, lonDeg, elevationM } = GELTING_DIKE_LOCATION;
+  const observer = new Astronomy.Observer(latDeg, lonDeg, elevationM);
+  const start = new Date(Date.UTC(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate()));
+  const time = Astronomy.SearchAltitude(Astronomy.Body.Sun, observer, -1, start, 1, 2);
+  if (!time) throw new Error('Abendlicher Sonnenstand für Gelting nicht gefunden.');
+  // Aim in the rendered J2000 Earth frame, not the equator-of-date frame used for the time search.
+  const earth = getPlanetEphemeris(Astronomy.Body.Earth, time.date);
+  const enu = computeLocalEnuFrame(latDeg, lonDeg, earth.bodyQuaternion);
+  return { date: time.date, azDeg: worldDirToLocalEnu(sunSceneDirection(time), enu).azDeg };
+}
+
 /**
  * Picks a realistic nighttime viewing instant on the same evening when the current time is daytime,
  * searching around 22:00 local time (or deepest astronomical night for northern summers).
@@ -175,6 +188,15 @@ export function worldDirToLocalEnu(dir: THREE.Vector3, enu: LocalEnuFrame): {
   };
 }
 
+function toSceneVec(v: Astronomy.Vector): THREE.Vector3 {
+  const s = eqjToScene(v);
+  return new THREE.Vector3(s.x, s.y, s.z).normalize();
+}
+
+function sunSceneDirection(time: Astronomy.AstroTime): THREE.Vector3 {
+  return toSceneVec(Astronomy.GeoVector(Astronomy.Body.Sun, time, true));
+}
+
 /**
  * Computes exact sky directions in BOTH J2000 Scene space and local ENU horizon frame
  * for Sun, topocentric Moon (eliminating ~0.9° lunar parallax) and the 5 bright naked-eye planets.
@@ -189,14 +211,8 @@ export function computeGeocentricSkyBodies(
   const obs = new Astronomy.Observer(latDeg, lonDeg, GELTING_DIKE_LOCATION.elevationM);
   const out: GeocentricSkyBodyState[] = [];
 
-  const toSceneVec = (v: Astronomy.Vector): THREE.Vector3 => {
-    const s = eqjToScene(v);
-    return new THREE.Vector3(s.x, s.y, s.z).normalize();
-  };
-
   // Sun (geocentric from Earth -> -HelioVector(Earth) with aberration/light-time)
-  const sunGeo = Astronomy.GeoVector(Astronomy.Body.Sun, time, true);
-  const sunDir = toSceneVec(sunGeo);
+  const sunDir = sunSceneDirection(time);
   const sunEnu = worldDirToLocalEnu(sunDir, enu);
   out.push({
     id: 'sun',

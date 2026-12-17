@@ -1285,6 +1285,23 @@ input[type="range"]::-webkit-slider-thumb {
   font-weight: 600;
 }
 
+.dike-weather {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+
+.dike-weather select {
+  padding: 5px;
+  background: #192433;
+  color: inherit;
+  font: inherit;
+  border: 1px solid rgba(145, 185, 255, 0.38);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
 .dike-submenu {
   padding: 8px 10px;
   border-radius: 10px;
@@ -1359,6 +1376,10 @@ input[type="range"]::-webkit-slider-thumb {
 
 .dike-slider-box input[type='range'] {
   margin: 0;
+}
+
+.dike-sky-note a {
+  color: #b4f3ff;
 }
 
 .dike-sky-note {

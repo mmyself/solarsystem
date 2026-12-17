@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import {
   GELTING_DIKE_LOCATION,
   type GeocentricSkyBodyState,
@@ -12,16 +13,23 @@ import {
   type IssOrbitalElements,
   computeIssState,
 } from '../astronomy/issOrbit.ts';
-import { FISH_SPLASH_MAX_DIST_M } from '../audio/soundscape.ts';
+import { FISH_SPLASH_MAX_DIST_M, type CoastalListener } from '../audio/soundscape.ts';
 import { textureCache } from '../core/textureCache.ts';
+import { createBalticGeometry, createBalticSea } from '../shaders/balticSea.ts';
+import { coastalSunlight, createCoastalUniforms, createGeltingSky, type CoastalUniforms } from '../shaders/geltingSky.ts';
 import { buildMotorhomeFleet } from './motorhomeModels.ts';
+import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
 import {
   OSTSEESONNE_PLATZ_162_LOCAL,
   SANITAER_2_LOCAL,
   buildOstseesonneCampground,
 } from './ostseesonneCampground.ts';
 import { buildGeltingBirkCorridor } from './geltingBirkCorridor.ts';
-import { makeRandom } from './proceduralTextures.ts';
+import { applySeaBreeze, createCoastalCrown } from './coastalVegetation.ts';
+import { createGeltingVisitors } from './geltingVisitors.ts';
+import { addCoastalHaze, CoastalWeather, createCoastalRain } from './coastalWeather.ts';
+import { addPavilionTrim, addTerraceLighting, createInteriorLight, createTerracePavers, createWicker, createWindowGlass } from './coastalArchitecture.ts';
+import { fbm2D, makePerm, makeRandom } from './proceduralTextures.ts';
 
 export const DIKE_HEADING_OFFSET_RAD = (-47 * Math.PI) / 180; // Coastline NW (-X,-Z) to SE (+X,+Z); -Z = NE Ostsee, +Z = SW Gammeldamm/Camping
 export const FALSHOFT_COAST_LOCAL = { u: -568, z: 12 } as const; // GPS-exact ~568 m NW (azimuth ~316 deg) from dike observer
@@ -116,26 +124,32 @@ export const BALTIC_TERN_ZONE = {
   waterY: -4.05,
 } as const;
 
-// Straight NW -> SE coastal landing corridor running parallel past Falshöft Lighthouse & Gammeldamm beach onto the dike
+// Keep enough sea room to frame Falshöft, then the campsite, before turning back towards the café.
 export const GELTING_LAND_COAST_POINTS: readonly [number, number, number][] = [
-  [-920, 185, -32],
-  [-690, 56, -30],
-  [-568, 22, -28],
-  [-340, 15.5, -24],
-  [-135, 9.8, -17],
-  [-46, 5.6, -10],
-  [-12, 2.8, -3.5],
+  [-920, 185, -105],
+  [-724, 99, -85],
+  [-568, 72, -78],
+  [-388, 64, -76],
+  [-225, 57, -73],
+  [-110, 48, -66],
+  [-47, 35, -52],
+  [-19, 19, -33],
+  [-7, 7.5, -15],
+  [-1.8, 2.6, -4],
   [0, 1.75, 0],
 ];
 
 export const GELTING_LAND_LOOK_POINTS: readonly [number, number, number][] = [
   [-568, 12, 12],
-  [-460, 10, 10],
-  [-260, 6.5, 8],
-  [-80, 4.0, 8.5],
-  [OSTSEESONNE_RECEPTION_LOCAL.u, 2.6, OSTSEESONNE_RECEPTION_LOCAL.z],
-  [OSTSEESONNE_RECEPTION_LOCAL.u, 2.2, OSTSEESONNE_RECEPTION_LOCAL.z],
-  [OSTSEESONNE_RECEPTION_LOCAL.u, 2.3, OSTSEESONNE_RECEPTION_LOCAL.z],
+  [-543, 9, 9],
+  [-373, 5, 12],
+  [-139, 2, 29],
+  [0, 0, 52],
+  [21, -1, 71],
+  [12, -1, 59],
+  [-8, 0, 39],
+  [-23, 1, 23],
+  [-34, 2, 18],
   [OSTSEESONNE_RECEPTION_LOCAL.u, 2.6, OSTSEESONNE_RECEPTION_LOCAL.z],
 ];
 
@@ -330,6 +344,7 @@ const CELESTIAL_SHELL_RADIUS_M = 2800;
 const ATMO_DOME_RADIUS_M = 36000;
 const NIGHT_AMBIENT_COL = new THREE.Color(0x526b98);
 const DAY_AMBIENT_COL = new THREE.Color(0xcad9ec);
+const DAY_SUN_COL = new THREE.Color(0xffecd0);
 const NIGHT_SKY_FILL_COL = new THREE.Color(0x7ca2e4);
 const DAY_SKY_FILL_COL = new THREE.Color(0xe2efff);
 const NIGHT_GROUND_FILL_COL = new THREE.Color(0x1d2d1b);
@@ -358,34 +373,35 @@ function createGrassTexture(): THREE.CanvasTexture {
   c.width = 512;
   c.height = 512;
   const ctx = c.getContext('2d')!;
-  ctx.fillStyle = '#476934';
-  ctx.fillRect(0, 0, 512, 512);
-
   const rnd = makeRandom(1337);
-  // Natural grazed dike turf patches (clover, sunlit blades, subtle clover/straw flecks — no black mud tones)
-  for (let i = 0; i < 6200; i++) {
-    const x = rnd() * 512;
-    const y = rnd() * 512;
-    const rx = 2 + rnd() * 8;
-    const ry = 2 + rnd() * 8;
-    const shade = Math.floor(rnd() * 36 - 16);
-    const cr = Math.max(46, Math.min(132, 74 + shade));
-    const cg = Math.max(72, Math.min(162, 108 + shade));
-    const cb = Math.max(32, Math.min(88, 52 + shade));
-    ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, 0.28)`;
-    ctx.fillRect(x, y, rx, ry);
+  const grain = ctx.createImageData(512, 512);
+  const perm = makePerm(793);
+  for (let y = 0; y < 512; y++) {
+    for (let x = 0; x < 512; x++) {
+      const i = (y * 512 + x) * 4;
+      const tuft = fbm2D(x / 512, y / 512, perm, 4, 24);
+      const shade = (tuft - 0.5) * 68 + (rnd() - 0.5) * 55;
+      grain.data[i] = 93 + shade;
+      grain.data[i + 1] = 113 + shade;
+      grain.data[i + 2] = 58 + shade * 0.72;
+      grain.data[i + 3] = 255;
+    }
   }
-  for (let i = 0; i < 4200; i++) {
+  ctx.putImageData(grain, 0, 0);
+  for (let i = 0; i < 16000; i++) {
     const x = rnd() * 512;
     const y = rnd() * 512;
     const l = 2 + rnd() * 4;
-    ctx.fillStyle = rnd() > 0.35 ? 'rgba(118, 152, 78, 0.32)' : 'rgba(54, 82, 40, 0.30)';
-    ctx.fillRect(x, y, 1.5, l);
+    ctx.strokeStyle = rnd() > 0.42 ? 'rgba(169, 171, 89, 0.55)' : 'rgba(47, 66, 33, 0.55)';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (rnd() - 0.35) * l, y + l);
+    ctx.stroke();
   }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(96, 48);
+  tex.anisotropy = 4;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -431,11 +447,11 @@ function createRiprapTexture(): THREE.CanvasTexture {
   }
 
   const palette = [
-    [196, 199, 202], // sun-bleached light granite
-    [178, 181, 184], // pale weathered granite
-    [210, 206, 198], // chalky pale stone
-    [160, 164, 168], // medium coastal granite
-    [145, 142, 134], // warm weathered cobble
+    [154, 147, 139],
+    [125, 119, 109],
+    [179, 172, 162],
+    [92, 91, 88],
+    [107, 94, 81],
   ];
 
   // Dense angular stone packing (slightly looser near the toe so sand pockets peek through)
@@ -480,8 +496,35 @@ function createRiprapTexture(): THREE.CanvasTexture {
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
   tex.repeat.set(220, 1);
+  tex.anisotropy = 4;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+function graniteSurface(): THREE.DataTexture {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+  const rnd = makeRandom(4527);
+  const perm = makePerm(234);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = 4 * (y * size + x);
+      const grain = fbm2D(x / size, y / size, perm, 5, 9);
+      const fleck = rnd() < 0.05 ? 0.37 : 0.79 + 0.21 * rnd();
+      const value = Math.min(255, (112 + 180 * grain) * fleck);
+      data[i] = value;
+      data[i + 1] = value * 0.97;
+      data[i + 2] = value * 0.93;
+      data[i + 3] = 255;
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
 }
 
 function createBalticSandTexture(): THREE.CanvasTexture {
@@ -490,52 +533,33 @@ function createBalticSandTexture(): THREE.CanvasTexture {
   c.height = 512;
   const ctx = c.getContext('2d')!;
   const rnd = makeRandom(60813);
-  ctx.clearRect(0, 0, 512, 512);
-
-  // Horizontal seamless sand strip (y=0 -> stone-toe border, y=320 -> dry-to-wet swash, y=511 -> underwater taper)
+  const grain = ctx.createImageData(512, 512);
+  const perm = makePerm(983);
   for (let y = 0; y < 512; y++) {
-    const t = y / 511;
-    const wet = THREE.MathUtils.smoothstep(t, 0.56, 0.88);
-    const fadeOut = 1.0 - THREE.MathUtils.smoothstep(t, 0.86, 1.0);
-    const r = Math.round(THREE.MathUtils.lerp(218, 126, wet));
-    const g = Math.round(THREE.MathUtils.lerp(206, 112, wet));
-    const b = Math.round(THREE.MathUtils.lerp(174, 90, wet));
-    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${fadeOut.toFixed(3)})`;
-    ctx.fillRect(0, y, 512, 1);
+    for (let x = 0; x < 512; x++) {
+      const i = (y * 512 + x) * 4;
+      const patch = fbm2D(x / 512, y / 512, perm, 4, 9);
+      const shade = (patch - 0.5) * 62 + (rnd() - 0.5) * 69;
+      grain.data[i] = 212 + shade;
+      grain.data[i + 1] = 196 + shade;
+      grain.data[i + 2] = 171 + shade;
+      grain.data[i + 3] = 255;
+    }
   }
-
-  // Subtle wind/wave sand grain & tiny Baltic pebbles/shell flecks
-  for (let i = 0; i < 5600; i++) {
+  ctx.putImageData(grain, 0, 0);
+  for (let i = 0; i < 4800; i++) {
     const x = rnd() * 512;
-    const y = rnd() * 470;
-    const t = y / 511;
-    const wet = THREE.MathUtils.smoothstep(t, 0.56, 0.88);
-    const alpha = (0.14 + rnd() * 0.22) * (1.0 - THREE.MathUtils.smoothstep(t, 0.86, 1.0));
-    const sz = 1 + rnd() * 2.4;
-    const shade = (rnd() - 0.45) * 42;
-    const cr = Math.max(40, Math.min(242, Math.round(THREE.MathUtils.lerp(216, 124, wet) + shade)));
-    const cg = Math.max(40, Math.min(234, Math.round(THREE.MathUtils.lerp(204, 110, wet) + shade)));
-    const cb = Math.max(36, Math.min(206, Math.round(THREE.MathUtils.lerp(172, 88, wet) + shade)));
-    ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${alpha.toFixed(3)})`;
-    ctx.fillRect(x, y, sz * 1.4, sz);
-  }
-
-  // Scattered tiny pebbles right along the landward edge (below the Steinpackung)
-  for (let i = 0; i < 240; i++) {
-    const x = rnd() * 512;
-    const y = rnd() * 140;
-    const pr = 1.6 + rnd() * 3.4;
-    const shade = 95 + Math.floor(rnd() * 68);
-    ctx.fillStyle = `rgba(${shade}, ${shade - 2}, ${shade - 8}, 0.52)`;
+    const y = rnd() * 512;
+    const pr = 0.45 + rnd() ** 3 * 2.3;
+    ctx.fillStyle = rnd() < 0.29 ? '#fff4d6' : 'rgba(79,61,43,0.62)';
     ctx.beginPath();
     ctx.ellipse(x, y, pr * 1.2, pr * 0.85, rnd() * Math.PI, 0, Math.PI * 2);
     ctx.fill();
   }
 
   const tex = new THREE.CanvasTexture(c);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.repeat.set(1, 1);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
@@ -556,6 +580,33 @@ export const SE_TRAMPELPFAD_BENCH_LOCAL = {
   benchU: 152.0,
   benchZ: 0.88,
 } as const;
+
+function trailCenterZ(u: number): number {
+  return 0.20 * Math.sin((u - SE_TRAMPELPFAD_BENCH_LOCAL.startU) * 0.045)
+    - 0.28 * THREE.MathUtils.smoothstep(u, 112, 148);
+}
+
+function beachAccessZ(t: number): number {
+  return -18.5 * Math.pow(t, 1.85);
+}
+
+function beachAccessHalfWidth(t: number): number {
+  const width = THREE.MathUtils.lerp(0.875, 1.35, THREE.MathUtils.smoothstep(t, 0, 0.8));
+  return THREE.MathUtils.lerp(width, 0.20, THREE.MathUtils.smoothstep(t, 0.84, 1));
+}
+
+export function canGrowDikeGrass(u: number, z: number): boolean {
+  if (z < -5.2 || z > 8.4) return false;
+  if (u <= -21 && (z > -2.1 || Math.abs(u - BOAT_SLIP_RAMP_LOCAL.u) < BOAT_SLIP_RAMP_LOCAL.widthM / 2 + 0.4)) return false;
+  if (Math.abs(u + 9.5) < 0.86 && z >= 2.3) return false;
+  const { benchU, benchZ } = SE_TRAMPELPFAD_BENCH_LOCAL;
+  if (Math.abs(u - benchU) < 1.4 && Math.abs(z - benchZ) < 0.8) return false;
+  const { rampStartU, rampEndU } = SE_BIG_BEACH_TRANSITION;
+  if (u < rampStartU) return Math.abs(z) >= 0.92;
+  const t = (u - rampStartU) / (rampEndU - rampStartU);
+  if (t <= 1 && Math.abs(z - beachAccessZ(t)) < beachAccessHalfWidth(t) + 0.17) return false;
+  return Math.abs(z - trailCenterZ(u)) > 0.56;
+}
 
 export const SE_LILY_POND_LOCAL = {
   u: 158.0,
@@ -768,6 +819,11 @@ export function balticBeachYAt(u: number, fSea: number): number {
   return THREE.MathUtils.lerp(-4.05, -4.36, (fSea - 0.76) / 0.24);
 }
 
+export function balticShoreZAt(u: number): number {
+  // At the narrow sand pockets the dike toe extends beyond the beach mesh.
+  return Math.min(-10.2, balticBeachZAt(u, 0.76));
+}
+
 export function populatePloverFlightPoints(
   points: THREE.Vector3[],
   startU: number,
@@ -873,7 +929,7 @@ export function buildPloverFlightCurve(
 }
 
 export function computeFalshoftLightFactor(sunAltDeg: number): number {
-  // Real coastal beacon/beam is strictly OFF during daylight and turns on smoothly in dusk/night
+  // Falshoft's small fixed lamp is only switched on after sunset.
   if (sunAltDeg >= 0) return 0;
   return THREE.MathUtils.smoothstep(-sunAltDeg, 0.5, 6.0);
 }
@@ -1322,30 +1378,34 @@ function createShFlagTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createRedBrickTexture(): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 256;
-  c.height = 256;
-  const ctx = c.getContext('2d')!;
+function createRedBrickTexture(): THREE.DataTexture {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
   const rnd = makeRandom(30517);
-  ctx.fillStyle = '#92887d';
-  ctx.fillRect(0, 0, 256, 256);
   const bw = 32;
   const bh = 16;
   for (let row = 0; row < 16; row++) {
     const off = (row % 2) * (bw * 0.5);
-    for (let col = -1; col < 9; col++) {
-      const bx = col * bw + off;
-      const by = row * bh;
-      const shade = Math.floor((rnd() - 0.5) * 32);
-      const r = Math.max(72, Math.min(138, 104 + shade));
-      const g = Math.max(30, Math.min(68, 44 + Math.floor(shade * 0.5)));
-      const b = Math.max(26, Math.min(58, 36 + Math.floor(shade * 0.4)));
-      ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
-      ctx.fillRect(bx + 1.5, by + 1.5, bw - 3, bh - 3);
+    for (let col = 0; col < 8; col++) {
+      const shade = (rnd() - 0.5) * 38;
+      for (let y = 0; y < bh; y++) {
+        for (let x = 0; x < bw; x++) {
+          const i = ((row * bh + y) * size + (col * bw + off + x) % size) * 4;
+          const grain = (rnd() - 0.5) * 22;
+          const mortar = x < 2 || y < 2;
+          data[i] = (mortar ? 142 : 104 + shade) + grain;
+          data[i + 1] = (mortar ? 132 : 48 + shade * 0.5) + grain;
+          data[i + 2] = (mortar ? 120 : 37 + shade * 0.4) + grain;
+          data[i + 3] = 255;
+        }
+      }
     }
   }
-  const tex = new THREE.CanvasTexture(c);
+  const tex = new THREE.DataTexture(data, size, size);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(2, 2);
@@ -1459,6 +1519,12 @@ export function sampleGeltingWalkHeightM(u: number, z: number): number {
   }
 
   return y;
+}
+
+function promenadeHeightM(u: number, z: number): number {
+  if (u >= -21.2 && u <= 105.2 && Math.abs(z) <= 0.875) return 0.115;
+  if (u < -54.75 && Math.abs(z) <= 1.8) return dikeElevationMeters(z) + 0.045;
+  return sampleGeltingWalkHeightM(u, z);
 }
 
 export function clampGeltingWalkPosition(u: number, z: number): { u: number; y: number; z: number } {
@@ -1622,6 +1688,8 @@ export function setApproachFalshoftOpacity(group: THREE.Group, alpha: number): v
   }
 }
 
+const LANTERN_Y = 21.42;
+
 export function createApproachFalshoftLighthouseGroup(
   solidMaterials?: THREE.Material[],
   forOrbitalApproach = false
@@ -1639,8 +1707,12 @@ export function createApproachFalshoftLighthouseGroup(
     roughness: 0.48,
     metalness: 0.12,
   });
+  const masonry = createRedBrickTexture();
+  masonry.repeat.set(10, 1.25);
   const lhBrickMat = new THREE.MeshStandardMaterial({
-    map: createRedBrickTexture(),
+    map: masonry,
+    bumpMap: masonry,
+    bumpScale: 0.018,
     emissive: forOrbitalApproach ? 0x28120c : 0x000000,
     roughness: 0.90,
   });
@@ -1649,7 +1721,8 @@ export function createApproachFalshoftLighthouseGroup(
     roughness: 0.18,
     metalness: 0.65,
     transparent: true,
-    opacity: 0.72,
+    depthWrite: false,
+    opacity: 0.54,
   });
   const lhDarkMat = new THREE.MeshStandardMaterial({
     color: 0x1a2026,
@@ -1664,7 +1737,9 @@ export function createApproachFalshoftLighthouseGroup(
     metalness: 0.65,
   });
   const lhTreeMat = new THREE.MeshStandardMaterial({
-    color: 0x2d4a26,
+    color: 0x50733a,
+    vertexColors: true,
+    side: THREE.DoubleSide,
     emissive: forOrbitalApproach ? 0x11200f : 0x000000,
     roughness: 0.94,
   });
@@ -1682,53 +1757,35 @@ export function createApproachFalshoftLighthouseGroup(
   }
 
   const lh = new THREE.Group();
-  lh.userData.approachMatEntries = approachMats.map<ApproachMatEntry>((mat) => ({
-    mat,
-    baseOpacity: mat.opacity,
-    baseTransparent: mat.transparent,
-  }));
+  const brickPlinth = new THREE.Mesh(new THREE.CylinderGeometry(3.3, 3.35, 1.5, 32), lhBrickMat);
+  brickPlinth.position.y = 0.75;
+  const flashing = new THREE.Mesh(new THREE.CylinderGeometry(3.02, 3.4, 0.16, 32), lhDarkMat);
+  flashing.position.y = 1.58;
+  lh.add(brickPlinth, flashing);
 
-  // 1. Red-brick plinth (y = 0 .. 2.2) & white cast-iron collar skirt (y = 2.2 .. 3.4)
-  const brickPlinth = new THREE.Mesh(new THREE.CylinderGeometry(3.05, 3.25, 2.2, 16), lhBrickMat);
-  brickPlinth.position.y = 1.1;
-  brickPlinth.renderOrder = 2;
-  const whiteSkirt = new THREE.Mesh(new THREE.CylinderGeometry(2.94, 3.02, 1.2, 24), lhWhiteMat);
-  whiteSkirt.position.y = 2.8;
-  whiteSkirt.renderOrder = 2;
-  lh.add(brickPlinth, whiteSkirt);
-
-  // 2. Red lower-mid cast-iron shaft (y = 3.4 .. 11.2)
-  const redShaft = new THREE.Mesh(new THREE.CylinderGeometry(2.38, 2.94, 7.8, 24), lhRedMat);
-  redShaft.position.y = 7.3;
-  redShaft.renderOrder = 2;
-  lh.add(redShaft);
-
-  // 3. Crisp white upper-mid cast-iron shaft (y = 11.2 .. 17.3)
-  const whiteShaft = new THREE.Mesh(new THREE.CylinderGeometry(1.98, 2.38, 6.1, 24), lhWhiteMat);
-  whiteShaft.position.y = 14.25;
-  whiteShaft.renderOrder = 2;
-  lh.add(whiteShaft);
-
-  // Horizontal cast-iron plate seams + circular Bullaugen portholes matching Falshöft photos
-  const shaftRadiusAt = (y: number): number => {
-    if (y <= 11.2) {
-      return THREE.MathUtils.lerp(2.94, 2.38, THREE.MathUtils.clamp((y - 3.4) / 7.8, 0, 1));
-    }
-    return THREE.MathUtils.lerp(2.38, 1.98, THREE.MathUtils.clamp((y - 11.2) / 6.1, 0, 1));
-  };
-
-  for (const fy of [5.4, 7.4, 9.4, 11.2, 13.2, 15.2]) {
+  // Keep the taper continuous across the three painted bands, seams and portholes.
+  const shaftRadiusAt = (y: number) => THREE.MathUtils.lerp(3.02, 1.98, (y - 1.66) / (17.3 - 1.66));
+  const paintAt = (y: number) => y >= 7.15 && y < 12.45 ? lhRedMat : lhWhiteMat;
+  for (const [bottom, top] of [[1.66, 7.15], [7.15, 12.45], [12.45, 17.3]]) {
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(shaftRadiusAt(top), shaftRadiusAt(bottom), top - bottom, 32, 1, true),
+      paintAt(bottom)
+    );
+    shaft.position.y = (bottom + top) / 2;
+    lh.add(shaft);
+  }
+  for (const fy of [3.5, 5.3, 7.15, 8.9, 10.7, 12.45, 14.25, 16]) {
     const fr = shaftRadiusAt(fy);
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(fr + 0.015, 0.032, 6, 28),
-      fy < 11.2 ? lhRedMat : lhWhiteMat
+      new THREE.TorusGeometry(fr, 0.018, 5, 32),
+      paintAt(fy)
     );
     ring.rotation.x = Math.PI / 2;
     ring.position.y = fy;
     lh.add(ring);
   }
 
-  const addPorthole = (y: number, angleRad: number, radius = 0.23, glass = true) => {
+  const addPorthole = (y: number, angleRad: number, radius = 0.17) => {
     const sr = shaftRadiusAt(y);
     const px = Math.sin(angleRad) * (sr + 0.02);
     const pz = Math.cos(angleRad) * (sr + 0.02);
@@ -1737,25 +1794,26 @@ export function createApproachFalshoftLighthouseGroup(
     pGrp.rotation.y = angleRad;
     const pane = new THREE.Mesh(
       new THREE.CylinderGeometry(radius, radius, 0.08, 12),
-      glass ? lhDarkMat : lhRedMat
+      lhDarkMat
     );
     pane.rotation.x = Math.PI / 2;
     const rim = new THREE.Mesh(
       new THREE.TorusGeometry(radius, 0.035, 6, 14),
-      y < 11.2 ? lhRedMat : lhWhiteMat
+      paintAt(y)
     );
     rim.position.z = 0.03;
     pGrp.add(pane, rim);
     lh.add(pGrp);
   };
 
-  addPorthole(8.6, 0.9);
-  addPorthole(8.6, 2.5);
-  addPorthole(12.8, 1.3);
-  addPorthole(14.8, 0.6);
-  addPorthole(14.8, 2.1);
   for (let i = 0; i < 8; i++) {
-    addPorthole(16.15, (i / 8) * Math.PI * 2 + 0.2, 0.21);
+    const angle = i * Math.PI / 4 + 0.2;
+    addPorthole(7.37, angle);
+    addPorthole(16.3, angle);
+    if (i % 2 === 0) {
+      addPorthole(10.65, angle + 0.6);
+      addPorthole(13.95, angle);
+    }
   }
 
   // 4. White lower gallery deck + 16 radial white arched console brackets + bright red railing
@@ -1769,8 +1827,7 @@ export function createApproachFalshoftLighthouseGroup(
     const a = (i / 16) * Math.PI * 2;
     const br = new THREE.Mesh(bracketGeo, lhWhiteMat);
     br.position.set(Math.sin(a) * 2.24, 17.0, Math.cos(a) * 2.24);
-    br.rotation.y = a;
-    br.rotation.x = 0.44;
+    br.rotation.set(0.44, a, 0, 'YXZ');
     lh.add(br);
   }
 
@@ -1789,14 +1846,16 @@ export function createApproachFalshoftLighthouseGroup(
       lh.add(post);
       if (crossBraced) {
         const aMid = ((i + 0.5) / posts) * Math.PI * 2;
-        const diagLen = Math.hypot((Math.PI * 2 * r) / posts, h) * 0.96;
+        const span = 2 * r * Math.sin(Math.PI / posts);
+        const diagLen = Math.hypot(span, h);
         const strutGeo = new THREE.CylinderGeometry(0.018, 0.018, diagLen, 4);
         const s1 = new THREE.Mesh(strutGeo, lhRedMat);
-        s1.position.set(Math.sin(aMid) * r, yBase + h * 0.5, Math.cos(aMid) * r);
+        const chordR = r * Math.cos(Math.PI / posts);
+        s1.position.set(Math.sin(aMid) * chordR, yBase + h * 0.5, Math.cos(aMid) * chordR);
         s1.rotation.y = aMid;
-        s1.rotation.z = 0.72;
+        s1.rotation.z = Math.atan2(span, h);
         const s2 = s1.clone();
-        s2.rotation.z = -0.72;
+        s2.rotation.z = -s1.rotation.z;
         lh.add(s1, s2);
       }
     }
@@ -1833,21 +1892,21 @@ export function createApproachFalshoftLighthouseGroup(
   addRailing(20.48, 2.24, 1.08, 16, true);
 
   const lanternGlass = new THREE.Mesh(new THREE.CylinderGeometry(1.62, 1.62, 1.88, 20), lhGlassMat);
-  lanternGlass.position.y = 21.42;
+  lanternGlass.position.y = LANTERN_Y;
   lanternGlass.renderOrder = 2;
   const fresnelOptic = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.68, 1.35, 12), lhOpticMat);
-  fresnelOptic.position.y = 21.42;
+  fresnelOptic.position.y = LANTERN_Y;
   const blindArc = new THREE.Mesh(
     new THREE.CylinderGeometry(1.67, 1.67, 1.92, 12, 1, false, Math.PI * 0.95, Math.PI * 0.62),
     lhRedMat
   );
-  blindArc.position.y = 21.42;
+  blindArc.position.y = LANTERN_Y;
   lh.add(lanternGlass, fresnelOptic, blindArc);
 
   for (let i = 0; i < 12; i++) {
     const a = (i / 12) * Math.PI * 2;
     const mullion = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1.9, 0.07), lhDarkMat);
-    mullion.position.set(Math.sin(a) * 1.63, 21.42, Math.cos(a) * 1.63);
+    mullion.position.set(Math.sin(a) * 1.63, LANTERN_Y, Math.cos(a) * 1.63);
     mullion.rotation.y = a;
     lh.add(mullion);
   }
@@ -1855,21 +1914,27 @@ export function createApproachFalshoftLighthouseGroup(
   // 7. Ribbed red conical roof + cornice band + outer eave guard rail + red ball finial & spire
   const eaveBand = new THREE.Mesh(new THREE.CylinderGeometry(1.86, 1.78, 0.42, 24), lhRedMat);
   eaveBand.position.y = 22.52;
-  const roofCone = new THREE.Mesh(new THREE.ConeGeometry(1.90, 1.75, 12), lhRedMat);
-  roofCone.position.y = 23.58;
+  const roofCone = new THREE.Mesh(new THREE.ConeGeometry(1.90, 1.20, 12), lhRedMat);
+  roofCone.position.y = 23.33;
   const eaveRail = new THREE.Mesh(new THREE.TorusGeometry(1.94, 0.032, 6, 28), lhRedMat);
   eaveRail.rotation.x = Math.PI / 2;
   eaveRail.position.y = 22.92;
   const finialBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, 0.30, 10), lhRedMat);
-  finialBase.position.y = 24.48;
+  finialBase.position.y = 23.98;
   const finialBall = new THREE.Mesh(new THREE.SphereGeometry(0.24, 12, 10), lhRedMat);
-  finialBall.position.y = 24.72;
+  finialBall.position.y = 24.16;
   const finialSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.045, 0.95, 6), lhRedMat);
-  finialSpire.position.y = 25.35;
+  finialSpire.position.y = 24.85;
   lh.add(eaveBand, roofCone, eaveRail, finialBase, finialBall, finialSpire);
 
-  // 8. Surrounding Baltic coastal trees & hedges clustering around base
-  const treeGeo = new THREE.IcosahedronGeometry(3.4, 1);
+  // Batch the ironwork before adding vertex-coloured foliage. Both views use this same silhouette.
+  const tower = mergeStaticMeshesByMaterial(lh);
+  tower.userData.approachMatEntries = approachMats.map<ApproachMatEntry>((mat) => ({
+    mat,
+    baseOpacity: mat.opacity,
+    baseTransparent: mat.transparent,
+  }));
+  const treeGeo = createCoastalCrown(3.4, 28).geometry;
   for (const [tx, tz, sx, sy] of [
     [-6.8, -4.5, 1.35, 1.15],
     [6.4, -3.8, 1.25, 1.10],
@@ -1881,30 +1946,54 @@ export function createApproachFalshoftLighthouseGroup(
     [-2.2, 8.2, 1.35, 1.05],
   ] as const) {
     const crown = new THREE.Mesh(treeGeo, lhTreeMat);
-    crown.position.set(tx, sy * 2.15, tz);
+    crown.position.set(tx, sy * 2.85, tz);
+    crown.rotation.y = tx;
     crown.scale.set(sx, sy, sx * 0.92);
     crown.renderOrder = 2;
-    lh.add(crown);
+    tower.add(crown);
   }
 
   if (forOrbitalApproach) {
-    lh.traverse((c) => {
+    tower.traverse((c) => {
       if (c instanceof THREE.Mesh) c.renderOrder = 25;
     });
   }
 
-  return lh;
+  return tower;
 }
 
 export class GeltingDikeScene {
   public readonly group = new THREE.Group();
   public readonly coastGroup = new THREE.Group();
+  private readonly coastalEye = new THREE.Vector3();
+  private readonly inverseEnu = new THREE.Quaternion();
+  private readonly listenerRight = new THREE.Vector3();
+
+  public coastalListener(camera: THREE.Camera): CoastalListener {
+    const eye = this.coastGroup.worldToLocal(camera.getWorldPosition(this.coastalEye));
+    const right = this.listenerRight.setFromMatrixColumn(camera.matrixWorld, 0)
+      .applyQuaternion(this.inverseEnu.copy(this.group.quaternion).invert())
+      .applyQuaternion(this.coastQuatInv).normalize();
+    const { y: fog, z: rain, w: storm } = this.weather.uConditions.value;
+    return {
+      inlandM: eye.z - balticShoreZAt(eye.x),
+      heightM: eye.y - GELTING_WALK_BOUNDS.waterY,
+      rightZ: right.z,
+      daylight: THREE.MathUtils.smoothstep(this.lastSunAltDeg, -5, 5),
+      rain, storm, fog,
+    };
+  }
 
   private initialized = false;
-  private atmoMat!: THREE.ShaderMaterial;
+  private weather!: CoastalUniforms;
+  readonly forecast = new CoastalWeather();
+  private rain!: ReturnType<typeof createCoastalRain>;
+  private weatherTime = -1;
+  private readonly wetSurfaces: { mat: THREE.MeshStandardMaterial; dry: THREE.Color; roughness: number }[] = [];
   private auroraMat!: THREE.ShaderMaterial;
   private auroraMesh!: THREE.Mesh;
   private seaMat!: THREE.ShaderMaterial;
+  private seaPlane!: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
   private pondWaterMat: THREE.ShaderMaterial | null = null;
   private distantCoastMat!: THREE.ShaderMaterial;
   private aeroeBeaconSprite!: THREE.Sprite;
@@ -1949,22 +2038,28 @@ export class GeltingDikeScene {
     stridePhase: number;
   }> = [];
   private lastPloverElapsedSec = -1;
+  private visitors!: ReturnType<typeof createGeltingVisitors>;
+  private visitorTimeSec = 0;
   private terrainMat!: THREE.MeshStandardMaterial;
+  private readonly grassPatches: { mesh: THREE.InstancedMesh; center: number; count: number }[] = [];
+  private readonly shrubCrowns: ReturnType<typeof createCoastalCrown>[] = [];
+  private readonly rockPatches: { mesh: THREE.InstancedMesh; center: number }[] = [];
+  private granite!: THREE.IcosahedronGeometry;
+  private distantGranite!: THREE.IcosahedronGeometry;
   private pathMat!: THREE.MeshStandardMaterial;
   private vorhofMat!: THREE.MeshStandardMaterial;
   private fencePostMat!: THREE.MeshStandardMaterial;
   private fenceRailMat!: THREE.MeshStandardMaterial;
   private windowMat!: THREE.MeshBasicMaterial;
+  private terraceLampMat!: THREE.MeshStandardMaterial;
+  private readonly terraceLight = { value: 0 };
   private moonMat!: THREE.ShaderMaterial;
   private moonMesh!: THREE.Mesh;
   private andromedaMat!: THREE.ShaderMaterial;
   private andromedaMesh!: THREE.Mesh;
-  private sunSprite!: THREE.Sprite;
   private readonly planetSprites = new Map<string, THREE.Sprite>();
   private beaconMat!: THREE.MeshBasicMaterial;
   private beaconMesh!: THREE.Mesh;
-  private beamMat!: THREE.ShaderMaterial;
-  private beamPivot!: THREE.Group;
   private issPassSprite!: THREE.Sprite;
   private meteorLine!: THREE.Line;
   private meteorMat!: THREE.LineBasicMaterial;
@@ -2002,6 +2097,7 @@ export class GeltingDikeScene {
     companionLateralSign: 1 | -1;
     idleLeaveSec: number;
     companionMoving: boolean;
+    gait: number;
   } | null = null;
   private prevViewerCoastU: number | null = null;
   private prevViewerCoastZ: number | null = null;
@@ -2202,7 +2298,7 @@ export class GeltingDikeScene {
     this.group.add(this.coastGroup);
   }
 
-  public ensureInitialized(): void {
+  public ensureInitialized(lite = false): void {
     if (this.initialized) return;
     this.initialized = true;
 
@@ -2212,105 +2308,19 @@ export class GeltingDikeScene {
     this.moonLight = new THREE.DirectionalLight(0xd9e6ff, 0.62);
     this.moonLight.position.set(35, 52, -25);
     this.moonLight.castShadow = true;
-    this.moonLight.shadow.mapSize.set(1024, 1024);
+    this.moonLight.shadow.mapSize.set(2048, 2048);
     this.moonLight.shadow.camera.near = 2;
-    this.moonLight.shadow.camera.far = 175;
-    this.moonLight.shadow.camera.left = -58;
-    this.moonLight.shadow.camera.right = 58;
-    this.moonLight.shadow.camera.top = 58;
-    this.moonLight.shadow.camera.bottom = -58;
-    this.moonLight.shadow.bias = -0.0008;
     this.moonLight.shadow.normalBias = 0.04;
-    this.moonLight.target.position.set(-16, 0, 10);
     this.group.add(this.ambientLight, this.skyFillLight, this.moonLight, this.moonLight.target);
 
-    // 1. Physical Sky Atmosphere Dome (behind terrain/buildings/sea in depth buffer, above stars via alpha)
-    this.atmoMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uSunDirLocal: { value: new THREE.Vector3(0, -0.5, 0.86) },
-        uOpacity: { value: 1.0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec3 vDir;
-        void main() {
-          vDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform vec3 uSunDirLocal;
-        uniform float uOpacity;
-        varying vec3 vDir;
-
-        void main() {
-          #include <logdepthbuf_fragment>
-          vec3 dir = normalize(vDir);
-          if (dir.y < -0.14) discard;
-          vec3 sunDir = normalize(uSunDirLocal);
-          float sunAlt = sunDir.y;
-
-          float dayMix = smoothstep(-0.04, 0.18, sunAlt);
-          float twiMix = smoothstep(-0.28, -0.02, sunAlt) * (1.0 - smoothstep(0.03, 0.24, sunAlt));
-          float horiz = pow(1.0 - clamp(dir.y, 0.0, 1.0), 3.6);
-          float sunCos = max(0.0, dot(normalize(vec3(dir.x, max(0.0, dir.y), dir.z)), normalize(vec3(sunDir.x, max(0.02, sunDir.y), sunDir.z))));
-
-          vec3 nightHoriz = vec3(0.035, 0.062, 0.125) * horiz * 1.15;
-          vec3 twiCol = mix(vec3(0.06, 0.12, 0.28), vec3(0.92, 0.44, 0.16), pow(sunCos, 3.0) * (0.35 + 0.65 * horiz));
-          vec3 dayCol = mix(vec3(0.16, 0.43, 0.82), vec3(0.56, 0.74, 0.94), horiz);
-          dayCol += vec3(1.0, 0.96, 0.86) * pow(sunCos, 28.0) * 0.42;
-
-          vec3 col = nightHoriz;
-          float alpha = horiz * 0.42;
-
-          col = mix(col, twiCol, twiMix * 0.9);
-          alpha = max(alpha, twiMix * mix(0.28, 0.82, horiz + 0.35 * pow(sunCos, 2.0)));
-
-          col = mix(col, dayCol, dayMix);
-          alpha = mix(alpha, 0.99, dayMix);
-
-          float finalAlpha = clamp(alpha * uOpacity, 0.0, 1.0);
-          if (finalAlpha < 0.003) discard;
-          gl_FragColor = vec4(col, finalAlpha);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
-      side: THREE.BackSide,
-      transparent: true,
-      depthWrite: false,
-      depthTest: true,
-    });
-    const atmoMesh = new THREE.Mesh(new THREE.SphereGeometry(ATMO_DOME_RADIUS_M, 48, 24), this.atmoMat);
+    this.weather = createCoastalUniforms();
+    this.weather.uLite.value = lite;
+    const atmoMesh = new THREE.Mesh(new THREE.SphereGeometry(ATMO_DOME_RADIUS_M, 48, 24), createGeltingSky(this.weather));
     atmoMesh.renderOrder = -800;
     atmoMesh.frustumCulled = false;
-    this.group.add(atmoMesh);
 
     // 1b. Optional Aurora Borealis Northern Curtain over the Baltic Sea — full 6-color physical emission spectrum
-    this.auroraMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uOpacity: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec3 vDir;
-        void main() {
-          vDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uTime;
-        uniform float uOpacity;
-        varying vec3 vDir;
-
+    const auroraGLSL = /* glsl */ `
         float hash12(vec2 p) {
           p = fract(p * vec2(123.34, 456.21));
           p += dot(p, p + 34.45);
@@ -2326,14 +2336,11 @@ export class GeltingDikeScene {
             u.y
           );
         }
-        void main() {
-          #include <logdepthbuf_fragment>
-          if (uOpacity <= 0.005) discard;
-          vec3 d = normalize(vDir);
-          if (d.y < 0.075 || d.y > 0.78) discard;
+        vec4 auroraLight(vec3 d, float opacity) {
+          if (d.y < 0.075 || d.y > 0.78) return vec4(0.0);
           // Keep aurora focused cleanly in the northern sky sector (NW -> N -> NE) above sea horizon
           float northFocus = smoothstep(0.18, 0.78, -d.z);
-          if (northFocus < 0.01) discard;
+          if (northFocus < 0.01) return vec4(0.0);
 
           float az = atan(d.x, -d.z);
           float foldA = az * 3.4 + sin(az * 1.9 + uTime * 0.08) * 0.75;
@@ -2398,9 +2405,36 @@ export class GeltingDikeScene {
           float wSum = max(bandA + bandB * 0.78, 1e-4);
           vec3 col = (colA * bandA + colB * (bandB * 0.78)) / wSum;
 
-          float alpha = clamp((bandA + bandB * 0.78) * northFocus * uOpacity * 0.68, 0.0, 0.95);
-          if (alpha < 0.004) discard;
-          gl_FragColor = vec4(col * alpha * 1.48, alpha);
+          float alpha = clamp((bandA + bandB * 0.78) * northFocus * opacity * 0.68, 0.0, 0.95);
+          return vec4(col * alpha * 1.48, alpha);
+        }
+    `;
+    this.auroraMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: this.weather.uTime,
+        uOpacity: { value: 0 },
+      },
+      vertexShader: /* glsl */ `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        #include <logdepthbuf_pars_fragment>
+        uniform float uTime;
+        uniform float uOpacity;
+        varying vec3 vDir;
+        ${auroraGLSL}
+        void main() {
+          #include <logdepthbuf_fragment>
+          vec4 light = auroraLight(normalize(vDir), uOpacity);
+          if (light.a < 0.004) discard;
+          gl_FragColor = light;
         }
       `,
       side: THREE.BackSide,
@@ -2473,25 +2507,30 @@ export class GeltingDikeScene {
     // 2. Sculpted Coastal Dike & Inland Campground Terrain Mesh (horizon-wide 26 km coastline x 14 km inland)
     const lenU = 26000;
     const widthZ = 14000;
-    const segU = 56;
-    const segZ = 76;
+    const outerSegments = lite ? 24 : 36;
+    const inlandSegments = lite ? 32 : 48;
+    const segU = 176 + 2 * outerSegments;
+    const segZ = 68 + inlandSegments;
     const tPos: number[] = [];
     const tUv: number[] = [];
+    const tCol: number[] = [];
+    const turf = makePerm(481);
     const tIdx: number[] = [];
 
     for (let iz = 0; iz <= segZ; iz++) {
-      const fz = iz / segZ;
-      const s = fz * 2 - 1;
-      const zCross = s < 0.22
-        ? -24 + ((fz / 0.61) * 48)
-        : 24 + Math.pow((fz - 0.61) / 0.39, 1.45) * (widthZ - 24);
+      const zCross = iz < 4 ? -12 - (4 - iz) * 3 :
+        iz <= 68 ? (iz - 36) * 0.375 : 12 + ((iz - 68) / inlandSegments) ** 3 * (widthZ - 12);
       const y = dikeElevationMeters(zCross);
       for (let iu = 0; iu <= segU; iu++) {
-        const fu = iu / segU;
-        const uAlong = (fu - 0.5) * lenU;
-        const subtleUndulation = Math.sin(uAlong * 0.04) * 0.04 + Math.cos(uAlong * 0.09 + zCross * 0.1) * 0.025;
-        tPos.push(uAlong, y + (Math.abs(zCross) > 3.5 ? subtleUndulation : 0), zCross);
-        tUv.push(fu, fz);
+        const u = (iu - outerSegments) * 2.5 - 65;
+        const edgeSpan = outerSegments * 2.5;
+        const uAlong = u < -65 ? -65 - ((-65 - u) / edgeSpan) ** 3 * (lenU / 2 - 65)
+          : u > 375 ? 375 + ((u - 375) / edgeSpan) ** 3 * (lenU / 2 - 375) : u;
+        const tuft = fbm2D(uAlong / 98, zCross / 52, turf, 4, 8);
+        const dry = THREE.MathUtils.smoothstep(tuft, 0.32, 0.76);
+        tCol.push(0.55 + dry * 1.16, 0.72 + dry * 0.52, 0.67 + dry * 0.36);
+        tPos.push(uAlong, y, zCross);
+        tUv.push(uAlong / 3.6, zCross / 3.6);
       }
     }
     const cols = segU + 1;
@@ -2507,12 +2546,17 @@ export class GeltingDikeScene {
     const terrainGeo = new THREE.BufferGeometry();
     terrainGeo.setAttribute('position', new THREE.Float32BufferAttribute(tPos, 3));
     terrainGeo.setAttribute('uv', new THREE.Float32BufferAttribute(tUv, 2));
+    terrainGeo.setAttribute('color', new THREE.Float32BufferAttribute(tCol, 3));
     terrainGeo.setIndex(tIdx);
     terrainGeo.computeVertexNormals();
 
+    const grass = createGrassTexture();
     this.terrainMat = new THREE.MeshStandardMaterial({
-      map: createGrassTexture(),
-      color: 0xa8be94,
+      map: grass,
+      bumpMap: grass,
+      bumpScale: 0.024,
+      vertexColors: true,
+      color: 0xfff9e1,
       roughness: 0.94,
       metalness: 0.02,
       transparent: false,
@@ -2571,7 +2615,9 @@ export class GeltingDikeScene {
     vorhofTex.repeat.set(6, 5);
     this.vorhofMat = new THREE.MeshStandardMaterial({
       map: vorhofTex,
-      color: 0xd4d8de,
+      bumpMap: vorhofTex,
+      bumpScale: 0.012,
+      color: 0xd5cfc6,
       roughness: 0.92,
       metalness: 0.03,
       transparent: false,
@@ -2582,6 +2628,9 @@ export class GeltingDikeScene {
       opacity: 1,
     });
     this.solidMaterials.push(asphaltRoadMat, this.vorhofMat);
+    for (const mat of [this.pathMat, asphaltRoadMat, this.vorhofMat]) {
+      this.wetSurfaces.push({ mat, dry: mat.color.clone(), roughness: mat.roughness });
+    }
 
     // Gammeldamm coastal road hugging the dike crown from Falshöft (u = -575) to Forecourt (u = -50)
     const gdLen = 525;
@@ -2626,13 +2675,9 @@ export class GeltingDikeScene {
     ];
     const moundGeo = new THREE.BufferGeometry();
     moundGeo.setAttribute('position', new THREE.Float32BufferAttribute(mVerts, 3));
-    moundGeo.setAttribute(
-      'uv',
-      new THREE.Float32BufferAttribute(
-        [0, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1],
-        2
-      )
-    );
+    const moundUv = mVerts.filter((_, i) => i % 3 !== 1).map((v) => v / 3.6);
+    moundGeo.setAttribute('uv', new THREE.Float32BufferAttribute(moundUv, 2));
+    moundGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(mVerts.length).fill(1), 3));
     moundGeo.setIndex(mIndices);
     moundGeo.computeVertexNormals();
     const moundMesh = new THREE.Mesh(moundGeo, this.terrainMat);
@@ -2797,20 +2842,26 @@ export class GeltingDikeScene {
     // 2d. Campingplatz Ostseesonne 2.0 — Lageplan 2026 structure (Wege, Wiesen vs Dauerstellplätze, Sanitär II, Sportfeld & Platz 162)
     this.windowMat = new THREE.MeshBasicMaterial({
       color: 0xffc670,
+      map: createInteriorLight(),
       transparent: true,
+      depthWrite: false,
       opacity: 0.88,
     });
     this.coastGroup.add(buildMotorhomeFleet(this.windowMat, this.solidMaterials));
     this.coastGroup.add(
       buildOstseesonneCampground({
+        grassMap: grass,
         pathMat: this.pathMat,
         vorhofMat: this.vorhofMat,
+        deckMap: createWeatheredTimberTexture(),
         windowMat: this.windowMat,
         solidMaterials: this.solidMaterials,
       })
     );
     this.coastGroup.add(
       buildGeltingBirkCorridor({
+        terrain: terrainMesh,
+        lite,
         vorhofMat: this.vorhofMat,
         pathMat: this.pathMat,
         solidMaterials: this.solidMaterials,
@@ -2831,180 +2882,23 @@ export class GeltingDikeScene {
     this.buildBalticTerns();
 
     this.beaconMat = new THREE.MeshBasicMaterial({
-      color: 0xffd38a,
+      color: 0xfff8e8,
       transparent: true,
+      depthWrite: false,
       opacity: 0,
     });
-    this.beaconMesh = new THREE.Mesh(new THREE.SphereGeometry(0.95, 12, 12), this.beaconMat);
-    this.beaconMesh.position.set(FALSHOFT_COAST_LOCAL.u, 17.8, FALSHOFT_COAST_LOCAL.z);
+    this.beaconMesh = new THREE.Mesh(new THREE.SphereGeometry(0.78, 12, 12), this.beaconMat);
+    this.beaconMesh.position.set(FALSHOFT_COAST_LOCAL.u, FALSHOFT_BASE_Y_M + LANTERN_Y, FALSHOFT_COAST_LOCAL.z);
     this.beaconMesh.renderOrder = 3;
     this.beaconMesh.visible = false;
     this.coastGroup.add(this.beaconMesh);
 
-    this.beamPivot = new THREE.Group();
-    this.beamPivot.position.set(FALSHOFT_COAST_LOCAL.u, 17.8, FALSHOFT_COAST_LOCAL.z);
-    const beamGeo = new THREE.ConeGeometry(28, 380, 16, 1, true);
-    beamGeo.translate(0, -190, 0);
-    beamGeo.rotateX(Math.PI / 2);
-    this.beamMat = new THREE.ShaderMaterial({
-      uniforms: { uOpacity: { value: 0.0 } },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uOpacity;
-        varying vec2 vUv;
-        void main() {
-          #include <logdepthbuf_fragment>
-          float fade = pow(clamp(vUv.y, 0.0, 1.0), 1.6);
-          gl_FragColor = vec4(1.0, 0.85, 0.56, fade * uOpacity);
-        }
-      `,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
-    const beam1 = new THREE.Mesh(beamGeo, this.beamMat);
-    const beam2 = new THREE.Mesh(beamGeo, this.beamMat);
-    beam2.rotation.y = Math.PI;
-    this.beamPivot.add(beam1, beam2);
-    this.beamPivot.visible = false;
-    this.coastGroup.add(this.beamPivot);
-
-    // 3. Baltic Sea 2.0 (Ostsee / Geltinger Bucht) — logarithmic-depth-safe reflections + dike-toe foam
-    this.seaMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uOpacity: { value: 1.0 },
-        uSunDirLocal: { value: new THREE.Vector3(0, -0.5, 0.86) },
-        uMoonDirLocal: { value: new THREE.Vector3(0.4, 0.3, -0.8) },
-        uMoonPhase: { value: 0.3 },
-        uAuroraOpacity: { value: 0.0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec3 vCoastPos;
-        void main() {
-          vCoastPos = vec3(position.x, -4.05, -position.y - 7010.0);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uTime;
-        uniform float uOpacity;
-        uniform vec3 uSunDirLocal;
-        uniform vec3 uMoonDirLocal;
-        uniform float uMoonPhase;
-        uniform float uAuroraOpacity;
-        varying vec3 vCoastPos;
-
-        float wave(vec2 p) {
-          float s = 0.0;
-          s += sin(dot(p, vec2(0.31, 0.17)) + uTime * 0.85);
-          s += 0.60 * sin(dot(p, vec2(-0.43, 0.51)) + uTime * 1.15);
-          s += 0.35 * sin(dot(p, vec2(0.67, -0.29)) - uTime * 1.40);
-          return s;
-        }
-
-        void main() {
-          #include <logdepthbuf_fragment>
-          vec3 camSea = vCoastPos;
-          float dist = length(camSea.xz);
-          vec3 viewDir = normalize(vec3(0.0, 1.75, 0.0) - camSea);
-
-          vec2 wp = camSea.xz;
-          vec3 N = vec3(0.0, 1.0, 0.0);
-          if (dist < 115.0) {
-            float e = 0.25;
-            float h0 = wave(wp);
-            float hx = wave(wp + vec2(e, 0.0)) - h0;
-            float hz = wave(wp + vec2(0.0, e)) - h0;
-            float rippleAmt = 0.085 * (1.0 - smoothstep(18.0, 110.0, dist));
-            N = normalize(vec3(-hx * rippleAmt, 1.0, -hz * rippleAmt));
-          }
-
-          float fres = pow(1.0 - max(0.0, dot(N, viewDir)), 2.8);
-          float dayMix = smoothstep(-0.06, 0.18, uSunDirLocal.y);
-          float twiMix = smoothstep(-0.26, -0.02, uSunDirLocal.y) * (1.0 - dayMix);
-
-          vec3 nightSea = mix(vec3(0.014, 0.026, 0.052), vec3(0.028, 0.052, 0.098), fres);
-          vec3 daySea = mix(vec3(0.04, 0.18, 0.32), vec3(0.28, 0.48, 0.68), fres);
-          vec3 baseCol = mix(nightSea, daySea, dayMix) + vec3(0.18, 0.11, 0.08) * twiMix * fres;
-
-          // Gentle foaming shoreline right along the seaward dike toe (z ≈ -11.5 m)
-          float shoreWave = sin(wp.x * 0.12 + uTime * 1.1) * 0.7;
-          float shoreBand = exp(-pow((wp.y + 11.5 + shoreWave) / 1.4, 2.0));
-          vec3 foamCol = mix(vec3(0.22, 0.30, 0.42), vec3(0.76, 0.84, 0.92), dayMix);
-          baseCol = mix(baseCol, foamCol, shoreBand * 0.42);
-
-          if (uMoonDirLocal.y > 0.02) {
-            vec3 L = normalize(uMoonDirLocal);
-            vec3 H = normalize(L + viewDir);
-            float glint = pow(max(0.0, dot(N, H)), 72.0) * (0.25 + 0.75 * uMoonPhase);
-            baseCol += vec3(0.75, 0.84, 1.0) * glint * 0.65;
-          }
-          if (uSunDirLocal.y > 0.0) {
-            vec3 L = normalize(uSunDirLocal);
-            vec3 H = normalize(L + viewDir);
-            float sGlint = pow(max(0.0, dot(N, H)), 84.0);
-            baseCol += vec3(1.0, 0.92, 0.78) * sGlint * 0.9;
-          }
-          if (uAuroraOpacity > 0.005) {
-            float seaAz = atan(camSea.x, -camSea.z);
-            float seaAuroraMask =
-              smoothstep(18.0, 220.0, dist) *
-              (1.0 - smoothstep(1800.0, 6200.0, dist)) *
-              smoothstep(0.15, -0.55, normalize(camSea.xz).y);
-            float shimmerW = 0.58 + 0.42 * sin(seaAz * 6.0 + N.x * 14.0 + N.z * 9.0 - uTime * 0.25);
-            vec3 aGreen = vec3(0.14, 0.96, 0.50);
-            vec3 aCyan  = vec3(0.14, 0.78, 1.00);
-            vec3 aGold  = vec3(0.98, 0.88, 0.22);
-            vec3 aRed   = vec3(0.96, 0.14, 0.22);
-            vec3 aPink  = vec3(0.98, 0.22, 0.60);
-            float cycle = uTime * 0.082;
-            float cyanPhase = pow(0.5 + 0.5 * cos(cycle), 1.5);
-            float goldPhase = pow(0.5 + 0.5 * cos(cycle - 2.0944), 1.8);
-            float redPhase  = pow(0.5 + 0.5 * cos(cycle - 4.1888), 1.8);
-            vec3 auroraWaterCol = mix(aGreen, aCyan, cyanPhase * 0.35);
-            auroraWaterCol = mix(auroraWaterCol, aGold, goldPhase * 0.72);
-            auroraWaterCol = mix(auroraWaterCol, aPink, (0.20 + 0.25 * redPhase));
-            auroraWaterCol = mix(auroraWaterCol, aRed, redPhase * 0.58);
-            baseCol += auroraWaterCol * seaAuroraMask * fres * shimmerW * uAuroraOpacity * 0.26;
-          }
-
-          float horizBlend = smoothstep(2200.0, 10500.0, dist);
-          vec3 horizCol = mix(vec3(0.032, 0.056, 0.112), vec3(0.54, 0.72, 0.92), dayMix);
-          horizCol = mix(horizCol, vec3(0.36, 0.24, 0.22), twiMix * 0.45);
-          baseCol = mix(baseCol, horizCol, horizBlend * 0.94);
-
-          gl_FragColor = vec4(baseCol, clamp(uOpacity, 0.0, 1.0));
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
-      transparent: false,
-      depthWrite: true,
-    });
+    this.seaMat = createBalticSea(this.weather, auroraGLSL, DIKE_HEADING_OFFSET_RAD);
     this.solidMaterials.push(this.seaMat);
-    const seaPlane = new THREE.Mesh(new THREE.PlaneGeometry(26000, 14000, 1, 1), this.seaMat);
-    seaPlane.rotation.x = -Math.PI / 2;
-    seaPlane.position.set(0, -4.05, -7010);
-    seaPlane.renderOrder = 1;
-    seaPlane.frustumCulled = false;
-    this.coastGroup.add(seaPlane);
+    this.seaPlane = new THREE.Mesh(createBalticGeometry(balticShoreZAt, GELTING_WALK_BOUNDS.waterY, lite), this.seaMat);
+    this.seaPlane.renderOrder = 1;
+    this.seaPlane.frustumCulled = false;
+    this.coastGroup.add(this.seaPlane);
 
     // 3b. Distant Danish horizon strips (Als/Kegnæs to the North, Ærø across open Baltic to the East) & Sailboats
     this.buildDistantBalticCoasts();
@@ -3129,20 +3023,6 @@ export class GeltingDikeScene {
     this.group.add(this.andromedaMesh);
 
     const glowTex = createSoftGlowTexture();
-    this.sunSprite = new THREE.Sprite(
-      new THREE.SpriteMaterial({
-        map: glowTex,
-        color: 0xffe8b0,
-        transparent: true,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-        depthTest: true,
-      })
-    );
-    this.sunSprite.scale.set(165, 165, 1);
-    this.sunSprite.renderOrder = 10;
-    this.group.add(this.sunSprite);
-
     for (const id of ['mercury', 'venus', 'mars', 'jupiter', 'saturn'] as const) {
       const sp = new THREE.Sprite(
         new THREE.SpriteMaterial({
@@ -3194,6 +3074,10 @@ export class GeltingDikeScene {
     this.meteorLine.frustumCulled = false;
     this.meteorLine.visible = false;
     this.group.add(this.meteorLine);
+
+    addCoastalHaze(this.coastGroup, this.weather, [this.distantCoastMat, this.sailMat, this.hullMat]);
+    this.rain = createCoastalRain(this.weather);
+    this.coastGroup.add(atmoMesh, this.rain);
 
     // Silently probe if user dropped /textures/gelting_dike_pano.jpg in public/textures/
     if (!this.customPanoCheckedDefault) {
@@ -3529,7 +3413,6 @@ export class GeltingDikeScene {
     const stations = 44;
     const u0 = SE_BIG_BEACH_TRANSITION.rampStartU;
     const u1 = SE_BIG_BEACH_TRANSITION.rampEndU;
-    const zEnd = -18.5;
 
     const sampleGroundY = (vx: number, vz: number): number => {
       const dikeY = dikeElevationMeters(vz);
@@ -3553,9 +3436,8 @@ export class GeltingDikeScene {
     for (let i = 0; i <= stations; i++) {
       const t = i / stations;
       // Tangent-continuous (dz/du = 0 at t = 0) progressive gentle left curve (-Z seaward) out onto sand beach
-      const curveT = Math.pow(t, 1.85);
       centerU.push(THREE.MathUtils.lerp(u0, u1, t));
-      centerZ.push(THREE.MathUtils.lerp(0.0, zEnd, curveT));
+      centerZ.push(beachAccessZ(t));
     }
 
     const rPos: number[] = [];
@@ -3575,9 +3457,8 @@ export class GeltingDikeScene {
       const seaPerpZ = -dirU;
 
       // Gently widen on dike slope, then smoothly taper tip onto sand so there is zero hard square cutoff
-      const widenHalfW = THREE.MathUtils.lerp(0.875, 1.35, THREE.MathUtils.smoothstep(t, 0.0, 0.80));
       const tipT = THREE.MathUtils.smoothstep(t, 0.84, 1.0);
-      const halfW = THREE.MathUtils.lerp(widenHalfW, 0.20, tipT);
+      const halfW = beachAccessHalfWidth(t);
 
       const cu = centerU[i];
       const cz = centerZ[i];
@@ -3621,8 +3502,6 @@ export class GeltingDikeScene {
     const stations = 96;
     const u0 = SE_TRAMPELPFAD_BENCH_LOCAL.startU;
     const u1 = SE_TRAMPELPFAD_BENCH_LOCAL.endU;
-    const pathCenterZ = (cu: number): number =>
-      0.20 * Math.sin((cu - u0) * 0.045) - 0.28 * THREE.MathUtils.smoothstep(cu, 112, 148);
 
     const pPos: number[] = [];
     const pUv: number[] = [];
@@ -3634,7 +3513,7 @@ export class GeltingDikeScene {
       const t = i / stations;
       const cu = THREE.MathUtils.lerp(u0, u1, t);
       centerU.push(cu);
-      centerZ.push(pathCenterZ(cu));
+      centerZ.push(trailCenterZ(cu));
     }
 
     for (let i = 0; i <= stations; i++) {
@@ -3694,7 +3573,7 @@ export class GeltingDikeScene {
 
     // Small, fine-bladed coastal Grashorste (dense multi-blade tussocks) flanking both sides of the Trampelpfad
     const rnd = makeRandom(77319);
-    const bladesPerTuft = 20;
+    const bladesPerTuft = 12;
     const tPos: number[] = [];
     const tCol: number[] = [];
     const tIdx: number[] = [];
@@ -3743,45 +3622,9 @@ export class GeltingDikeScene {
       roughness: 0.94,
       side: THREE.DoubleSide,
     });
+    applySeaBreeze(grassTuftMat, this.weather, true);
     this.solidMaterials.push(grassTuftMat);
-
-    const grassMatrices: THREE.Matrix4[] = [];
-    const grassColors: THREE.Color[] = [];
-    const dummy = new THREE.Object3D();
-    for (let i = 0; i < 190; i++) {
-      const t = (i + rnd() * 0.85) / 190;
-      const side = i % 2 === 0 ? -1 : 1;
-      const gu = THREE.MathUtils.lerp(u0 + 1.5, 330, t) + (rnd() - 0.5) * 0.55;
-      const gzCenter = pathCenterZ(gu);
-      const offset = 0.45 + rnd() * 0.68;
-      const gz = gzCenter + side * offset;
-      if (side === -1 && gz < -1.05) continue;
-      if (
-        Math.abs(gu - SE_TRAMPELPFAD_BENCH_LOCAL.benchU) < 1.35 &&
-        Math.abs(gz - SE_TRAMPELPFAD_BENCH_LOCAL.benchZ) < 0.72
-      ) {
-        continue;
-      }
-      const gy = dikeElevationMeters(gz) - 0.008;
-      dummy.position.set(gu, gy, gz);
-      dummy.rotation.set((rnd() - 0.5) * 0.12, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.12);
-      const s = 0.72 + rnd() * 0.48;
-      dummy.scale.set(s, s * (0.85 + rnd() * 0.32), s);
-      dummy.updateMatrix();
-      grassMatrices.push(dummy.matrix.clone());
-      grassColors.push(
-        new THREE.Color().setHSL(0.25 + (rnd() - 0.5) * 0.04, 0.20 + rnd() * 0.14, 0.78 + rnd() * 0.20)
-      );
-    }
-    const grassInst = new THREE.InstancedMesh(tuftGeo, grassTuftMat, grassMatrices.length);
-    for (let i = 0; i < grassMatrices.length; i++) {
-      grassInst.setMatrixAt(i, grassMatrices[i]);
-      grassInst.setColorAt(i, grassColors[i]);
-    }
-    grassInst.instanceMatrix.needsUpdate = true;
-    if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
-    grassInst.renderOrder = 3;
-    this.coastGroup.add(grassInst);
+    this.plantDikeSlopes(tuftGeo, grassTuftMat);
 
     // Weathered wooden viewing bench ("Holzbank") facing the Ostsee (-Z) & wide SE beach
     const timberMat = new THREE.MeshStandardMaterial({
@@ -3829,6 +3672,50 @@ export class GeltingDikeScene {
       bench.add(backSlat);
     }
     this.coastGroup.add(bench);
+  }
+
+  private plantDikeSlopes(geometry: THREE.BufferGeometry, material: THREE.MeshStandardMaterial): void {
+    const rnd = makeRandom(93852);
+    const perm = makePerm(629);
+    const plant = new THREE.Object3D();
+    const color = new THREE.Color();
+    const width = 12;
+    const attempts = 2350;
+    for (let start = -72; start < 384; start += width) {
+      const patch = new THREE.InstancedMesh(geometry, material, attempts);
+      let count = 0;
+      for (let i = 0; i < attempts; i++) {
+        const u = start + rnd() * width;
+        const trail = u >= SE_TRAMPELPFAD_BENCH_LOCAL.startU;
+        const z = i % 3 === 0
+          ? (trail ? trailCenterZ(u) : 0) + (rnd() < 0.5 ? -1 : 1) * ((trail ? 0.56 : 0.92) + rnd() * 1.36)
+          : -5.2 + rnd() * 13.6;
+        if (!canGrowDikeGrass(u, z)) continue;
+        const growth = fbm2D(u / 34, z / 28, perm, 3, 8);
+        if (growth < 0.21 + 0.15 * rnd()) continue;
+        const height = (0.46 + 1.08 * growth) * (0.56 + rnd() * 0.8);
+        const spread = 0.85 + rnd() * 0.8;
+        plant.position.set(u, dikeElevationMeters(z) - 0.014, z);
+        plant.rotation.y = rnd() * Math.PI * 2;
+        plant.scale.set(spread, height, spread);
+        plant.updateMatrix();
+        // Match the slope under the entire clump, including roots on the downhill side.
+        const slope = (dikeElevationMeters(z + 0.06) - dikeElevationMeters(z - 0.06)) / 0.12;
+        const m = plant.matrix.elements;
+        m[1] = m[2] * slope;
+        m[9] = m[10] * slope;
+        patch.setMatrixAt(count, plant.matrix);
+        const straw = THREE.MathUtils.smoothstep(1 - growth + rnd() * 0.25, 0.52, 0.93);
+        color.setRGB(0.36 + straw * 0.68, 0.49 + straw * 0.25, 0.31 + straw * 0.14);
+        patch.setColorAt(count++, color.multiplyScalar(0.75 + rnd() * 0.58));
+      }
+      patch.count = count;
+      patch.receiveShadow = true;
+      if (!count) continue;
+      patch.computeBoundingSphere();
+      this.grassPatches.push({ mesh: patch, center: start + width / 2, count });
+      this.coastGroup.add(patch);
+    }
   }
 
   private buildSeLilyPond(): void {
@@ -4940,7 +4827,7 @@ export class GeltingDikeScene {
     const zTop = -5.1;
     const zBot = -11.8;
     const apronDepth = zTop - zBot; // 6.7 m
-    const apronGeo = new THREE.PlaneGeometry(apronW, apronDepth, 120, 12);
+    const apronGeo = new THREE.PlaneGeometry(apronW, apronDepth, 330, 24);
     apronGeo.rotateX(-Math.PI / 2);
     const uvAttr = apronGeo.attributes.uv as THREE.BufferAttribute;
     for (let i = 0; i < uvAttr.count; i++) {
@@ -4953,9 +4840,9 @@ export class GeltingDikeScene {
       const zLocal = pos.getZ(i) + (zTop + zBot) * 0.5;
       pos.setX(i, u);
       pos.setZ(i, zLocal);
-      const bump = (Math.sin(u * 1.3 + zLocal * 2.1) * 0.03 + Math.cos(u * 0.45 - zLocal * 1.4) * 0.025);
+      const bump = Math.sin(u * 1.3 + zLocal * 2.1) * 0.016 + Math.cos(u * 0.45 - zLocal * 1.4) * 0.012;
       const endDrop = 0.42 * THREE.MathUtils.smoothstep(u, apronMaxU - 12, apronMaxU);
-      pos.setY(i, dikeElevationMeters(zLocal) + 0.055 + bump - endDrop);
+      pos.setY(i, dikeElevationMeters(zLocal) + 0.043 + bump - endDrop);
     }
     apronGeo.computeVertexNormals();
 
@@ -4975,8 +4862,10 @@ export class GeltingDikeScene {
     apronMesh.renderOrder = 2;
     this.coastGroup.add(apronMesh);
 
-    // 2. ~760 instanced 3D angular granite/fieldstone boulders along the lower seaward dike toe (1 draw call)
-    const boulderGeo = new THREE.IcosahedronGeometry(1.0, 1);
+    // Use the same rock placements for the detailed foreground and low-poly distance mesh.
+    this.distantGranite = new THREE.IcosahedronGeometry(1, 0);
+    this.distantGranite.scale(1, 0.78, 1);
+    const boulderGeo = this.granite = new THREE.IcosahedronGeometry(1.0, 1);
     const bPos = boulderGeo.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < bPos.count; i++) {
       const x = bPos.getX(i);
@@ -4988,69 +4877,62 @@ export class GeltingDikeScene {
       bPos.setXYZ(i, x * s, y * s * 0.78, z * s);
     }
     boulderGeo.computeVertexNormals();
+    const normals = boulderGeo.getAttribute('normal');
+    const n = new THREE.Vector3();
+    const smooth = new THREE.Vector3();
+    for (let i = 0; i < normals.count; i++) {
+      smooth.fromBufferAttribute(bPos, i);
+      smooth.y /= 0.78 ** 2;
+      n.fromBufferAttribute(normals, i).lerp(smooth.normalize(), 0.62).normalize();
+      normals.setXYZ(i, n.x, n.y, n.z);
+    }
 
+    const granite = graniteSurface();
     const boulderMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.90,
-      metalness: 0.04,
-      flatShading: true,
+      map: granite,
+      bumpMap: granite,
+      bumpScale: 0.012,
+      roughness: 0.83,
     });
     this.solidMaterials.push(boulderMat);
-
-    const COUNT = 760;
-    const boulderInst = new THREE.InstancedMesh(boulderGeo, boulderMat, COUNT);
-    boulderInst.receiveShadow = true;
-    boulderInst.renderOrder = 2;
-    boulderInst.frustumCulled = false;
 
     const rnd = makeRandom(41908);
     const dummy = new THREE.Object3D();
     const stoneColor = new THREE.Color();
     const tones = [
-      new THREE.Color(0xc6cacd), // sun-bleached pale Baltic granite
-      new THREE.Color(0xd5d8da), // bright bleached limestone cobble
-      new THREE.Color(0xb9b6ae), // warm chalky feldspar stone
-      new THREE.Color(0xa7acb0), // light coastal grey granite
-      new THREE.Color(0xb0b3a4), // lightly weathered upper stone
+      new THREE.Color(0xb9b4ab), new THREE.Color(0xa29c90), new THREE.Color(0xa08472),
+      new THREE.Color(0x807f7c), new THREE.Color(0x656668), new THREE.Color(0xd2c7b5),
     ];
 
-    for (let i = 0; i < COUNT; i++) {
-      // Concentrate detailed 3D stones near observer [-48..+52 m] and stretch sparser flanks ending at SE stoneEndU (+132 m)
-      const nearZone = i < 560;
-      let u = nearZone
-        ? -48 + rnd() * 100
-        : -145 + rnd() * (SE_BIG_BEACH_TRANSITION.stoneEndU + 145);
-      // Keep the concrete boat slip ramp corridor completely clear of granite boulders
-      if (u >= BOAT_SLIP_RAMP_LOCAL.u - 2.6 && u <= BOAT_SLIP_RAMP_LOCAL.u + 2.6) {
-        u = u < BOAT_SLIP_RAMP_LOCAL.u ? BOAT_SLIP_RAMP_LOCAL.u - 3.2 : BOAT_SLIP_RAMP_LOCAL.u + 3.2;
+    for (let start = -148; start < SE_BIG_BEACH_TRANSITION.stoneEndU; start += 20) {
+      const boulderInst = new THREE.InstancedMesh(boulderGeo, boulderMat, 360);
+      let count = 0;
+      for (let i = 0; i < 360; i++) {
+        const u = start + (i % 36 + 0.1 + 0.8 * rnd()) * 20 / 36;
+        if (Math.abs(u - BOAT_SLIP_RAMP_LOCAL.u) < BOAT_SLIP_RAMP_LOCAL.widthM / 2 + 0.71) continue;
+        const zCross = -5.34 - (Math.floor(i / 36) + rnd()) * 0.54;
+        const beachEdge = SE_BIG_BEACH_TRANSITION.stoneEndU + (zCross + 5.34) * 1.6 - rnd() * 6;
+        if (u > beachEdge) continue;
+        if (Math.hypot(u - 9.8, zCross + 10.8) < 1.3) continue;
+        const radius = 0.19 + rnd() * 0.26;
+        const wet = THREE.MathUtils.smoothstep(-zCross, 8.7, 10.4);
+        const slope = (dikeElevationMeters(zCross + 0.2) - dikeElevationMeters(zCross - 0.2)) / 0.4;
+        dummy.position.set(u, dikeElevationMeters(zCross) + radius * 0.24, zCross);
+        dummy.rotation.set(-Math.atan(slope) + (rnd() - 0.5) * 0.52, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.55);
+        dummy.scale.set(radius * (1 + rnd() * 0.48), radius * (0.58 + rnd() * 0.42), radius * (0.86 + rnd() * 0.4));
+        dummy.updateMatrix();
+        boulderInst.setMatrixAt(count, dummy.matrix);
+        stoneColor.copy(tones[Math.floor(rnd() * tones.length)]);
+        stoneColor.multiplyScalar((0.73 + rnd() * 0.48) * (1 - wet * 0.62));
+        boulderInst.setColorAt(count++, stoneColor);
       }
-      const zCross = -11.1 + rnd() * 5.6; // -11.1 (water edge) .. -5.5 (mid-slope transition)
-      const baseR = 0.22 + rnd() * 0.28;
-      const sx = baseR * (0.95 + rnd() * 0.55);
-      const sy = baseR * (0.48 + rnd() * 0.34);
-      const sz = baseR * (0.85 + rnd() * 0.50);
-
-      const y = dikeElevationMeters(zCross) + sy * 0.22;
-      dummy.position.set(u, y, zCross);
-      dummy.rotation.set((rnd() - 0.5) * 0.6, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.6);
-      dummy.scale.set(sx, sy, sz);
-      dummy.updateMatrix();
-      boulderInst.setMatrixAt(i, dummy.matrix);
-
-      const baseTone = tones[Math.floor(rnd() * tones.length)];
-      stoneColor.copy(baseTone);
-      const shade = 0.86 + rnd() * 0.24;
-      stoneColor.multiplyScalar(shade);
-      // Wet darker sheen right along the Baltic waterline
-      if (zCross < -9.3) {
-        const wet = THREE.MathUtils.clamp((-9.3 - zCross) / 1.8, 0, 1);
-        stoneColor.multiplyScalar(1 - wet * 0.44);
-      }
-      boulderInst.setColorAt(i, stoneColor);
+      boulderInst.count = count;
+      boulderInst.receiveShadow = true;
+      boulderInst.renderOrder = 2;
+      this.rockPatches.push({ mesh: boulderInst, center: start + 10 });
+      this.coastGroup.add(boulderInst);
     }
-    boulderInst.instanceMatrix.needsUpdate = true;
-    if (boulderInst.instanceColor) boulderInst.instanceColor.needsUpdate = true;
-    this.coastGroup.add(boulderInst);
 
     // Wet shallow-water stepping cobbles tucked off our small sand spit (matching PXL_20250403_175519229)
     const SHALLOW_COUNT = 24;
@@ -5090,22 +4972,29 @@ export class GeltingDikeScene {
   private buildGammeldammSandBeach(): void {
     const uMin = -580;
     const uMax = SE_BIG_BEACH_TRANSITION.maxU;
-    const segU = 360;
-    const segZ = 14;
+    const segU = 1040;
+    const segZ = 25;
     const bPos: number[] = [];
     const bUv: number[] = [];
+    const bColor: number[] = [];
     const bIdx: number[] = [];
+    const perm = makePerm(2176);
 
     for (let iz = 0; iz <= segZ; iz++) {
       const fSea = iz / segZ;
       for (let iu = 0; iu <= segU; iu++) {
         // Dense mesh resolution near Falshöft -> SE Strandabgang (-580..+360 m), stretching cleanly to 12.5 km horizon
         const u =
-          iu <= 260
-            ? THREE.MathUtils.lerp(uMin, 360, iu / 260)
-            : 360 + Math.pow((iu - 260) / (segU - 260), 2.2) * (uMax - 360);
-        bPos.push(u, balticBeachYAt(u, fSea), balticBeachZAt(u, fSea));
-        bUv.push((u - uMin) / 6.5, 1 - fSea);
+          iu <= 940
+            ? uMin + iu
+            : 360 + Math.pow((iu - 940) / (segU - 940), 2.2) * (uMax - 360);
+        const z = balticBeachZAt(u, fSea);
+        const patch = fbm2D(u / 63, z / 42, perm, 4, 8);
+        const wet = THREE.MathUtils.smoothstep(fSea + (patch - 0.5) * 0.18, 0.57, 0.76);
+        const shade = (0.71 + 0.48 * patch) * (1 - wet * 0.58);
+        bColor.push(shade, shade * (1 - wet * 0.09), shade * (1 - wet * 0.16));
+        bPos.push(u, balticBeachYAt(u, fSea), z);
+        bUv.push(u / 3.2, z / 3.2);
       }
     }
     const cols = segU + 1;
@@ -5122,24 +5011,50 @@ export class GeltingDikeScene {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(bPos, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(bUv, 2));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(bColor, 3));
     geo.setIndex(bIdx);
     geo.computeVertexNormals();
 
+    const sand = createBalticSandTexture();
     const sandMat = new THREE.MeshStandardMaterial({
-      map: createBalticSandTexture(),
-      roughness: 0.94,
-      metalness: 0.02,
-      transparent: true,
-      alphaTest: 0.04,
-      depthWrite: true,
+      map: sand,
+      bumpMap: sand,
+      bumpScale: 0.009,
+      vertexColors: true,
+      roughness: 0.89,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
     const sandMesh = new THREE.Mesh(geo, sandMat);
+    this.wetSurfaces.push({ mat: sandMat, dry: sandMat.color.clone(), roughness: sandMat.roughness });
     sandMesh.receiveShadow = true;
     sandMesh.renderOrder = 2;
     this.coastGroup.add(sandMesh);
+
+    const rnd = makeRandom(5617);
+    const stone = new THREE.Object3D();
+    const tone = new THREE.Color();
+    const shingle = new THREE.InstancedMesh(
+      new THREE.IcosahedronGeometry(1, 0),
+      new THREE.MeshStandardMaterial({ roughness: 0.76 }),
+      3600
+    );
+    for (let i = 0; i < shingle.count; i++) {
+      const u = 142 + rnd() * 165;
+      const belt = 0.68 + Math.sin(u * 0.37) * 0.025;
+      const f = i % 3 === 0 ? rnd() * 0.76 : belt + (rnd() - 0.5) * 0.13;
+      const size = 0.014 + rnd() ** 4 * (f > 0.6 ? 0.14 : 0.063);
+      stone.position.set(u, balticBeachYAt(u, f), balticBeachZAt(u, f));
+      stone.rotation.set(rnd() * 0.36, rnd() * Math.PI, rnd() * 0.23);
+      stone.scale.set(size, size * (0.31 + rnd() * 0.46), size * (0.61 + rnd() * 0.54));
+      stone.updateMatrix();
+      shingle.setMatrixAt(i, stone.matrix);
+      tone.setHSL(0.055 + rnd() * 0.07, rnd() * 0.22, 0.065 + rnd() ** 2 * 0.48);
+      shingle.setColorAt(i, tone.multiplyScalar(f > 0.67 ? 0.52 : 1));
+    }
+    shingle.castShadow = shingle.receiveShadow = true;
+    this.coastGroup.add(shingle);
   }
 
   private buildCoastalFlora(): void {
@@ -5154,10 +5069,13 @@ export class GeltingDikeScene {
 
     // 1. Echter Meerkohl (Crambe maritima): blue-green waxy leaf rosettes + creamy-white cauliflower flower domes
     const CRAMBE_COUNT = 90;
-    const crambeLeafGeo = new THREE.IcosahedronGeometry(0.32, 1);
-    const crambeBloomGeo = new THREE.IcosahedronGeometry(0.22, 1);
+    const crambeCrown = createCoastalCrown(0.30, 18);
+    this.shrubCrowns.push(crambeCrown);
+    const crambeBloomGeo = new THREE.OctahedronGeometry(0.052);
     const crambeLeafMat = new THREE.MeshStandardMaterial({
-      color: 0x557168,
+      color: 0x76968a,
+      side: THREE.DoubleSide,
+      vertexColors: true,
       roughness: 0.88,
       flatShading: true,
     });
@@ -5168,8 +5086,8 @@ export class GeltingDikeScene {
     });
     this.solidMaterials.push(crambeLeafMat, crambeBloomMat);
 
-    const crambeLeafInst = new THREE.InstancedMesh(crambeLeafGeo, crambeLeafMat, CRAMBE_COUNT);
-    const crambeBloomInst = new THREE.InstancedMesh(crambeBloomGeo, crambeBloomMat, CRAMBE_COUNT);
+    const crambeLeafInst = new THREE.InstancedMesh(crambeCrown.geometry, crambeLeafMat, CRAMBE_COUNT);
+    const crambeBloomInst = new THREE.InstancedMesh(crambeBloomGeo, crambeBloomMat, CRAMBE_COUNT * 9);
     crambeLeafInst.receiveShadow = true;
     crambeBloomInst.receiveShadow = true;
     crambeLeafInst.renderOrder = 2;
@@ -5180,7 +5098,7 @@ export class GeltingDikeScene {
       // Denser along Gammeldamm coastal strip u ∈ [-160, -32], scattered pockets near observer stones u ∈ [-32, 55]
       const gammeldammSide = attempt % 3 !== 0;
       const u = gammeldammSide ? -160 + rnd() * 128 : -32 + rnd() * 87;
-      const z = -11.2 + rnd() * 5.0;
+      const z = -8.8 + rnd() * 3.4;
       if (skipNearPlovers(u, z)) continue;
 
       const yBase = dikeElevationMeters(z) + 0.08;
@@ -5191,14 +5109,18 @@ export class GeltingDikeScene {
       dummy.updateMatrix();
       crambeLeafInst.setMatrixAt(ci, dummy.matrix);
 
-      dummy.position.set(u + 0.05 * sc, yBase + 0.13 * sc, z - 0.04 * sc);
-      dummy.scale.set(sc * 1.05, sc * 0.72, sc * 1.05);
-      dummy.updateMatrix();
-      crambeBloomInst.setMatrixAt(ci, dummy.matrix);
+      for (let j = 0; j < 9; j++) {
+        const angle = j * 2.4;
+        const reach = Math.sqrt(j) * 0.061 * sc;
+        dummy.position.set(u + reach * Math.sin(angle), yBase + (0.21 - j * 0.009) * sc, z + reach * Math.cos(angle));
+        dummy.scale.setScalar(sc * (0.7 + rnd() * 0.55));
+        dummy.updateMatrix();
+        crambeBloomInst.setMatrixAt(ci * 9 + j, dummy.matrix);
+      }
       ci++;
     }
     crambeLeafInst.count = ci;
-    crambeBloomInst.count = ci;
+    crambeBloomInst.count = ci * 9;
     crambeLeafInst.instanceMatrix.needsUpdate = true;
     crambeBloomInst.instanceMatrix.needsUpdate = true;
     this.coastGroup.add(crambeLeafInst, crambeBloomInst);
@@ -5244,24 +5166,24 @@ export class GeltingDikeScene {
     tuftGeo.computeVertexNormals();
 
     const tuftMat = new THREE.MeshStandardMaterial({
-      color: 0x6f8370,
+      color: 0xb0b67a,
       roughness: 0.90,
       side: THREE.DoubleSide,
     });
+    applySeaBreeze(tuftMat, this.weather);
     this.solidMaterials.push(tuftMat);
 
-    const TUFT_COUNT = 140;
+    const TUFT_COUNT = 530;
     const tuftInst = new THREE.InstancedMesh(tuftGeo, tuftMat, TUFT_COUNT);
     tuftInst.receiveShadow = true;
     tuftInst.renderOrder = 2;
     let ti = 0;
-    for (let attempt = 0; attempt < 320 && ti < TUFT_COUNT; attempt++) {
-      const gammeldammSide = attempt % 5 < 3;
-      const u = gammeldammSide ? -165 + rnd() * 135 : -30 + rnd() * 88;
-      const z = -11.1 + rnd() * 5.1;
+    for (let attempt = 0; attempt < 850 && ti < TUFT_COUNT; attempt++) {
+      const u = -145 + rnd() * 272;
+      const z = -4.65 - rnd() ** 2 * 3.6;
       if (skipNearPlovers(u, z)) continue;
 
-      const yBase = dikeElevationMeters(z) + 0.03;
+      const yBase = dikeElevationMeters(z) - 0.015;
       const sc = 0.75 + rnd() * 0.65;
       dummy.position.set(u, yBase, z);
       dummy.rotation.set(0.08 * (rnd() - 0.5), rnd() * Math.PI * 2, 0.08 * (rnd() - 0.5));
@@ -5277,10 +5199,13 @@ export class GeltingDikeScene {
     // 3. Kartoffelrose (Rosa rugosa): low lush dark-green shrubs + magenta-pink coastal rose blossoms
     const ROSA_COUNT = 34;
     const BLOOM_COUNT = 56;
-    const rosaBushGeo = new THREE.IcosahedronGeometry(0.36, 1);
+    const rosaCrown = createCoastalCrown(0.38, 64);
+    this.shrubCrowns.push(rosaCrown);
     const rosaBloomGeo = new THREE.CylinderGeometry(0.06, 0.03, 0.02, 5);
     const rosaLeafMat = new THREE.MeshStandardMaterial({
-      color: 0x3d6630,
+      color: 0x60833d,
+      vertexColors: true,
+      side: THREE.DoubleSide,
       roughness: 0.88,
       flatShading: true,
     });
@@ -5288,9 +5213,10 @@ export class GeltingDikeScene {
       color: 0xd64886,
       roughness: 0.72,
     });
+    applySeaBreeze(rosaLeafMat, this.weather);
     this.solidMaterials.push(rosaLeafMat, rosaBloomMat);
 
-    const rosaBushInst = new THREE.InstancedMesh(rosaBushGeo, rosaLeafMat, ROSA_COUNT);
+    const rosaBushInst = new THREE.InstancedMesh(rosaCrown.geometry, rosaLeafMat, ROSA_COUNT);
     const rosaBloomInst = new THREE.InstancedMesh(rosaBloomGeo, rosaBloomMat, BLOOM_COUNT);
     rosaBushInst.castShadow = true;
     rosaBushInst.receiveShadow = true;
@@ -5867,6 +5793,7 @@ export class GeltingDikeScene {
       companionLateralSign: 1,
       idleLeaveSec: 3.0,
       companionMoving: false,
+      gait: 0,
     };
   }
 
@@ -6218,8 +6145,14 @@ export class GeltingDikeScene {
   }
 
   private buildOstseesonneEntrance(): void {
+    const cladding = createWeatheredTimberTexture();
+    cladding.repeat.set(0.44, 0.28);
+    cladding.anisotropy = 4;
     const timberMat = new THREE.MeshStandardMaterial({
-      map: createWeatheredTimberTexture(),
+      map: cladding,
+      bumpMap: cladding,
+      bumpScale: 0.014,
+      color: 0xffedcf,
       roughness: 0.92,
       transparent: false,
       depthWrite: true,
@@ -6248,14 +6181,7 @@ export class GeltingDikeScene {
       depthWrite: true,
       opacity: 1,
     });
-    const darkGlassMat = new THREE.MeshStandardMaterial({
-      color: 0x1a2736,
-      roughness: 0.18,
-      metalness: 0.45,
-      transparent: false,
-      depthWrite: true,
-      opacity: 1,
-    });
+    const darkGlassMat = createWindowGlass();
     const concreteMat = new THREE.MeshStandardMaterial({
       color: 0x868a8e,
       roughness: 0.95,
@@ -6423,6 +6349,7 @@ export class GeltingDikeScene {
     mainRoof.position.set(0, (mainHLeft + mainHRight) * 0.5 + 0.06, -0.05);
     mainRoof.rotation.z = -slopeAngle;
     mainRoof.renderOrder = 2;
+    addPavilionTrim(mainBody, mainRoof, galvSteelMat);
     rec.add(mainRoof);
 
     // Seaward attached wing on +X with recessed rain gutter
@@ -6444,13 +6371,24 @@ export class GeltingDikeScene {
     );
     wingRoof.rotation.z = -Math.atan2(wingHLeft - wingHRight, wingW);
     wingRoof.renderOrder = 2;
+    addPavilionTrim(wingBody, wingRoof, galvSteelMat);
     rec.add(wingBody, wingRoof);
 
-    // Vertical galvanized rainwater downpipe between wing and main pavilion
-    const downpipe = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.7, 8), galvSteelMat);
-    downpipe.position.set(mainW * 0.5 + 0.11, 1.35, -mainD * 0.5 + 0.15);
-    downpipe.renderOrder = 2;
-    rec.add(downpipe);
+    const reveal = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.64, wingD - 0.12), roofMat);
+    reveal.position.set(mainW * 0.5 + 0.11, 1.32, 0.15);
+    rec.add(reveal);
+    for (const roof of [mainRoof, wingRoof]) {
+      const { width, depth } = roof.geometry.parameters;
+      const x = roof.position.x + width / 2;
+      const y = roof.position.y + width / 2 * Math.sin(roof.rotation.z) - 0.08;
+      const z = roof.position.z - depth / 2 + 0.74;
+      const downpipe = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, y, 10), galvSteelMat);
+      downpipe.position.set(x - 0.18, y / 2, z);
+      const elbow = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.22, 10), galvSteelMat);
+      elbow.rotation.z = Math.PI / 2;
+      elbow.position.set(x - 0.08, y, z);
+      rec.add(downpipe, elbow);
+    }
 
     const frontZ = -mainD * 0.5;
     const addFramedOpening = (
@@ -6465,21 +6403,44 @@ export class GeltingDikeScene {
       const grp = new THREE.Group();
       grp.position.set(cx, cy, cz);
       grp.rotation.y = rotY;
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.08), whiteFrameMat);
-      frame.renderOrder = 2;
-      const glass = new THREE.Mesh(new THREE.BoxGeometry(w - 0.18, h - 0.18, 0.1), darkGlassMat);
-      glass.renderOrder = 2;
-      const glow = new THREE.Mesh(new THREE.PlaneGeometry(w - 0.24, h - 0.24), this.windowMat);
-      glow.position.z = 0.06;
-      glow.renderOrder = 3;
-      const midMullion = new THREE.Mesh(new THREE.BoxGeometry(0.07, h - 0.12, 0.11), whiteFrameMat);
-      midMullion.renderOrder = 2;
-      grp.add(frame, glass, glow, midMullion);
+      const panes = w > 3 ? 3 : w > 1.4 ? 2 : 1;
+      const panel = hasLowerPanel ? h * 0.26 : 0;
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.075), whiteFrameMat);
+      grp.add(frame);
+      const paneW = (w - 0.10) / panes;
+      const paneH = h - panel - 0.16;
+      for (let i = 0; i < panes; i++) {
+        const x = (i - (panes - 1) / 2) * paneW;
+        const gasket = new THREE.Mesh(new THREE.BoxGeometry(paneW - 0.046, paneH + 0.03, 0.035), roofMat);
+        gasket.position.set(x, panel / 2, 0.05);
+        const pane = new THREE.PlaneGeometry(paneW - 0.08, paneH);
+        const glass = new THREE.Mesh(pane, darkGlassMat);
+        glass.position.set(x, panel / 2, 0.069);
+        const glow = new THREE.Mesh(pane, this.windowMat);
+        glow.position.set(x, panel / 2, 0.073);
+        grp.add(gasket, glass, glow);
+      }
+      for (let i = 0; i <= panes; i++) {
+        const stile = new THREE.Mesh(new THREE.BoxGeometry(0.052, h, 0.068), whiteFrameMat);
+        stile.position.set((i - panes / 2) * paneW, 0, 0.065);
+        grp.add(stile);
+      }
+      for (const sign of [-1, 1]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(w, 0.065, 0.085), whiteFrameMat);
+        rail.position.set(0, sign * (h / 2 - 0.0325), 0.065);
+        grp.add(rail);
+      }
       if (hasLowerPanel) {
-        const kick = new THREE.Mesh(new THREE.BoxGeometry(w - 0.12, h * 0.28, 0.11), whiteFrameMat);
-        kick.position.y = -h * 0.34;
-        kick.renderOrder = 2;
-        grp.add(kick);
+        const kick = new THREE.Mesh(new THREE.BoxGeometry(w - 0.14, 0.14, 0.03), galvSteelMat);
+        kick.position.set(0, -h / 2 + 0.14, 0.06);
+        const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.36, 8), galvSteelMat);
+        handle.position.set(panes === 1 ? -w / 2 + 0.14 : -0.09, -0.04, 0.15);
+        for (const dy of [-0.13, 0.13]) {
+          const mount = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.036, 0.09), galvSteelMat);
+          mount.position.set(handle.position.x, handle.position.y + dy, 0.11);
+          grp.add(mount);
+        }
+        grp.add(kick, handle);
       }
       rec.add(grp);
     };
@@ -6498,9 +6459,9 @@ export class GeltingDikeScene {
     rec.add(stepBase, stepCurb);
 
     // Iconic "Ostseesonne CAMPING · klein - fein - fröhlich" front signboard above entrance door
-    const frontSign = new THREE.Mesh(new THREE.BoxGeometry(3.55, 1.06, 0.08), signFrontMat);
+    const frontSign = new THREE.Mesh(new THREE.BoxGeometry(3.15, 0.78, 0.08), signFrontMat);
     frontSign.castShadow = true;
-    frontSign.position.set(-3.3, 2.86, frontZ - 0.06);
+    frontSign.position.set(-3.3, 2.76, frontZ - 0.06);
     frontSign.renderOrder = 2;
     rec.add(frontSign);
 
@@ -6510,15 +6471,26 @@ export class GeltingDikeScene {
     sill.position.set(0.3, 0.94, frontZ - 0.12);
     sill.renderOrder = 2;
     rec.add(sill);
+    const leaves = new THREE.MeshStandardMaterial({ color: 0x425b27, roughness: 0.86 });
+    this.solidMaterials.push(leaves);
+    const bloomRnd = makeRandom(9408);
+    const leafGeo = new THREE.IcosahedronGeometry(0.1, 0);
+    const bloomGeo = new THREE.IcosahedronGeometry(0.043, 0);
     for (const fx of [-0.65, 1.25]) {
       const box = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.18, 0.22), flowerBoxMat);
       box.position.set(fx, 1.05, frontZ - 0.16);
       box.renderOrder = 2;
-      const blooms = new THREE.Mesh(new THREE.SphereGeometry(0.18, 7, 6), flowerRedMat);
-      blooms.scale.set(1.7, 0.75, 0.9);
-      blooms.position.set(fx, 1.18, frontZ - 0.16);
-      blooms.renderOrder = 2;
-      rec.add(box, blooms);
+      rec.add(box);
+      for (let i = 0; i < 16; i++) {
+        const leaf = new THREE.Mesh(leafGeo, leaves);
+        leaf.position.set(fx + bloomRnd() * 0.6 - 0.3, 1.12 + bloomRnd() * 0.10, frontZ - 0.09 - bloomRnd() * 0.17);
+        leaf.scale.set(1.1, 0.78, 0.93);
+        const bloom = new THREE.Mesh(bloomGeo, flowerRedMat);
+        bloom.position.copy(leaf.position);
+        bloom.position.y += 0.075;
+        bloom.position.z -= 0.035;
+        rec.add(leaf, bloom);
+      }
     }
 
     // Seaward wing door on -Z (Wing Z = 0.15, front wall at z = 0.15 - 2.8 = -2.65)
@@ -6545,17 +6517,21 @@ export class GeltingDikeScene {
       const chair = new THREE.Group();
       chair.position.set(cx, 0, frontZ - 0.48);
       chair.rotation.y = yaw;
-      const frameL = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.66, 0.64), galvSteelMat);
-      frameL.position.set(-0.26, 0.33, 0);
-      const frameR = frameL.clone();
-      frameR.position.x = 0.26;
+      for (const side of [-1, 1]) {
+        for (const tilt of [-0.78, 0.78]) {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.55, 6), galvSteelMat);
+          leg.position.set(0.24 * side, 0.20, 0);
+          leg.rotation.x = tilt;
+          chair.add(leg);
+        }
+      }
       const seat = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.05, 0.44), skyBlueMat);
       seat.position.set(0, 0.36, -0.05);
       seat.rotation.x = 0.22;
       const back = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.52, 0.05), skyBlueMat);
       back.position.set(0, 0.62, 0.18);
-      back.rotation.x = -0.26;
-      chair.add(frameL, frameR, seat, back);
+      back.rotation.x = 0.18;
+      chair.add(seat, back);
       rec.add(chair);
     }
 
@@ -6566,9 +6542,15 @@ export class GeltingDikeScene {
     ] as const) {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 1.9, 6), galvSteelMat);
       pole.position.set(fx, 0.95, frontZ - 0.28);
-      const banner = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 1.12), mat);
-      banner.position.set(fx, 1.28, frontZ - 0.28);
-      banner.rotation.y = 0.25;
+      const banner = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 1.12, 8, 4), mat);
+      const cloth = banner.geometry.getAttribute('position');
+      for (let i = 0; i < cloth.count; i++) {
+        const t = (cloth.getX(i) + 0.21) / 0.42;
+        cloth.setZ(i, 0.042 * t * Math.sin(t * 6 + cloth.getY(i)));
+      }
+      banner.geometry.computeVertexNormals();
+      banner.position.set(fx - 0.21, 1.28, frontZ - 0.32);
+      banner.rotation.y = Math.PI - 0.19;
       rec.add(pole, banner);
     }
 
@@ -6628,11 +6610,22 @@ export class GeltingDikeScene {
 
     // Rear / dike-facing facade (+Z): Café & Restaurant "Op'n Diek" Biergarten terrace, Strandkörbe & royal-blue parasols
     const rearZ = mainD * 0.5;
+    addFramedOpening(-0.7, 1.01, rearZ + 0.03, 1.12, 2.02, 0, true);
     addFramedOpening(-2.8, 1.56, rearZ + 0.03, 2.2, 1.15, 0, false);
     addFramedOpening(1.4, 1.56, rearZ + 0.03, 1.85, 1.15, 0, false);
-    this.buildOpnDiekTerrace(rec, rearZ, galvSteelMat, timberMat, darkGlassMat);
-
-    this.coastGroup.add(rec);
+    addFramedOpening(3.95, 1.56, rearZ + 0.03, 2.1, 1.15, 0, false);
+    addFramedOpening(wingBody.position.x, 1.4, wingD / 2 + 0.18, 2.26, 1.12, 0, false);
+    const hedge = this.buildOpnDiekTerrace(rec, rearZ, galvSteelMat, timberMat);
+    // Bake the pavilion transform into the static facade, but keep the animated hedge instanced.
+    const pavilion = mergeStaticMeshesByMaterial(rec);
+    pavilion.traverse((part) => {
+      if (!(part instanceof THREE.Mesh)) return;
+      part.castShadow = part.receiveShadow = part.material !== this.windowMat;
+      part.renderOrder = part.material === this.windowMat ? 3 : 2;
+    });
+    hedge.applyMatrix4(rec.matrix);
+    this.visitors = createGeltingVisitors(rec.position, rec.rotation.y, OPN_DIEK_PARASOLS, promenadeHeightM);
+    this.coastGroup.add(pavilion, hedge, this.visitors.group);
 
     // Staggered galvanized bicycle barrier ("Fahrraddurchgangsblocker / Umlaufsperre") rotated 90° across the Deichweg by the Hütte
     const blockerPostGeo = new THREE.CylinderGeometry(0.035, 0.035, 1.0, 6);
@@ -6765,14 +6758,9 @@ export class GeltingDikeScene {
     rec: THREE.Group,
     rearZ: number,
     galvSteelMat: THREE.MeshStandardMaterial,
-    timberMat: THREE.MeshStandardMaterial,
-    darkGlassMat: THREE.MeshStandardMaterial
-  ): void {
-    const paversMat = new THREE.MeshStandardMaterial({
-      color: 0xa8adb2,
-      roughness: 0.90,
-      metalness: 0.02,
-    });
+    timberMat: THREE.MeshStandardMaterial
+  ): THREE.InstancedMesh {
+    const paversMat = createTerracePavers();
     const tableWoodMat = new THREE.MeshStandardMaterial({
       color: 0x8c633e,
       roughness: 0.80,
@@ -6787,11 +6775,7 @@ export class GeltingDikeScene {
       roughness: 0.72,
       side: THREE.DoubleSide,
     });
-    const korbRattanMat = new THREE.MeshStandardMaterial({
-      color: 0x3e444d,
-      roughness: 0.86,
-      metalness: 0.04,
-    });
+    const korbRattanMat = createWicker();
     const stripeBlueMat = new THREE.MeshStandardMaterial({
       map: createStrandkorbStripeTexture(false),
       roughness: 0.80,
@@ -6807,7 +6791,9 @@ export class GeltingDikeScene {
       roughness: 0.62,
     });
     const hedgeMat = new THREE.MeshStandardMaterial({
-      color: 0x2f5a28,
+      color: 0x557b37,
+      side: THREE.DoubleSide,
+      vertexColors: true,
       roughness: 0.90,
       flatShading: true,
     });
@@ -6827,11 +6813,14 @@ export class GeltingDikeScene {
 
     // 1. Unified Biergarten footprint directly on the cohesive Vorhof surface (+Z inside rec)
     const slabD = 8.2;
+    const paving = new THREE.Mesh(new THREE.PlaneGeometry(10.8, slabD), paversMat);
+    paving.rotation.x = -Math.PI / 2;
+    paving.position.set(0.25, 0.012, rearZ + slabD / 2);
+    const uv = paving.geometry.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 7, uv.getY(i) * 5.25);
+    terrace.add(paving);
 
     // Terrace door + Op'n Diek chalkboard plaque & sidewalk A-frame
-    const doorGlass = new THREE.Mesh(new THREE.BoxGeometry(1.05, 1.98, 0.06), darkGlassMat);
-    doorGlass.position.set(-0.7, 1.0, rearZ + 0.03);
-    doorGlass.renderOrder = 2;
     const wallPlaque = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.92, 0.05), menuMat);
     wallPlaque.position.set(-0.7, 2.55, rearZ + 0.04);
     wallPlaque.castShadow = true;
@@ -6841,15 +6830,22 @@ export class GeltingDikeScene {
     aFrame.rotation.x = -0.18;
     aFrame.castShadow = true;
     aFrame.renderOrder = 2;
-    terrace.add(doorGlass, wallPlaque, aFrame);
+    terrace.add(wallPlaque, aFrame);
 
     // 2. Four large square royal-blue Biergartenschirme with wooden tables & benches underneath
     const baseGeo = new THREE.BoxGeometry(0.68, 0.09, 0.68);
     const poleGeo = new THREE.CylinderGeometry(0.032, 0.036, 2.68, 8);
-    const tableTopGeo = new THREE.BoxGeometry(1.55, 0.06, 0.78);
+    const tableTopGeo = new THREE.BoxGeometry(1.55, 0.06, 0.148);
     const benchGeo = new THREE.BoxGeometry(1.50, 0.05, 0.34);
     const legSupportGeo = new THREE.BoxGeometry(0.07, 0.68, 0.66);
 
+    this.terraceLampMat = new THREE.MeshStandardMaterial({
+      color: 0xf3dfc0, emissive: 0xffbd65, emissiveIntensity: 0, roughness: 0.42,
+    });
+    const lampGlass = new THREE.CylinderGeometry(0.084, 0.076, 0.156, 16);
+    const lampRim = new THREE.CylinderGeometry(0.11, 0.112, 0.026, 16);
+    const lamps: THREE.Vector3[] = [];
+    rec.updateMatrix();
     for (const p of OPN_DIEK_PARASOLS) {
       const pGrp = new THREE.Group();
       pGrp.position.set(p.x, 0.0, p.z);
@@ -6871,8 +6867,26 @@ export class GeltingDikeScene {
       canopy.castShadow = true;
       canopy.renderOrder = 2;
       pGrp.add(base, pole, canopy);
+      const lamp = new THREE.Mesh(lampGlass, this.terraceLampMat);
+      lamp.position.y = 2.04;
+      pGrp.add(lamp);
+      for (const height of [1.96, 2.12]) {
+        const rim = new THREE.Mesh(lampRim, galvSteelMat);
+        rim.position.y = height;
+        pGrp.add(rim);
+      }
+      lamps.push(new THREE.Vector3(p.x, lamp.position.y, p.z).applyMatrix4(rec.matrix));
 
       const halfSide = p.size * 0.50;
+      const armLength = Math.hypot(halfSide, halfSide, 0.44);
+      for (let i = 0; i < 4; i++) {
+        const rib = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.018, armLength, 6), galvSteelMat);
+        const dir = new THREE.Vector3(i % 2 ? halfSide : -halfSide, -0.44, i < 2 ? halfSide : -halfSide);
+        rib.position.copy(dir).multiplyScalar(0.5);
+        rib.position.y += 2.815;
+        rib.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
+        pGrp.add(rib);
+      }
       const valGeo = new THREE.PlaneGeometry(p.size, 0.24);
       for (const [vx, vz, ry] of [
         [0, halfSide, 0],
@@ -6888,17 +6902,19 @@ export class GeltingDikeScene {
       }
 
       // Wooden Biergarten table + two benches tucked neatly under parasol
-      const tblTop = new THREE.Mesh(tableTopGeo, tableWoodMat);
-      tblTop.position.set(0, 0.72, 0.04);
-      tblTop.castShadow = true;
-      tblTop.renderOrder = 2;
-      pGrp.add(tblTop);
+      for (let board = -2; board <= 2; board++) {
+        const tblTop = new THREE.Mesh(tableTopGeo, tableWoodMat);
+        tblTop.position.set(0, 0.72, 0.04 + board * 0.157);
+        pGrp.add(tblTop);
+      }
       for (const sx of [-0.56, 0.56] as const) {
         const leg = new THREE.Mesh(legSupportGeo, timberMat);
         leg.position.set(sx, 0.36, 0.04);
         leg.castShadow = true;
         leg.renderOrder = 2;
-        pGrp.add(leg);
+        const bearer = new THREE.Mesh(new THREE.BoxGeometry(0.065, 0.092, 1.54), galvSteelMat);
+        bearer.position.set(sx, 0.36, 0.04);
+        pGrp.add(leg, bearer);
       }
       for (const bz of [-0.62, 0.70] as const) {
         const bench = new THREE.Mesh(benchGeo, tableWoodMat);
@@ -6909,14 +6925,15 @@ export class GeltingDikeScene {
       }
       terrace.add(pGrp);
     }
+    addTerraceLighting([tableWoodMat, paversMat, parasolMat, valanceMat], lamps, this.terraceLight);
 
     // 3. Five classic Baltic Strandkörbe lining the outer dike/Ostsee rim of the Op'n Diek terrace
-    const skBaseGeo = new THREE.BoxGeometry(1.16, 0.32, 0.72);
-    const skBackGeo = new THREE.BoxGeometry(1.16, 0.96, 0.14);
-    const skSideGeo = new THREE.BoxGeometry(0.11, 0.96, 0.70);
-    const skRoofGeo = new THREE.BoxGeometry(1.18, 0.12, 0.76);
-    const skSeatGeo = new THREE.BoxGeometry(0.96, 0.12, 0.62);
-    const skBackCushGeo = new THREE.BoxGeometry(0.96, 0.84, 0.09);
+    const skBaseGeo = new RoundedBoxGeometry(1.16, 0.32, 0.72, 1, 0.035);
+    const skBackGeo = new RoundedBoxGeometry(1.16, 0.96, 0.14, 1, 0.065);
+    const skSideGeo = new RoundedBoxGeometry(0.11, 0.96, 0.70, 1, 0.05);
+    const skRoofGeo = new RoundedBoxGeometry(1.18, 0.12, 0.76, 2, 0.055);
+    const skSeatGeo = new RoundedBoxGeometry(0.96, 0.12, 0.62, 1, 0.052);
+    const skBackCushGeo = new RoundedBoxGeometry(0.96, 0.84, 0.09, 1, 0.04);
     const skValanceGeo = new THREE.PlaneGeometry(1.06, 0.18);
     const skArmGeo = new THREE.BoxGeometry(0.12, 0.05, 0.48);
     const skFootGeo = new THREE.BoxGeometry(0.42, 0.05, 0.42);
@@ -6980,15 +6997,17 @@ export class GeltingDikeScene {
 
     // 4. Low natural coastal green hedge framing the inland/SE rim of the Op'n Diek patio
     const hedgeRnd = makeRandom(88421);
-    const hedgeGeo = new THREE.IcosahedronGeometry(0.46, 1);
+    applySeaBreeze(hedgeMat, this.weather);
+    const hedgeCrown = createCoastalCrown(0.57, 165);
+    this.shrubCrowns.push(hedgeCrown);
     const hedgePoints: Array<[number, number, number]> = [];
-    for (let hx = -4.6; hx <= 5.2; hx += 0.95) {
+    for (let hx = -4.6; hx <= 5.2; hx += 0.64) {
       hedgePoints.push([hx, 0.36, rearZ + slabD + 0.12]);
     }
-    for (let hz = rearZ + 1.0; hz <= rearZ + slabD - 0.5; hz += 1.05) {
+    for (let hz = rearZ + 1.0; hz <= rearZ + slabD - 0.5; hz += 0.69) {
       hedgePoints.push([-4.75, 0.36, hz]);
     }
-    const hedgeInst = new THREE.InstancedMesh(hedgeGeo, hedgeMat, hedgePoints.length);
+    const hedgeInst = new THREE.InstancedMesh(hedgeCrown.geometry, hedgeMat, hedgePoints.length);
     hedgeInst.castShadow = true;
     hedgeInst.receiveShadow = true;
     hedgeInst.renderOrder = 2;
@@ -7000,11 +7019,11 @@ export class GeltingDikeScene {
       hDummy.scale.set(1.15, 0.85 + hedgeRnd() * 0.25, 1.05);
       hDummy.updateMatrix();
       hedgeInst.setMatrixAt(i, hDummy.matrix);
+      hedgeInst.setColorAt(i, new THREE.Color().setRGB(0.82 + hedgeRnd() * 0.55, 0.86 + hedgeRnd() * 0.28, 0.94));
     }
     hedgeInst.instanceMatrix.needsUpdate = true;
-    terrace.add(hedgeInst);
-
     rec.add(terrace);
+    return hedgeInst;
   }
 
   public setAuroraEnabled(v: boolean): void {
@@ -7059,12 +7078,20 @@ export class GeltingDikeScene {
     earthBodyQuat: THREE.Quaternion,
     groundMix: number,
     issElements?: IssOrbitalElements,
-    viewerCoastPos?: { x: number; z: number } | null
+    viewerCoastPos?: { x: number; z: number } | null,
+    lite = false,
+    cameraPosition?: THREE.Vector3
   ): GeltingSkyTelemetry | null {
     const show = groundMix > 0.015;
     this.group.visible = show;
     if (!show) return null;
-    if (!this.initialized) this.ensureInitialized();
+    if (!this.initialized) this.ensureInitialized(lite);
+    if (this.weather.uLite.value !== lite) {
+      this.weather.uLite.value = lite;
+      this.seaPlane.geometry.dispose();
+      this.seaPlane.geometry = createBalticGeometry(balticShoreZAt, GELTING_WALK_BOUNDS.waterY, lite);
+    }
+    this.moonLight.castShadow = !lite;
 
     const enu = computeLocalEnuFrame(
       GELTING_DIKE_LOCATION.latDeg,
@@ -7095,43 +7122,102 @@ export class GeltingDikeScene {
 
     const dayMix = THREE.MathUtils.smoothstep(sunState.localDir.y, -0.04, 0.18);
     const twiMix = THREE.MathUtils.smoothstep(sunState.localDir.y, -0.22, -0.02) * (1 - dayMix);
-    this.starDimFactor = THREE.MathUtils.clamp(dayMix * 0.97 + twiMix * 0.45, 0, 0.98);
-
-    this.ambientLight.color.copy(NIGHT_AMBIENT_COL).lerp(DAY_AMBIENT_COL, dayMix);
-    this.ambientLight.intensity = THREE.MathUtils.lerp(0.62, 1.15, dayMix + twiMix * 0.4);
-    this.skyFillLight.color.copy(NIGHT_SKY_FILL_COL).lerp(DAY_SKY_FILL_COL, dayMix);
-    this.skyFillLight.groundColor.copy(NIGHT_GROUND_FILL_COL).lerp(DAY_GROUND_FILL_COL, dayMix);
-    this.skyFillLight.intensity = THREE.MathUtils.lerp(0.52, 0.95, dayMix + twiMix * 0.4);
-    this.moonLight.intensity = THREE.MathUtils.lerp(0.52, 1.35, dayMix);
-    if (sunState.localDir.y > 0.04) {
-      this.moonLight.position
-        .set(sunState.localDir.x, Math.max(sunState.localDir.y, 0.34), sunState.localDir.z)
-        .normalize()
-        .multiplyScalar(62);
-    } else if (moonState.localDir.y > 0.05) {
-      this.moonLight.position.copy(moonState.localDir).multiplyScalar(62);
-    } else {
-      this.moonLight.position.set(35, 52, -25);
+    const moonPhase = moonState.phaseFraction ?? 0;
+    const moonlight = moonPhase ** 2 * THREE.MathUtils.smoothstep(moonState.localDir.y, 0, 0.48);
+    const dark = 1 - THREE.MathUtils.smoothstep(sunState.altDeg, -15, -2);
+    const dt = this.weatherTime < 0 ? 0 : THREE.MathUtils.clamp(elapsedSec - this.weatherTime, 0, 0.25);
+    this.weatherTime = elapsedSec;
+    this.forecast.advance(dt);
+    const altitude = cameraPosition?.dot(enu.up) ?? 1.67;
+    const coastalLayer = 1 - THREE.MathUtils.smoothstep(altitude, 55, 300);
+    const conditions = this.weather.uConditions.value.copy(this.forecast.levels)
+      .multiplyScalar(coastalLayer * THREE.MathUtils.smoothstep(groundMix, 0.62, 0.98));
+    const { x: cloud, y: fog, z: rain, w: storm } = conditions;
+    const clearSky = 1 - Math.max(cloud, fog);
+    this.starDimFactor = 1 - dark * (1 - 0.32 * moonlight) * clearSky;
+    const hazeLight = (dayMix + 0.3 * twiMix) * (1 - 0.57 * storm);
+    this.weather.uCoastalHaze.value.set(
+      0.012 + 0.51 * hazeLight, 0.023 + 0.60 * hazeLight, 0.045 + 0.68 * hazeLight,
+      0.00027 * cloud + 0.021 * fog + 0.0015 * rain + 0.00039 * THREE.MathUtils.smoothstep(altitude, 8, 105)
+    );
+    this.rain.visible = rain > 0.001;
+    this.rain.geometry.setDrawRange(0, 2 * Math.round(rain * (lite ? 2200 : 6200)));
+    for (const { mat, dry, roughness } of this.wetSurfaces) {
+      mat.color.copy(dry).multiplyScalar(1 - 0.34 * rain);
+      mat.roughness = roughness - 0.42 * rain;
     }
 
-    this.atmoMat.uniforms.uSunDirLocal.value.copy(sunState.localDir);
-    this.atmoMat.uniforms.uOpacity.value = groundMix;
+    this.weather.uSunDirLocal.value.copy(sunState.localDir).applyQuaternion(this.coastQuatInv);
+    this.weather.uMoonDirLocal.value.copy(moonState.localDir).applyQuaternion(this.coastQuatInv);
+    this.weather.uMoonPhase.value = moonPhase;
+    const windStep = dt * (1 + 1.5 * storm - 0.68 * fog);
+    this.weather.uWind.value.x -= windStep * 2.1;
+    this.weather.uWind.value.y -= windStep * 6.4;
+    this.weather.uWaveTime.value += dt * (1 + 0.34 * storm - 0.32 * fog);
+    this.weather.uTime.value = elapsedSec;
+    this.weather.uOpacity.value = groundMix;
+    const eye = cameraPosition
+      ? this.coastalEye.copy(cameraPosition).applyQuaternion(this.inverseEnu.copy(enu.basisQuat).invert()).applyQuaternion(this.coastQuatInv)
+      : viewerCoastPos;
+    const x = eye?.x ?? 0;
+    const z = eye?.z ?? 0;
+    for (const { geometry, liteCount } of this.shrubCrowns) {
+      geometry.setDrawRange(0, lite ? liteCount : Infinity);
+    }
+    for (const { mesh, center, count } of this.grassPatches) {
+      const range = lite ? 10 : 23;
+      mesh.visible = Math.abs(center - x) < 6 + range && z > -5.2 - range && z < 8.4 + range;
+      mesh.count = lite ? Math.floor(count * 0.27) : count;
+    }
+    for (const { mesh, center } of this.rockPatches) {
+      const distance = Math.hypot(center - x, -8 - z);
+      const near = distance < (lite ? 17 : 42);
+      mesh.visible = distance < (lite ? 85 : 190);
+      mesh.geometry = near ? this.granite : this.distantGranite;
+      mesh.castShadow = near && !lite;
+    }
+    const sunlight = coastalSunlight(this.weather, x, z) * clearSky;
+    this.ambientLight.color.copy(NIGHT_AMBIENT_COL).lerp(DAY_AMBIENT_COL, dayMix);
+    this.ambientLight.intensity = THREE.MathUtils.lerp(0.62, 0.38, dayMix);
+    this.skyFillLight.color.copy(NIGHT_SKY_FILL_COL).lerp(DAY_SKY_FILL_COL, dayMix);
+    this.skyFillLight.groundColor.copy(NIGHT_GROUND_FILL_COL).lerp(DAY_GROUND_FILL_COL, dayMix);
+    this.skyFillLight.intensity = THREE.MathUtils.lerp(0.52, 1.56, dayMix + twiMix * 0.4);
+    this.skyFillLight.intensity *= 1 - 0.47 * storm - 0.14 * cloud;
+    // Widen the shadow footprint over the campsite, but keep the walking view at full texel density.
+    const aerial = THREE.MathUtils.smoothstep(altitude, 5, 42);
+    const extent = 58 + Math.round(aerial * 14) * 16;
+    const shadow = this.moonLight.shadow;
+    if (shadow.camera.right !== extent) {
+      shadow.camera.left = shadow.camera.bottom = -extent;
+      shadow.camera.right = shadow.camera.top = extent;
+      shadow.camera.far = 2 * extent + 59;
+      shadow.camera.updateProjectionMatrix();
+      shadow.bias = -0.0008 * 175 / shadow.camera.far;
+    }
+    const target = this.moonLight.target.position;
+    target.set(Math.round(x), 0, Math.round(z + 72 * aerial)).applyQuaternion(this.coastGroup.quaternion);
+    if (sunState.localDir.y > 0.0) {
+      this.moonLight.color.setHex(0xff8947).lerp(DAY_SUN_COL, dayMix);
+      this.moonLight.intensity = (1.48 + 2.17 * dayMix) * sunlight *
+        THREE.MathUtils.smoothstep(sunState.altDeg, 0, 2.5);
+      this.moonLight.position.copy(sunState.localDir).multiplyScalar(extent + 22);
+    } else {
+      this.moonLight.color.setHex(0xd9e6ff);
+      this.moonLight.intensity = 0.52 * moonlight * (1 - twiMix) * clearSky;
+      this.moonLight.position.copy(moonState.localDir).multiplyScalar(extent + 22);
+    }
 
-    const auroraOp = this.auroraEnabled ? groundMix * (1 - dayMix * 0.95) : 0;
+    this.moonLight.position.add(target);
+
+    const auroraOp = this.auroraEnabled ? groundMix * (1 - dayMix * 0.95) * clearSky : 0;
     this.auroraMesh.visible = auroraOp > 0.005;
-    this.auroraMat.uniforms.uTime.value = elapsedSec;
     this.auroraMat.uniforms.uOpacity.value = auroraOp;
 
     this.panoMesh.visible = this.panoEnabled && this.hasCustomPanoTex && groundMix > 0.05;
-    this.panoMat.uniforms.uOpacity.value = groundMix;
+    this.panoMat.uniforms.uOpacity.value = groundMix * clearSky;
     this.panoMat.uniforms.uYawOffset.value = THREE.MathUtils.degToRad(this.panoYawDeg);
     this.panoMat.uniforms.uTint.value = THREE.MathUtils.lerp(0.24, 1.0, dayMix + twiMix * 0.45);
 
-    this.seaMat.uniforms.uTime.value = elapsedSec;
-    this.seaMat.uniforms.uOpacity.value = groundMix;
-    this.seaMat.uniforms.uSunDirLocal.value.copy(sunState.localDir).applyQuaternion(this.coastQuatInv);
-    this.seaMat.uniforms.uMoonDirLocal.value.copy(moonState.localDir).applyQuaternion(this.coastQuatInv);
-    this.seaMat.uniforms.uMoonPhase.value = moonState.phaseFraction ?? 0.3;
     this.seaMat.uniforms.uAuroraOpacity.value = auroraOp;
 
     if (this.pondWaterMat) {
@@ -7153,6 +7239,7 @@ export class GeltingDikeScene {
     this.hullMat.uniforms.uOpacity.value = groundMix;
 
     const showBoats = groundMix > 0.05;
+    this.visitors.group.visible = showBoats;
     this.sailboatSailInst.visible = showBoats;
     this.sailboatHullInst.visible = showBoats;
     if (showBoats) {
@@ -7193,6 +7280,8 @@ export class GeltingDikeScene {
           ? 0.016
           : THREE.MathUtils.clamp(elapsedSec - this.lastPloverElapsedSec, 0, 0.12);
       this.lastPloverElapsedSec = elapsedSec;
+      this.visitorTimeSec += ploverDt;
+      this.visitors.update(this.visitorTimeSec, x, z, lite, dayMix * (1 - storm), this.dachshund ?? undefined);
 
       let flyingCount = 0;
       for (const p of this.ploverBirds) {
@@ -7300,8 +7389,8 @@ export class GeltingDikeScene {
             const turnRate = vx * this.tmpPloverNextVel.z - vz * this.tmpPloverNextVel.x;
             const targetRoll = THREE.MathUtils.clamp(turnRate * 7.5, -0.82, 0.82);
 
-            p.pitchCur += (targetPitch - p.pitchCur) * 0.16;
-            p.rollCur += (targetRoll - p.rollCur) * 0.16;
+            p.pitchCur = THREE.MathUtils.damp(p.pitchCur, targetPitch, 10, ploverDt);
+            p.rollCur = THREE.MathUtils.damp(p.rollCur, targetRoll, 10, ploverDt);
             p.root.rotation.order = 'YXZ';
             p.root.rotation.set(p.pitchCur, yaw, p.rollCur);
 
@@ -7342,14 +7431,14 @@ export class GeltingDikeScene {
         p.foldedWings.visible = true;
         p.leftFlyWingPivot.visible = false;
         p.rightFlyWingPivot.visible = false;
-        p.rollCur *= 0.85;
-        p.pitchCur *= 0.85;
+        p.rollCur = THREE.MathUtils.damp(p.rollCur, 0, 10, ploverDt);
+        p.pitchCur = THREE.MathUtils.damp(p.pitchCur, 0, 10, ploverDt);
 
         if (p.spot.mode === 'perched') {
           let yawDiff = p.spot.yawRad - p.yawCur;
           while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
           while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-          p.yawCur += yawDiff * 0.10;
+          p.yawCur += yawDiff * (1 - Math.exp(-6.3 * ploverDt));
           p.root.position.set(p.spot.u, p.perchY, p.spot.z);
           p.root.rotation.order = 'YXZ';
           p.root.rotation.set(p.pitchCur, p.yawCur, p.rollCur);
@@ -7387,9 +7476,9 @@ export class GeltingDikeScene {
               let yawDiff = targetYaw - p.yawCur;
               while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
               while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
-              p.yawCur += yawDiff * 0.12;
+              p.yawCur += yawDiff * (1 - Math.exp(-7.7 * ploverDt));
               walkActivity = THREE.MathUtils.clamp(p.walkSpeedMps / 0.34, 0.55, 1);
-              p.stridePhase += ploverDt * 7.5;
+              p.stridePhase += Math.hypot(stepU, nextZ - prevZ) * Math.PI * 2 / (0.15 * p.spot.scale);
             }
           }
 
@@ -7399,7 +7488,7 @@ export class GeltingDikeScene {
           p.root.rotation.order = 'YXZ';
           p.root.rotation.set(p.pitchCur, p.yawCur, p.rollCur);
 
-          const swing = Math.sin(p.stridePhase) * 0.36 * walkActivity;
+          const swing = Math.sin(p.stridePhase) * 0.55 * walkActivity;
           p.leftLegPivot.rotation.x = swing;
           p.rightLegPivot.rotation.x = -swing;
 
@@ -7413,11 +7502,14 @@ export class GeltingDikeScene {
           p.headPivot.rotation.y =
             Math.sin(elapsedSec * 1.1 + p.spot.phase * 1.7) * (0.18 + 0.28 * pauseFactor);
           p.headPivot.rotation.z = Math.sin(elapsedSec * 0.7 + p.spot.phase) * 0.05;
+          p.headPivot.rotation.x = peck * 1.5;
         }
       }
 
       if (this.dachshund) {
         const d = this.dachshund;
+        const prevU = d.curU;
+        const prevZ = d.curZ;
         // Track walker motion to invite the dachshund along as an energetic running companion
         if (viewerCoastPos) {
           const vx = viewerCoastPos.x;
@@ -7597,7 +7689,7 @@ export class GeltingDikeScene {
           }
         }
 
-        const yGround = sampleGeltingWalkHeightM(d.curU, d.curZ) - 0.012;
+        const yGround = promenadeHeightM(d.curU, d.curZ) + 0.005;
         const duSlope =
           (sampleGeltingWalkHeightM(d.curU + 0.15, d.curZ) -
             sampleGeltingWalkHeightM(d.curU - 0.15, d.curZ)) /
@@ -7617,26 +7709,23 @@ export class GeltingDikeScene {
         d.root.rotation.set(slopePitch, d.yawCur, slopeRoll);
 
         const isMoving = d.state === 'running' || (d.state === 'companion' && d.companionMoving);
-        const runActivity = isMoving ? THREE.MathUtils.clamp(d.speedMps / 2.6, 0.75, 1.5) : 0;
-        if (runActivity > 0) {
-          d.stridePhase += ploverDt * (16.5 + d.speedMps * 4.2);
-          // Symmetrical diagonal trot eliminates any head-on limping look while dashing smoothly
-          const sA = Math.sin(d.stridePhase) * 0.54 * Math.min(1.25, runActivity);
-          d.flLegPivot.rotation.x = sA;
-          d.brLegPivot.rotation.x = sA;
-          d.frLegPivot.rotation.x = -sA;
-          d.blLegPivot.rotation.x = -sA;
-          d.bodyPivot.position.y =
-            0.115 + Math.abs(Math.sin(d.stridePhase)) * 0.014 * Math.min(1.25, runActivity);
-          d.bodyPivot.rotation.x = Math.cos(d.stridePhase * 2.0) * 0.045 * Math.min(1.25, runActivity);
-        } else {
-          d.flLegPivot.rotation.x *= 0.8;
-          d.frLegPivot.rotation.x *= 0.8;
-          d.blLegPivot.rotation.x *= 0.8;
-          d.brLegPivot.rotation.x *= 0.8;
-          d.bodyPivot.position.y = 0.115;
-          d.bodyPivot.rotation.x = 0;
-        }
+        const moved = Math.hypot(d.curU - prevU, d.curZ - prevZ);
+        const speed = ploverDt > 0 ? moved / ploverDt : 0;
+        d.gait = THREE.MathUtils.damp(d.gait, Math.min(1.25, speed / 2.6), 12, ploverDt);
+        const runActivity = d.gait;
+        const gallop = THREE.MathUtils.smoothstep(speed, 2.9, 5.2);
+        d.stridePhase += moved * Math.PI * 2 / (0.34 + speed * 0.135);
+        const stride = 0.56 * runActivity;
+        const fore = Math.sin(d.stridePhase) * stride;
+        const hind = Math.sin(d.stridePhase + Math.PI * (1 - gallop * 0.22)) * stride;
+        const lag = Math.PI - gallop * 2.5;
+        d.flLegPivot.rotation.x = fore;
+        d.frLegPivot.rotation.x = Math.sin(d.stridePhase + lag) * stride;
+        d.blLegPivot.rotation.x = hind;
+        d.brLegPivot.rotation.x = Math.sin(d.stridePhase + lag + Math.PI * (1 - gallop * 0.22)) * stride;
+        const breath = Math.sin(elapsedSec * 3.4) * 0.002 * (1 - Math.min(1, runActivity));
+        d.bodyPivot.position.y = 0.115 + breath + Math.abs(fore) * 0.022;
+        d.bodyPivot.rotation.x = (0.042 * Math.cos(d.stridePhase * 2) + 0.075 * fore * gallop) * runActivity;
 
         // Flowing ears when running vs calm drape when sniffing or looking up
         const earBounce = Math.sin(d.stridePhase * 2.0 - 0.5) * 0.18 * runActivity;
@@ -7662,9 +7751,9 @@ export class GeltingDikeScene {
 
         // Expressive head posture
         if (happyPause) {
-          d.headPivot.rotation.set(-0.22, Math.sin(elapsedSec * 1.4) * 0.18, 0.14);
+          d.headPivot.rotation.set(-0.22, Math.sin(elapsedSec * 1.4) * 0.18, 0.16 * Math.sin(elapsedSec * 2.5));
         } else if (d.state === 'sniffing') {
-          d.headPivot.rotation.set(0.46, Math.sin(elapsedSec * 4.2) * 0.28, 0);
+          d.headPivot.rotation.set(0.86 + 0.10 * Math.sin(elapsedSec * 13), Math.sin(elapsedSec * 4.2) * 0.28, 0);
         } else {
           d.headPivot.rotation.set(-0.06 + Math.sin(d.stridePhase * 2.0) * 0.025, 0, 0);
         }
@@ -8546,12 +8635,15 @@ export class GeltingDikeScene {
     }
 
     this.pathMat.opacity = groundMix;
-    this.windowMat.opacity = groundMix * (0.88 * (1 - dayMix * 0.98));
+    const lamps = groundMix * (1 - THREE.MathUtils.smoothstep(sunState.altDeg, -4, 5));
+    this.windowMat.opacity = 0.88 * lamps;
+    this.terraceLight.value = 2.1 * lamps;
+    this.terraceLampMat.emissiveIntensity = 4.2 * lamps;
     if (this.shFlagMesh) {
       const fAttr = this.shFlagMesh.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < fAttr.count; i++) {
         const fx = fAttr.getX(i);
-        const flutter = Math.sin(elapsedSec * 3.1 - fx * 3.2) * 0.14 * (fx / 1.7);
+        const flutter = Math.sin(this.weather.uWaveTime.value * 3.1 - fx * 3.2) * (0.14 + 0.12 * storm) * (fx / 1.7);
         fAttr.setZ(i, flutter);
       }
       fAttr.needsUpdate = true;
@@ -8562,23 +8654,14 @@ export class GeltingDikeScene {
     const lhLightFactor = computeFalshoftLightFactor(sunState.altDeg);
     const showLhLight = groundMix > 0.05 && lhLightFactor > 0.005;
     this.beaconMesh.visible = showLhLight;
-    this.beamPivot.visible = showLhLight;
-    if (showLhLight) {
-      const pulse = 0.72 + 0.28 * Math.pow(Math.sin(elapsedSec * 1.4), 2);
-      this.beaconMat.opacity = groundMix * lhLightFactor * pulse;
-      this.beamPivot.rotation.y = elapsedSec * ((Math.PI * 2) / 14.0);
-      this.beamMat.uniforms.uOpacity.value = groundMix * lhLightFactor * 0.22;
-    } else {
-      this.beaconMat.opacity = 0;
-      this.beamMat.uniforms.uOpacity.value = 0;
-    }
+    this.beaconMat.opacity = groundMix * lhLightFactor * 0.78;
 
     // Ærø northern tip (Skjoldnæs Fyr): brief warm-white flash strictly at night, completely off in daylight
     const aeroeFlash = computeAeroeLighthouseFlash(elapsedSec, sunState.altDeg);
     const showAeroeBeacon = groundMix > 0.05 && aeroeFlash > 0.01;
     this.aeroeBeaconSprite.visible = showAeroeBeacon;
     if (showAeroeBeacon) {
-      this.aeroeBeaconMat.opacity = groundMix * aeroeFlash;
+      this.aeroeBeaconMat.opacity = groundMix * aeroeFlash * clearSky;
       const s = 42 + 62 * aeroeFlash;
       this.aeroeBeaconSprite.scale.set(s, s, 1);
     } else {
@@ -8592,18 +8675,9 @@ export class GeltingDikeScene {
       this.moonMesh.lookAt(this.tmpBeamLook);
       this.moonMat.uniforms.uSunDirWorld.value.copy(sunState.sceneDir);
       this.moonMat.uniforms.uOpacity.value =
-        groundMix * THREE.MathUtils.smoothstep(moonState.altDeg, -3, 2) * (1 - dayMix * 0.65);
+        groundMix * clearSky * THREE.MathUtils.smoothstep(moonState.altDeg, -3, 2) * (1 - dayMix * 0.65);
     } else {
       this.moonMesh.visible = false;
-    }
-
-    if (sunState.altDeg > -5) {
-      this.sunSprite.visible = true;
-      this.sunSprite.position.copy(sunState.localDir).multiplyScalar(CELESTIAL_SHELL_RADIUS_M);
-      (this.sunSprite.material as THREE.SpriteMaterial).opacity =
-        groundMix * THREE.MathUtils.smoothstep(sunState.altDeg, -4, 3);
-    } else {
-      this.sunSprite.visible = false;
     }
 
     for (const b of bodies) {
@@ -8621,7 +8695,7 @@ export class GeltingDikeScene {
           sm.userData.colorSet = true;
         }
         sm.opacity =
-          groundMix *
+          groundMix * clearSky *
           THREE.MathUtils.smoothstep(b.altDeg, -1.0, 4.0) *
           (1 - dayMix * 0.85);
       } else {
@@ -8662,7 +8736,7 @@ export class GeltingDikeScene {
       attr.setXYZ(1, this.tmpMeteorEnd.x, this.tmpMeteorEnd.y, this.tmpMeteorEnd.z);
       attr.needsUpdate = true;
       this.meteorLine.visible = true;
-      this.meteorMat.opacity = groundMix * Math.sin(prog * Math.PI) * (1 - dayMix);
+      this.meteorMat.opacity = groundMix * clearSky * Math.sin(prog * Math.PI) * (1 - dayMix);
     } else {
       this.meteorLine.visible = false;
     }
@@ -8693,7 +8767,7 @@ export class GeltingDikeScene {
         this.issPassSprite.visible = dayMix < 0.75;
         this.issPassSprite.position.copy(this.cachedIssLocalDir).multiplyScalar(CELESTIAL_SHELL_RADIUS_M * 0.95);
         (this.issPassSprite.material as THREE.SpriteMaterial).opacity =
-          groundMix *
+          groundMix * clearSky *
           THREE.MathUtils.smoothstep(this.cachedIssPass.altDeg, -1, 5) *
           (this.cachedIssPass.sunlit ? 0.95 : 0.35) *
           (1 - dayMix * 0.8);
@@ -8707,7 +8781,7 @@ export class GeltingDikeScene {
     const m31 = computeAndromedaSkyFrame(enu);
     this.tmpAndromedaLocalDir.copy(m31.localDir);
     const andromedaOp =
-      groundMix *
+      groundMix * clearSky *
       THREE.MathUtils.smoothstep(m31.altDeg, 1.0, 10.0) *
       (1 - dayMix * 0.98) *
       (1 - twiMix * 0.45);

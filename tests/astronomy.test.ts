@@ -21,6 +21,7 @@ import {
   GELTING_DIKE_LOCATION,
   computeAndromedaSkyFrame,
   computeGeocentricSkyBodies,
+  computeGeltingSunsetView,
   computeLocalEnuFrame,
   computeSunAltitudeDeg,
   computeTodayDayDate,
@@ -35,6 +36,7 @@ import {
 } from '../src/astronomy/issOrbit.ts';
 import {
   FISH_SPLASH_MAX_DIST_M,
+  computeCoastalMix,
   computeFishSplashAttenuation,
 } from '../src/audio/soundscape.ts';
 import {
@@ -62,6 +64,7 @@ import {
   computeTransitionDirection,
   computeWarpIntensity,
   evaluateSmoothFlightCurve,
+  geltingApproachEyeMeters,
   lerpLogRadius,
   shouldCoMoveWithSolarOrigin,
   slerpUnitVectors,
@@ -97,6 +100,8 @@ import {
   BIRK_INNER_DIKE_POINTS,
   BIRK_LAGOONS,
 } from '../src/scene/geltingBirkCorridor.ts';
+import { addGeltingHinterland } from '../src/scene/geltingHinterland.ts';
+import { textureCache } from '../src/core/textureCache.ts';
 import {
   CosmicJourneyController,
   EXTENDED_JOURNEY_STAGES,
@@ -140,7 +145,9 @@ import {
   balticBeachWidthAtU,
   balticBeachYAt,
   balticBeachZAt,
+  balticShoreZAt,
   buildPloverFlightCurve,
+  canGrowDikeGrass,
   clampGeltingWalkPosition,
   computeAeroeLighthouseFlash,
   computeDachshundCompanionTarget,
@@ -152,6 +159,9 @@ import {
   evaluateBalticCoastHeightM,
   sampleGeltingWalkHeightM,
 } from '../src/scene/geltingDikeScene.ts';
+import { createGeltingVisitors, promenadePose } from '../src/scene/geltingVisitors.ts';
+import { CoastalWeather } from '../src/scene/coastalWeather.ts';
+import { createBalticGeometry } from '../src/shaders/balticSea.ts';
 import { INTERSTELLAR_LANDMARKS, computeSolBeaconVisuals } from '../src/scene/interstellarScene.ts';
 import { MARS_ROVER_SITES } from '../src/scene/marsRoverLayer.ts';
 import { marsTerrainHeightM } from '../src/scene/marsSurfaceScene.ts';
@@ -1177,6 +1187,25 @@ test('CosmicJourneyController stages, flight->dwell->advance lifecycle, pause/re
   assert.equal(ctrl.getSnapshot().stageCount, 19);
 });
 
+test('Gelting sunset preset follows the descending Sun across seasons in the rendered ENU frame', () => {
+  const { latDeg, lonDeg } = GELTING_DIKE_LOCATION;
+  for (const month of [5, 11]) {
+    const input = new Date(2026, month, 21, 23);
+    const { date, azDeg } = computeGeltingSunsetView(input);
+    assert.equal(date.getUTCDate(), 21);
+    assert.equal(date.getUTCMonth(), month);
+    const enu = computeLocalEnuFrame(latDeg, lonDeg, getPlanetEphemeris(Astronomy.Body.Earth, date).bodyQuaternion);
+    const sun = computeGeocentricSkyBodies(date, enu).find(body => body.id === 'sun')!;
+    const obs = new Astronomy.Observer(latDeg, lonDeg, GELTING_DIKE_LOCATION.elevationM);
+    const eq = Astronomy.Equator(Astronomy.Body.Sun, date, obs, true, true);
+    assert.ok(Math.abs(Astronomy.Horizon(date, obs, eq.ra, eq.dec).altitude - 2) < 0.001);
+    assert.ok(sun.altDeg > 1 && sun.altDeg < 3);
+    assert.ok(Math.abs(sun.azDeg - azDeg) < 0.01);
+    assert.ok(month === 5 ? azDeg > 300 && azDeg < 320 : azDeg > 215 && azDeg < 235);
+    assert.ok(computeSunAltitudeDeg(new Date(date.getTime() + 30 * 60_000), latDeg, lonDeg) < 0);
+  }
+});
+
 test('Gelting Dike ENU frame & geocentric sky bodies match Astronomy.Horizon within 0.25 deg', () => {
   const obsDate = new Date('2026-12-08T21:00:00Z');
   const eph = getPlanetEphemeris(Astronomy.Body.Earth, obsDate);
@@ -1663,6 +1692,40 @@ test('Gelting Baltic horizon shows thin Denmark (North), delicate Ærø (East), 
   }
 });
 
+test('Dike grass keeps the road, stairs, bench and both branches of the beach fork clear', () => {
+  assert.ok(canGrowDikeGrass(0, -1.3));
+  assert.ok(canGrowDikeGrass(0, 3));
+  assert.ok(canGrowDikeGrass(150, -2));
+  assert.ok(!canGrowDikeGrass(0, 0.7));
+  assert.ok(!canGrowDikeGrass(-9.5, 3));
+  assert.ok(!canGrowDikeGrass(-34, 4));
+  assert.ok(!canGrowDikeGrass(BOAT_SLIP_RAMP_LOCAL.u, -3));
+  assert.ok(!canGrowDikeGrass(SE_TRAMPELPFAD_BENCH_LOCAL.benchU, SE_TRAMPELPFAD_BENCH_LOCAL.benchZ));
+  assert.ok(!canGrowDikeGrass(141, -3.4));
+  assert.ok(!canGrowDikeGrass(141, 0));
+});
+
+test('Baltic wave grid follows the actual beach at both walkable sites and on Quest', () => {
+  const desktop = createBalticGeometry(balticShoreZAt, -4.05, false);
+  const quest = createBalticGeometry(balticShoreZAt, -4.05, true);
+  assert.ok(quest.getAttribute('position').count < desktop.getAttribute('position').count / 5);
+  for (const grid of [desktop, quest]) {
+    const pos = grid.getAttribute('position');
+    const shore = grid.getAttribute('shoreZ');
+    for (const u of [14, 185]) {
+      let near = 0;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i);
+        if (Math.abs(x - u) > 2 || Math.abs(pos.getZ(i) - balticBeachZAt(x, 0.76)) > 2) continue;
+        near++;
+        assert.ok(Math.abs(shore.getX(i) - balticBeachZAt(x, 0.76)) < 0.001);
+      }
+      assert.ok(near >= 2, `Missing near-shore geometry at ${u}m`);
+    }
+    grid.dispose();
+  }
+});
+
 test('Falshöft lighthouse light stays OFF in daytime, scene removes spiky grass, and includes Steinpackung', () => {
   assert.equal(computeFalshoftLightFactor(18), 0);
   assert.equal(computeFalshoftLightFactor(0.1), 0);
@@ -1995,6 +2058,86 @@ test('Piebald Zwergdackel runs alongside walking observer (ahead, beside, behind
   assert.ok(dikeSrc.includes('idleLeaveSec'), 'Missing idle departure timer for dachshund');
 });
 
+test('Gelting starts fair and a manual change can interrupt a front without jumping', () => {
+  const weather = new CoastalWeather();
+  weather.advance(3600);
+  assert.equal(weather.levels.length(), 0);
+  weather.select('storm');
+  weather.advance(2.5);
+  const midway = weather.levels.clone();
+  assert.ok(midway.z > 0 && midway.z < 1 && midway.w > 0);
+  weather.select('fog');
+  weather.advance(0);
+  assert.ok(weather.levels.equals(midway));
+  weather.advance(5);
+  assert.ok(weather.levels.y > 0.9 && weather.levels.z === 0 && weather.levels.w === 0);
+  weather.advance(3600);
+  assert.equal(weather.mode, 'fog');
+});
+
+test('Automatic Gelting weather cycles through rain, storm and fog until manually overridden', () => {
+  const weather = new CoastalWeather();
+  weather.select('auto');
+  weather.advance(45);
+  const front = weather.levels.clone();
+  weather.advance(0.01);
+  assert.ok(front.clone().sub(weather.levels).length() < 0.001);
+  weather.advance(20);
+  assert.ok(weather.levels.z > 0.4);
+  weather.advance(45);
+  assert.ok(weather.levels.w > 0.9);
+  weather.advance(135);
+  assert.ok(weather.levels.y > 0.9);
+  weather.advance(45);
+  assert.equal(weather.levels.length(), 0);
+  weather.advance(45);
+  assert.ok(front.equals(weather.levels));
+  weather.select('fair');
+  weather.advance(120);
+  assert.equal(weather.levels.length(), 0);
+});
+
+test('Gelting promenade turns stay clear of barriers and keep the gait continuous across laps', () => {
+  for (const activity of ['walk', 'ride'] as const) {
+    let prev = promenadePose(activity, 0);
+    let turned = false;
+    for (let i = 1; i <= 5000; i++) {
+      const pose = promenadePose(activity, i * 0.05);
+      const du = pose.u - prev.u;
+      const dz = pose.z - prev.z;
+      const travel = pose.distance - prev.distance;
+      assert.ok(travel > 0 && travel <= (activity === 'ride' ? 0.21 : 0.065));
+      assert.ok(Math.abs(travel - Math.hypot(du, dz)) < 0.001);
+      assert.ok(du * Math.sin(pose.yaw) + dz * Math.cos(pose.yaw) > 0.99 * travel);
+      if (activity === 'walk') {
+        assert.ok(pose.u > -31 && pose.u < 105 && Math.abs(pose.z) < 0.875);
+      } else {
+        assert.ok(pose.u < -34.5 && Math.abs(pose.z) < 1.8);
+      }
+      if (du < 0) turned = true;
+      prev = pose;
+    }
+    assert.ok(turned);
+  }
+});
+
+test('Gelting visitors animate locally, scale down on Quest and leave at night', () => {
+  const visitors = createGeltingVisitors(new THREE.Vector3(-34, 0.105, 12), Math.PI / 2, OPN_DIEK_PARASOLS, () => 0.115);
+  const batches = visitors.group.children.filter((mesh) => mesh instanceof THREE.InstancedMesh);
+  const triangles = () => batches.reduce((sum, mesh) => sum + mesh.count * mesh.geometry.index.count / 3, 0);
+  visitors.update(2, -40, 0, false, 1);
+  const full = triangles();
+  const initial = batches.map(mesh => mesh.instanceMatrix.array.slice());
+  visitors.update(2.2, -40, 0, false, 1);
+  assert.ok(batches.some((mesh, i) => mesh.instanceMatrix.array.some((v, j) => v !== initial[i][j])));
+  visitors.update(2.2, -40, 0, true, 1);
+  assert.ok(triangles() > 0 && triangles() < full);
+  visitors.update(2.2, 300, 0, false, 1);
+  assert.equal(triangles(), 0);
+  visitors.update(2.2, -40, 0, false, 0);
+  assert.equal(visitors.group.visible, false);
+});
+
 test('Fish splash audio only plays when standing right at the pond and attenuates smoothly', () => {
   assert.equal(FISH_SPLASH_MAX_DIST_M, 30);
   assert.ok(computeFishSplashAttenuation(10) > 0.5, 'Splash should be clearly audible right beside pond');
@@ -2249,6 +2392,49 @@ test('Didymos & Dimorphos feature high-res rubble-pile geometry, 1024 PBR relief
   );
 });
 
+test('Gelting sound follows the shoreline, head turn, weather, night and drone altitude', () => {
+  const listener = { inlandM: 7, heightM: 2, rightZ: 1, daylight: 1, rain: 0, storm: 0, fog: 0 };
+  const beach = computeCoastalMix(listener);
+  const camp = computeCoastalMix({ ...listener, inlandM: 145 });
+  assert.ok(beach.surf > 6 * camp.surf && beach.breeze > camp.breeze);
+  assert.ok(beach.pan < 0 && computeCoastalMix({ ...listener, rightZ: -1 }).pan === -beach.pan);
+  assert.ok(beach.gull > 0 && computeCoastalMix({ ...listener, daylight: 0 }).gull === 0);
+  assert.ok(computeCoastalMix({ ...listener, heightM: 300 }).altitude < 0.04);
+  const storm = computeCoastalMix({ ...listener, rain: 1, storm: 1 });
+  assert.ok(storm.surf > beach.surf && storm.breeze > beach.breeze);
+  assert.ok(storm.thunder > 0 && storm.rain > 0 && storm.gull === 0);
+  assert.equal(computeCoastalMix({ ...listener, rain: 0.58, storm: 0.33 }).thunder, 0);
+});
+
+test('Gelting approach keeps the shoreline registered throughout the live map dissolve', () => {
+  const enu = computeLocalEnuFrame(54.76, 9.97, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 1.85));
+  const local = new THREE.Vector3(-568, 12, 12)
+    .applyAxisAngle(new THREE.Vector3(0, 1, 0), DIKE_HEADING_OFFSET_RAD).applyQuaternion(enu.basisQuat);
+  for (const bodyR of [0.015, 6.371]) {
+    const orbital = local.clone().multiplyScalar(bodyR / 6_371_000)
+      .addScaledVector(enu.up, bodyR * (1 + APPROACH_DIKE_CREST_OFFSET_M / 6_371_000));
+    let last = 0;
+    let blended = 0;
+    for (let i = 0; i <= 100; i++) {
+      const eye = new THREE.Vector3();
+      const { landscapeMix, crestAltKm } = computeGeltingPhase2CameraPose(
+        { p2: i / 100, bodyR, enu }, eye, new THREE.Vector3(), new THREE.Vector3()
+      );
+      assert.ok(landscapeMix >= last && landscapeMix - last < 0.1);
+      if (landscapeMix > 0 && landscapeMix < 1) {
+        blended++;
+        const coastEye = geltingApproachEyeMeters(eye, enu.up, bodyR, new THREE.Vector3());
+        const ray = orbital.clone().sub(eye).normalize();
+        assert.ok(ray.distanceTo(local.clone().sub(coastEye).normalize()) < 1e-8);
+        assert.ok(Math.abs(coastEye.dot(enu.up) - crestAltKm * 1000) < 1);
+      }
+      last = landscapeMix;
+    }
+    assert.ok(blended >= 15);
+    assert.equal(last, 1);
+  }
+});
+
 test('Gelting Phase 2 -> Phase 3 Falshoft lighthouse handoff has sub-pixel NDC continuity and smooth opacity fade', () => {
   const earthQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.31, -1.18, 0.14, 'YXZ'));
   const enu = computeLocalEnuFrame(
@@ -2327,9 +2513,13 @@ test('Gelting Phase 2 -> Phase 3 Falshoft lighthouse handoff has sub-pixel NDC c
     new THREE.Vector3(1, 1, 1)
   );
 
+  const approachGroup = createApproachFalshoftLighthouseGroup(undefined, true);
+  const groundTower = createApproachFalshoftLighthouseGroup();
+  const towerBounds = new THREE.Box3().setFromObject(approachGroup, true);
+  assert.ok(towerBounds.equals(new THREE.Box3().setFromObject(groundTower, true)));
   const landmarks = [
     { name: 'base', local: new THREE.Vector3(0, 0, 0) },
-    { name: 'spireTip', local: new THREE.Vector3(0, 25.35, 0) },
+    { name: 'spireTip', local: new THREE.Vector3(0, towerBounds.max.y, 0) },
     { name: 'galleryRim', local: new THREE.Vector3(3.0, 17.5, 0) },
   ];
   for (const lm of landmarks) {
@@ -2348,44 +2538,35 @@ test('Gelting Phase 2 -> Phase 3 Falshoft lighthouse handoff has sub-pixel NDC c
   }
 
   // 3. Verify setApproachFalshoftOpacity alpha states (opaque + transparent glass materials)
-  const opaqueMat = new THREE.MeshStandardMaterial({ color: 0xd22228 });
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x1c2c38,
-    transparent: true,
-    opacity: 0.72,
+  const entries = new Map<THREE.Material, { opacity: number; transparent: boolean }>();
+  approachGroup.traverse((part) => {
+    if (!(part instanceof THREE.Mesh)) return;
+    assert.equal(part.renderOrder, 25, 'The entire tower must render after Earth tiles');
+    const mat: THREE.Material = part.material;
+    entries.set(mat, { opacity: mat.opacity, transparent: mat.transparent });
   });
-  const approachGroup = new THREE.Group();
-  approachGroup.userData.approachMatEntries = [
-    { mat: opaqueMat, baseOpacity: opaqueMat.opacity, baseTransparent: opaqueMat.transparent },
-    { mat: glassMat, baseOpacity: glassMat.opacity, baseTransparent: glassMat.transparent },
-  ];
-  const entries = approachGroup.userData.approachMatEntries as Array<{
-    mat: THREE.MeshStandardMaterial;
-    baseOpacity: number;
-    baseTransparent: boolean;
-  }>;
+  assert.ok([...entries.values()].some(e => e.transparent && e.opacity < 1), 'Missing lantern glass');
+  assert.ok([...entries.values()].some(e => !e.transparent), 'Missing opaque tower');
 
   setApproachFalshoftOpacity(approachGroup, 0);
-  for (const e of entries) {
-    assert.equal(e.mat.opacity, 0);
-    assert.equal(e.mat.transparent, true);
+  for (const mat of entries.keys()) {
+    assert.equal(mat.opacity, 0);
+    assert.equal(mat.transparent, true);
   }
 
   setApproachFalshoftOpacity(approachGroup, 0.5);
-  assert.ok(Math.abs(opaqueMat.opacity - 0.5) < 1e-6);
-  assert.ok(Math.abs(glassMat.opacity - 0.36) < 1e-6);
-  for (const e of entries) {
-    assert.equal(e.mat.transparent, true);
-    assert.equal(e.mat.depthWrite, false);
+  for (const [mat, base] of entries) {
+    assert.equal(mat.opacity, base.opacity * 0.5);
+    assert.equal(mat.transparent, true);
+    assert.equal(mat.depthWrite, false);
   }
 
   setApproachFalshoftOpacity(approachGroup, 1.0);
-  assert.ok(Math.abs(opaqueMat.opacity - 1.0) < 1e-6);
-  assert.equal(opaqueMat.transparent, false);
-  assert.equal(opaqueMat.depthWrite, true);
-  assert.ok(Math.abs(glassMat.opacity - 0.72) < 1e-6);
-  assert.equal(glassMat.transparent, true);
-  assert.equal(glassMat.depthWrite, false);
+  for (const [mat, base] of entries) {
+    assert.equal(mat.opacity, base.opacity);
+    assert.equal(mat.transparent, base.transparent);
+    assert.equal(mat.depthWrite, !base.transparent);
+  }
 
   // 4. Static check that src/main.ts and src/scene/geltingDikeScene.ts wire the shared alignment & opacity helpers
   const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.ts'), 'utf8');
@@ -2397,10 +2578,8 @@ test('Gelting Phase 2 -> Phase 3 Falshoft lighthouse handoff has sub-pixel NDC c
   );
   const geltingSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/geltingDikeScene.ts'), 'utf8');
   assert.ok(
-    geltingSrc.includes('lh.userData.approachMatEntries = approachMats.map') &&
-      geltingSrc.includes('c.renderOrder = 25') &&
-      geltingSrc.includes('FALSHOFT_COAST_LOCAL.u, FALSHOFT_BASE_Y_M, FALSHOFT_COAST_LOCAL.z'),
-    'geltingDikeScene.ts must track approach materials, render after Earth tiles (order 25), and share FALSHOFT_BASE_Y_M'
+    geltingSrc.includes('FALSHOFT_COAST_LOCAL.u, FALSHOFT_BASE_Y_M, FALSHOFT_COAST_LOCAL.z'),
+    'The ground tower must use the same base height and coastal location as the approach'
   );
 });
 
@@ -2418,10 +2597,11 @@ test('Multi-spectral 6-color Aurora Borealis (green, yellow-gold, crimson, magen
     'pinkWave',
     'cyanWave',
     'uAuroraOpacity',
-    'auroraWaterCol',
   ]) {
     assert.ok(geltingSrc.includes(token), `geltingDikeScene.ts aurora shader missing spectral token: ${token}`);
   }
+  const seaSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/shaders/balticSea.ts'), 'utf8');
+  assert.ok(seaSrc.includes('auroraWaterCol') && seaSrc.includes('uAuroraOpacity'));
   assert.ok(
     geltingSrc.includes('this.seaMat.uniforms.uAuroraOpacity.value = auroraOp;'),
     'geltingDikeScene.ts update() must wire uAuroraOpacity onto Baltic seaMat'
@@ -2449,7 +2629,8 @@ test('Calmer phased northern Aurora bounds and Ærø North tip (Skjoldnæs Fyr) 
   const geltingSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/geltingDikeScene.ts'), 'utf8');
   assert.ok(
     geltingSrc.includes('float northFocus = smoothstep(0.18, 0.78, -d.z);') &&
-      geltingSrc.includes('if (d.y < 0.075 || d.y > 0.78) discard;') &&
+      geltingSrc.includes('if (d.y < 0.075 || d.y > 0.78) return vec4(0.0);') &&
+      geltingSrc.includes('if (light.a < 0.004) discard;') &&
       geltingSrc.includes('goldPhase') &&
       geltingSrc.includes('redPhase') &&
       geltingSrc.includes('cyanPhase'),
@@ -3126,6 +3307,25 @@ test('Cloud-free Bing Aerial tiles, low-altitude atmosphere fade & flash-free Ge
     !geltingLandingMatch[0].includes('0.24 *'),
     'Gelting landing must keep handoffVeilOpacity = 0 to avoid a white flash before Falshöft'
   );
+});
+
+test('Gelting: only replace the schematic fields after decoding, keeping pitches and tidal marsh level', async t => {
+  const terrain = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshStandardMaterial());
+  const positions = new THREE.Float32BufferAttribute([
+    -568, 0, 12, 2, -3.5, 126, 49, -3.5, 153, -2400, -3.5, 560, -310, -3.5, 840, 375, -3.5, 840,
+  ], 3);
+  terrain.geometry.setAttribute('position', positions);
+  const schematic = new THREE.Group();
+  const pending = Promise.resolve(new THREE.Texture());
+  t.mock.method(textureCache, 'load', () => pending);
+  const shelter = addGeltingHinterland(terrain, schematic, false);
+  assert.ok(schematic.visible && !shelter.visible);
+  assert.equal(positions.getY(4), -3.5);
+  await pending;
+  assert.ok(!schematic.visible && shelter.visible);
+  assert.deepEqual([0, 1, 2, 3].map(i => positions.getY(i)), [0, -3.5, -3.5, -3.5]);
+  assert.ok(positions.getY(4) > 0 && positions.getY(5) > 0);
+  assert.notEqual(positions.getY(4), positions.getY(5));
 });
 
 test('Geltinger Birk & Falshöft NW coastal approach corridor: roads, ring dike, lagoons, fields & clearance', () => {

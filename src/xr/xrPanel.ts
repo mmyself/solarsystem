@@ -34,7 +34,8 @@ export interface XrPanelState {
   journeyStageIndex: number;
   journeyLabel: string;
   dikeAurora: boolean;
-  dikeSkyMode: 'day' | 'night' | 'live';
+  dikeWeather: string;
+  dikeSkyMode: 'day' | 'sunset' | 'night' | 'live';
   dikeSpot: 'dike' | 'entrance';
   marsSunset: boolean;
   timeFactorLabel: string;
@@ -149,7 +150,7 @@ export class XRPanel {
 
   public render(state: XrPanelState): void {
     const row0 = state.info?.rows[0]?.[1] ?? '';
-    const hash = `${this.stagesOpen ? 1 : 0}|${this.exploreOpen ? 1 : 0}|${state.domain}|${state.navMode}|${state.scaleMode}|${state.orbits ? 1 : 0}|${state.constellations ? 1 : 0}|${state.nebulae ? 1 : 0}|${state.grid ? 1 : 0}|${state.paused ? 1 : 0}|${state.lightPulse ? 1 : 0}|${state.journeyRunning ? 1 : 0}|${state.journeyPaused ? 1 : 0}|${state.journeyDirection}|${state.journeyPreset}|${state.journeyStageCount}|${state.journeyStageIndex}|${state.journeyLabel}|${state.dikeAurora ? 1 : 0}|${state.dikeSkyMode}|${state.dikeSpot}|${state.marsSunset ? 1 : 0}|${state.timeFactorLabel}|${state.info?.id ?? ''}|${row0}`;
+    const hash = `${this.stagesOpen ? 1 : 0}|${this.exploreOpen ? 1 : 0}|${state.domain}|${state.navMode}|${state.scaleMode}|${state.orbits ? 1 : 0}|${state.constellations ? 1 : 0}|${state.nebulae ? 1 : 0}|${state.grid ? 1 : 0}|${state.paused ? 1 : 0}|${state.lightPulse ? 1 : 0}|${state.journeyRunning ? 1 : 0}|${state.journeyPaused ? 1 : 0}|${state.journeyDirection}|${state.journeyPreset}|${state.journeyStageCount}|${state.journeyStageIndex}|${state.journeyLabel}|${state.dikeAurora ? 1 : 0}|${state.dikeSkyMode}|${state.dikeWeather}|${state.dikeSpot}|${state.marsSunset ? 1 : 0}|${state.timeFactorLabel}|${state.info?.id ?? ''}|${row0}`;
     if (hash === this.lastStateHash) return;
     this.lastStateHash = hash;
     this.lastState = state;
@@ -394,16 +395,18 @@ export class XRPanel {
     if (state.navMode === 'ground-gelting') {
       addRow(176, [
         { id: 'ground:dike-day', label: '☀️ Tag', active: state.dikeSkyMode === 'day' },
+        { id: 'ground:dike-sunset', label: '🌅 Abendrot', active: state.dikeSkyMode === 'sunset' },
         { id: 'ground:dike-night', label: '🌙 Abendhimmel', active: state.dikeSkyMode === 'night' },
         { id: 'ground:dike-live', label: '🕒 Live', active: state.dikeSkyMode === 'live' },
+      ]);
+      addRow(232, [
         {
           id: 'ground:dike-spot',
           label: state.dikeSpot === 'entrance' ? '🌊 Zum Deich' : '🏠 Zufahrt',
           active: state.dikeSpot === 'entrance',
         },
-      ]);
-      addRow(232, [
         { id: 'ground:aurora', label: '🌌 Polarlicht', active: state.dikeAurora },
+        { id: 'ground:dike-weather', label: `☁️ ${state.dikeWeather}`, active: false },
         { id: 'toggle:constellations', label: '✨ Sternbilder', active: state.constellations },
         { id: 'ground:exit', label: '🚀 Zurück in Orbit', active: false },
       ]);

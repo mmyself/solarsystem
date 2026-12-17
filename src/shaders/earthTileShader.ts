@@ -15,6 +15,8 @@ export function createEarthTileMaterial(opts: EarthTileMaterialOptions): THREE.S
   return new THREE.ShaderMaterial({
     uniforms: {
       uImageryMap: { value: opts.imageryMap },
+      uLabelMap: { value: null },
+      uLabelOpacity: { value: 0 },
       uElevationMap: { value: opts.elevationMap },
       uHasElevation: { value: 0.0 },
       uNightMap: { value: opts.nightMap },
@@ -29,8 +31,8 @@ export function createEarthTileMaterial(opts: EarthTileMaterialOptions): THREE.S
       uElevExag: { value: 2.2 },
       uFadeEdge: { value: opts.fadeEdge },
       uSubCenterDir: { value: new THREE.Vector3(1, 0, 0) },
-      uFadeCosInner: { value: 0.96 },
-      uFadeCosOuter: { value: 0.91 },
+      uFadeChordSqInner: { value: 0.08 },
+      uFadeChordSqOuter: { value: 0.18 },
       uSunPos: { value: new THREE.Vector3(0, 0, 0) },
       uSunRadius: { value: 5.0 },
       uMoonPos: { value: new THREE.Vector3(1e9, 0, 0) },
@@ -80,6 +82,8 @@ export function createEarthTileMaterial(opts: EarthTileMaterialOptions): THREE.S
     fragmentShader: /* glsl */ `
       #include <logdepthbuf_pars_fragment>
       uniform sampler2D uImageryMap;
+      uniform sampler2D uLabelMap;
+      uniform float uLabelOpacity;
       uniform sampler2D uElevationMap;
       uniform float uHasElevation;
       uniform sampler2D uNightMap;
@@ -92,8 +96,8 @@ export function createEarthTileMaterial(opts: EarthTileMaterialOptions): THREE.S
       uniform float uTileZoom;
       uniform float uFadeEdge;
       uniform vec3 uSubCenterDir;
-      uniform float uFadeCosInner;
-      uniform float uFadeCosOuter;
+      uniform float uFadeChordSqInner;
+      uniform float uFadeChordSqOuter;
       uniform vec3 uSunPos;
       uniform float uSunRadius;
       uniform vec3 uMoonPos;
@@ -139,8 +143,9 @@ export function createEarthTileMaterial(opts: EarthTileMaterialOptions): THREE.S
 
         float alpha = uOpacity;
         if (uFadeEdge > 0.5) {
-          float cosDist = dot(normalize(vLocalDir), normalize(uSubCenterDir));
-          alpha *= smoothstep(uFadeCosOuter, uFadeCosInner, cosDist);
+          // At z=15 both cosines round to 1.0 in float32. Squared chord preserves the same feather.
+          vec3 chord = normalize(vLocalDir) - normalize(uSubCenterDir);
+          alpha *= 1.0 - smoothstep(uFadeChordSqInner, uFadeChordSqOuter, dot(chord, chord));
           if (alpha <= 0.005) discard;
         }
 
@@ -188,6 +193,10 @@ export function createEarthTileMaterial(opts: EarthTileMaterialOptions): THREE.S
         // Mask ocean glint strictly to water (not high snowfields / inland lakes)
         float waterMask = specMask * (1.0 - smoothstep(2.0, 30.0, elevC));
         vec3 dayCol = texture2D(uImageryMap, vUv).rgb;
+        if (uLabelOpacity > 0.0) {
+          vec4 label = texture2D(uLabelMap, vUv);
+          dayCol = mix(dayCol, label.rgb, label.a * uLabelOpacity);
+        }
 
         vec2 primaryCloudUv = vec2(fract(vEarthUv.x - uCloudPhase), vEarthUv.y);
         vec4 cTexAbove = texture2D(uCloudsMap, primaryCloudUv);

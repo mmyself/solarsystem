@@ -257,7 +257,7 @@
       <div id="xrBar" class="glass-panel">
         <button id="cinemaModeBtn" type="button" title="Kino-Modus ein/aus (Taste H)">🎬 Kino</button>
         <button id="qualityBtn" type="button" title="Grafikqualität umschalten: Auto / Hoch / Quest">⚡ Auto</button>
-        <button id="soundToggleBtn" type="button" title="Umgebungsklang ein-/ausschalten (Ostsee, Marswind, All)">🔇 Klang</button>
+        <button id="soundToggleBtn" type="button" title="Umgebungsklang ein-/ausschalten (Brandung, Wind, Möwen, Regen, Donner, Marswind und All)">🔇 Klang</button>
         <button id="vrBtn" disabled title="WebXR-Headset wird geprüft …">VR starten</button>
         <button id="mrBtn" disabled title="Mixed Reality wird geprüft …">Mixed Reality</button>
       </div>
@@ -329,8 +329,12 @@
       </div>
       <div class="dike-primary-bar">
         <button id="dikeDayBtn" title="Tageslicht am heutigen Datum anzeigen">☀️ Tag</button>
+        <button id="dikeSunsetBtn" title="Zur tief stehenden Abendsonne des gewählten Tages schauen">🌅 Abendrot</button>
         <button id="dikeNightBtn" title="Astronomisch exakten Abend-/Nachthimmel dieses Tages anzeigen">🌙 Abendhimmel</button>
         <button id="dikeLiveBtn" title="Aktuelle Echtzeit-Uhrzeit anzeigen">🕒 Live</button>
+        <label class="dike-weather">Wetter
+          <select id="dikeWeather" title="Wetterlage wählen oder automatisch wechseln lassen"></select>
+        </label>
         <button id="dikeSpotsMenuBtn" class="dike-menu-btn" type="button" title="Standort auf Vorplatz, Deich, Strand oder Teich wechseln">📍 Deich ▾</button>
         <button id="dikeDroneBtn" type="button" title="Drohnen-Zoom (Taste F oder Alt+Scroll): Vom aktuellen Standort senkrecht hoch- und wieder runterscrollen">🚁 Drohne (F)</button>
         <button id="dikeAuroraBtn" title="Polarlicht über der Ostsee ein-/ausblenden">🌌 Polarlicht</button>
@@ -358,13 +362,18 @@
           </div>
           <div class="dike-controls">
             <label class="dike-slider-box">
-              <span>Nachthimmel-Uhrzeit <strong id="dikeTimeVal">22:00 Uhr</strong></span>
+              <span>Uhrzeit <strong id="dikeTimeVal">22:00 Uhr</strong></span>
               <input id="dikeTimeSlider" type="range" min="-6" max="6" step="0.05" value="0" />
             </label>
             <label id="dikePanoYawWrap" class="dike-slider-box hidden">
               <span>360°-Foto Drehung <strong id="dikePanoYawVal">0°</strong></span>
               <input id="dikePanoYawSlider" type="range" min="-180" max="180" step="1" value="0" />
             </label>
+          </div>
+          <div class="dike-sky-note">
+            Hinterland: <a href="https://opendata.schleswig-holstein.de/dataset/digitale-orthophotos-dop20" target="_blank" rel="noopener noreferrer">DOP20</a>
+            © GeoBasis-DE/LVermGeo SH · <a href="https://creativecommons.org/licenses/by/4.0/deed.de" target="_blank" rel="noopener noreferrer">CC BY 4.0</a>
+            · Ausschnitt gedreht, farblich angepasst und auf das 3D-Modell projiziert
           </div>
         </div>
       </div>

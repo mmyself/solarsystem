@@ -45,7 +45,7 @@ function getLoader(): GLTFLoader {
   return sharedLoader;
 }
 
-function mergeStaticMeshesByMaterial(root: THREE.Group): THREE.Group {
+export function mergeStaticMeshesByMaterial(root: THREE.Group): THREE.Group {
   let meshCount = 0;
   root.traverse((o) => {
     if ((o as THREE.Mesh).isMesh) meshCount++;

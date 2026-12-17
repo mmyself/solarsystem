@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { createAwningPanel, createWindowGlass } from './coastalArchitecture.ts';
+import { createCoastalCrown } from './coastalVegetation.ts';
+import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
+import { makeRandom } from './proceduralTextures.ts';
 
 export interface CampgroundRoadSegment {
   id: string;
@@ -212,8 +217,10 @@ export const DAUERSTELLPLATZ_PITCHES: readonly DauerstellplatzPitch[] = [
 ];
 
 export interface OstseesonneCampgroundBuildParams {
+  grassMap: THREE.Texture;
   pathMat: THREE.Material;
   vorhofMat: THREE.Material;
+  deckMap: THREE.Texture;
   windowMat: THREE.Material;
   solidMaterials: THREE.Material[];
 }
@@ -230,11 +237,51 @@ function createVorzeltStripeTexture(): THREE.CanvasTexture {
       i % 3 === 0 ? '#eef2f5' : i % 3 === 1 ? '#1e649c' : '#2e90b4';
     ctx.fillRect(i * sw, 0, Math.ceil(sw + 1), c.height);
   }
+
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
+}
+
+function createPrivetHedge(length: number): THREE.BoxGeometry {
+  const geo = new THREE.BoxGeometry(0.75, 1.25, length, 2, 3, 25);
+  const positions = geo.getAttribute('position');
+  const colors: number[] = [];
+  for (let i = 0; i < positions.count; i++) {
+    const x = positions.getX(i);
+    const y = positions.getY(i);
+    const z = positions.getZ(i);
+    const crown = THREE.MathUtils.smoothstep(y, 0.12, 0.63);
+    const variation = Math.sin(z * 7.5 + x * 6) * Math.cos(z * 2.7 + y * 8);
+    positions.setXYZ(i, x * (1 - crown * 0.23 + variation * 0.16), y + crown * variation * 0.1, z);
+    const light = 0.92 + 0.47 * y + variation * 0.18;
+    colors.push(light * 0.96, light, light * 0.78);
+  }
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+function createPrivetMaterial(): THREE.MeshStandardMaterial {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const rnd = makeRandom(762);
+  const palette = ['#567432', '#324720', '#6f8437', '#415c27'];
+  ctx.fillStyle = '#263620';
+  ctx.fillRect(0, 0, 512, 128);
+  for (let i = 0; i < 12000; i++) {
+    ctx.fillStyle = palette[Math.floor(rnd() * palette.length)];
+    ctx.beginPath();
+    ctx.ellipse(rnd() * 512, rnd() * 128, 1.1, 3.4, rnd() * Math.PI, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshStandardMaterial({ map, bumpMap: map, bumpScale: 0.035, vertexColors: true, roughness: 0.94 });
 }
 
 function createPitchSignTexture(pitchNumber: string): THREE.CanvasTexture {
@@ -317,7 +364,8 @@ export function buildOstseesonneCampground(
 
   // 1. Materials (matching existing coastal & photo palette)
   const wieseMat = new THREE.MeshStandardMaterial({
-    color: 0x6f9846,
+    color: 0xf2ffde,
+    map: params.grassMap,
     roughness: 0.94,
     metalness: 0.0,
     polygonOffset: true,
@@ -325,7 +373,8 @@ export function buildOstseesonneCampground(
     polygonOffsetUnits: -1,
   });
   const sportLawnMat = new THREE.MeshStandardMaterial({
-    color: 0x5c8c42,
+    color: 0xd4eece,
+    map: params.grassMap,
     roughness: 0.93,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -362,13 +411,25 @@ export function buildOstseesonneCampground(
   });
   const ditchReedMat = new THREE.MeshStandardMaterial({ color: 0x456b32, roughness: 0.92 });
   const caravanWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f5f6, roughness: 0.52, metalness: 0.06 });
-  const pitchDarkWinMat = new THREE.MeshStandardMaterial({ color: 0x1b242c, roughness: 0.16, metalness: 0.55 });
+  const pitchDarkWinMat = createWindowGlass();
+  const rubberMat = new THREE.MeshStandardMaterial({ color: 0x242627, roughness: 0.84 });
   const vorzeltBaseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
-  const timberDeckMat = new THREE.MeshStandardMaterial({ color: 0x846c52, roughness: 0.90 });
-  const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x2f5327, roughness: 0.94 });
+  const timberDeckMat = new THREE.MeshStandardMaterial({
+    map: params.deckMap,
+    bumpMap: params.deckMap,
+    bumpScale: 0.02,
+    color: 0xf4d9b4,
+    roughness: 0.90,
+  });
+  const hedgeMat = createPrivetMaterial();
   const roofDarkMat = new THREE.MeshStandardMaterial({ color: 0x2a313a, roughness: 0.78, metalness: 0.12 });
   const metalSilverMat = new THREE.MeshStandardMaterial({ color: 0xb4bcc4, roughness: 0.42, metalness: 0.65 });
-  const treeCanopyMat = new THREE.MeshStandardMaterial({ color: 0x355c2b, roughness: 0.92 });
+  const treeCanopyMat = new THREE.MeshStandardMaterial({
+    color: 0x547139,
+    roughness: 0.92,
+    side: THREE.DoubleSide,
+    vertexColors: true,
+  });
   const treeTrunkMat = new THREE.MeshStandardMaterial({ color: 0x4b3828, roughness: 0.95 });
   const pipeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf0f4f7, roughness: 0.46 });
   const pingPongBlueMat = new THREE.MeshStandardMaterial({ color: 0x2b5f92, roughness: 0.55 });
@@ -389,6 +450,7 @@ export function buildOstseesonneCampground(
     ditchReedMat,
     caravanWhiteMat,
     pitchDarkWinMat,
+    rubberMat,
     vorzeltBaseMat,
     timberDeckMat,
     hedgeMat,
@@ -413,6 +475,8 @@ export function buildOstseesonneCampground(
     const d = zone.maxZ - zone.minZ;
     const geo = new THREE.PlaneGeometry(w, d);
     geo.rotateX(-Math.PI / 2);
+    const uv = geo.getAttribute('uv');
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * w / 4, uv.getY(i) * d / 4);
     const pad = new THREE.Mesh(geo, zone.kind === 'sportfeld' ? sportLawnMat : wieseMat);
     pad.position.set((zone.minU + zone.maxU) * 0.5, -3.525, (zone.minZ + zone.maxZ) * 0.5);
     pad.receiveShadow = true;
@@ -611,28 +675,54 @@ export function buildOstseesonneCampground(
     timberDeckMat
   );
   sClad.position.y = 0.68;
-  const sRoof = new THREE.Mesh(
-    new THREE.ConeGeometry(8.1, 1.65, 4),
-    roofDarkMat
+  const halfDepth = SANITAER_2_LOCAL.depthM / 2;
+  const gable = new THREE.Shape();
+  gable.moveTo(-halfDepth, 0);
+  gable.lineTo(0, 1.55);
+  gable.lineTo(halfDepth, 0);
+  const attic = new THREE.Mesh(
+    new THREE.ExtrudeGeometry(gable, { depth: SANITAER_2_LOCAL.widthM, bevelEnabled: false }), timberDeckMat
   );
-  sRoof.rotation.y = Math.PI * 0.25;
-  sRoof.scale.set(1.18, 1.0, 0.72);
-  sRoof.position.y = 3.78;
-  sRoof.castShadow = true;
-  const sSign = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.95), sanitaerSignMat);
-  sSign.position.set(-SANITAER_2_LOCAL.widthM * 0.5 - 0.09, 2.35, 0);
+  attic.rotation.y = Math.PI / 2;
+  attic.position.set(-SANITAER_2_LOCAL.widthM / 2, 3, 0);
+  san2.add(attic);
+  for (const side of [-1, 1]) {
+    const roof = new THREE.Mesh(
+      new THREE.BoxGeometry(SANITAER_2_LOCAL.widthM + 0.9, 0.14, Math.hypot(halfDepth, 1.55) + 0.8), roofDarkMat
+    );
+    roof.rotation.x = side * Math.atan2(1.55, halfDepth);
+    roof.position.set(0, 3.85, side * halfDepth / 2);
+    san2.add(roof);
+    for (let i = -2; i <= 2; i++) {
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.76, 0.12), roofDarkMat);
+      frame.position.set(i * 2.4, 2.14, side * halfDepth);
+      const pane = new THREE.Mesh(new THREE.BoxGeometry(1.53, 0.64, 0.14), pitchDarkWinMat);
+      pane.position.copy(frame.position);
+      const glow = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.6), params.windowMat);
+      glow.position.set(frame.position.x, 2.14, side * (halfDepth + 0.08));
+      glow.rotation.y = side < 0 ? Math.PI : 0;
+      san2.add(frame, pane, glow);
+    }
+  }
+  const sSign = new THREE.Mesh(new THREE.PlaneGeometry(3.1, 0.7), sanitaerSignMat);
+  sSign.position.set(-SANITAER_2_LOCAL.widthM * 0.5 - 0.09, 2.64, 0);
   sSign.rotation.y = -Math.PI * 0.5;
-  for (const wz of [-2.0, 0.0, 2.0]) {
-    const win = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.58), params.windowMat);
-    win.position.set(-SANITAER_2_LOCAL.widthM * 0.5 - 0.09, 2.15, wz);
-    win.rotation.y = -Math.PI * 0.5;
-    san2.add(win);
+  for (const wz of [-1.35, 1.35]) {
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.17, 1.14), roofDarkMat);
+    door.position.set(-SANITAER_2_LOCAL.widthM / 2 - 0.08, 1.085, wz);
+    const pane = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1.1, 0.92), pitchDarkWinMat);
+    pane.position.set(door.position.x - 0.08, 1.5, wz);
+    san2.add(door, pane);
   }
   const dumpApron = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.08, 4.4), gravelLaneMat);
   dumpApron.position.set(-SANITAER_2_LOCAL.widthM * 0.5 - 1.5, 0.04, -1.0);
-  san2.add(sWalls, sClad, sRoof, sSign, dumpApron);
+  san2.add(sWalls, sClad, sSign, dumpApron);
   san2.position.set(SANITAER_2_LOCAL.u, baseY, SANITAER_2_LOCAL.z);
-  root.add(san2);
+  const facilities = mergeStaticMeshesByMaterial(san2);
+  for (const part of facilities.children) {
+    if (part instanceof THREE.Mesh && part.material !== params.windowMat) part.castShadow = part.receiveShadow = true;
+  }
+  root.add(facilities);
 
   // Wertstoffhof (O)
   const wert = new THREE.Group();
@@ -656,14 +746,15 @@ export function buildOstseesonneCampground(
   const instPitches = DAUERSTELLPLATZ_PITCHES.filter((p) => !p.isUserPitch);
   const count = instPitches.length;
 
-  const hullInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.35, 2.25, 6.0), caravanWhiteMat, count);
-  const carRoofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.45, 0.14, 6.2), roofDarkMat, count);
+  const hullInst = new THREE.InstancedMesh(new RoundedBoxGeometry(2.35, 2.25, 6.0, 1, 0.18), caravanWhiteMat, count);
+  const carRoofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.45, 0.14, 6.2), caravanWhiteMat, count);
   const drawbarInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 0.14, 1.15), metalSilverMat, count);
-  const carWinInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.39, 0.62, 3.2), pitchDarkWinMat, count);
   const vorzeltInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.35, 2.05, 4.7), vorzeltBaseMat, count);
-  const vorRoofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.58, 0.16, 4.9), roofDarkMat, count);
+  const vorRoofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.58, 0.16, 4.9), vorzeltBaseMat, count);
   const deckInst = new THREE.InstancedMesh(new THREE.BoxGeometry(4.4, 0.12, 6.8), timberDeckMat, count);
-  const hedgeInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.75, 1.25, 8.6), hedgeMat, count);
+  const hedgeInst = new THREE.InstancedMesh(createPrivetHedge(8.6), hedgeMat, count * 2);
+  const hedgeRandom = makeRandom(891);
+  let hedgeCount = 0;
 
   const dummy = new THREE.Object3D();
   const cTmp = new THREE.Color();
@@ -697,11 +788,23 @@ export function buildOstseesonneCampground(
     setInst(hullInst, i, p.u, baseY, p.z, -1.15, 1.48, 0.0, p.yawRad);
     setInst(carRoofInst, i, p.u, baseY, p.z, -1.15, 2.66, 0.0, p.yawRad);
     setInst(drawbarInst, i, p.u, baseY, p.z, -1.15, 0.42, -3.45, p.yawRad);
-    setInst(carWinInst, i, p.u, baseY, p.z, -1.15, 1.78, 0.2, p.yawRad);
     setInst(vorzeltInst, i, p.u, baseY, p.z, 1.18, 1.12, 0.15, p.yawRad);
     setInst(vorRoofInst, i, p.u, baseY, p.z, 1.18, 2.20, 0.15, p.yawRad);
     setInst(deckInst, i, p.u, baseY, p.z, 0.55, 0.06, 0.2, p.yawRad);
-    setInst(hedgeInst, i, p.u, baseY, p.z, -3.85, 0.625, 0.2, p.yawRad);
+    const privet = (side: boolean, offset: number) => {
+      const height = 0.79 + hedgeRandom() * 0.45;
+      localPos.set(side ? -3.85 : -0.4, height * 0.625, side ? 0.2 : offset).applyAxisAngle(yAxis, p.yawRad);
+      dummy.position.set(p.u + localPos.x, baseY + localPos.y, p.z + localPos.z);
+      dummy.rotation.y = p.yawRad + (side ? 0 : Math.PI / 2);
+      dummy.scale.set(1, height, (side ? 0.85 : 0.71) + hedgeRandom() * 0.15);
+      dummy.updateMatrix();
+      hedgeInst.setMatrixAt(hedgeCount, dummy.matrix);
+      hedgeInst.setColorAt(hedgeCount++, cTmp.setRGB(0.74 + hedgeRandom() * 0.46, 0.8 + hedgeRandom() * 0.33, 0.84));
+    };
+    privet(true, 0);
+    // Close the garden end, not the access lane. The SW row faces the opposite way.
+    if (p.zoneId === 'graben-reihe-sw' || (p.zoneId === 'nw-hecken-reihe' && p.id !== '104')) privet(false, -4.8);
+    if (p.zoneId === 'mittlere-hecken-reihe') privet(false, -4.5);
 
     cTmp.setHex(
       p.vorzeltTone === 'slate-blue'
@@ -711,8 +814,11 @@ export function buildOstseesonneCampground(
           : 0xc2c8ce
     );
     vorzeltInst.setColorAt(i, cTmp);
+    vorRoofInst.setColorAt(i, cTmp.multiplyScalar(0.45 + 0.28 * Math.sin(i * 7.3)));
+    carRoofInst.setColorAt(i, cTmp.setHex(i % 5 === 0 ? 0x505965 : i % 3 === 0 ? 0xabb0b1 : 0xe2dfd4));
   }
-  for (const m of [hullInst, carRoofInst, drawbarInst, carWinInst, vorzeltInst, vorRoofInst, deckInst, hedgeInst]) {
+  hedgeInst.count = hedgeCount;
+  for (const m of [hullInst, carRoofInst, drawbarInst, vorzeltInst, vorRoofInst, deckInst, hedgeInst]) {
     m.instanceMatrix.needsUpdate = true;
     m.castShadow = true;
     m.receiveShadow = true;
@@ -720,6 +826,75 @@ export function buildOstseesonneCampground(
     root.add(m);
   }
   if (vorzeltInst.instanceColor) vorzeltInst.instanceColor.needsUpdate = true;
+
+  // Build seals, glazing, wheels and awning piping once, then instance each material across the row.
+  const panelGeo = createAwningPanel();
+  const pitchDetails = (hero: boolean) => {
+    const group = new THREE.Group();
+    const cx = hero ? -1.18 : -1.15;
+    const carSide = hero ? -2.39 : -2.325;
+    const tentSide = hero ? 2.47 : 2.355;
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.18, 5.84), rubberMat);
+    chassis.position.set(cx, 0.32, 0);
+    group.add(chassis);
+    const panel = (x: number, y: number, z: number, yaw: number, w: number, h: number, frame: THREE.Material) => {
+      const seal = new THREE.Mesh(panelGeo, frame);
+      seal.rotation.y = yaw;
+      seal.position.set(x, y, z);
+      seal.scale.set(w + 0.09, h + 0.09, 1);
+      const glass = new THREE.Mesh(panelGeo, pitchDarkWinMat);
+      glass.rotation.y = yaw;
+      glass.position.copy(seal.position);
+      glass.translateZ(0.012);
+      glass.scale.set(w, h, 1);
+      group.add(seal, glass);
+      if (hero) {
+        const glow = new THREE.Mesh(panelGeo, params.windowMat);
+        glow.rotation.y = yaw;
+        glow.position.copy(glass.position);
+        glow.translateZ(0.008);
+        glow.scale.set(w, h, 1);
+        group.add(glow);
+      }
+    };
+    for (const side of [-1, 1]) {
+      for (const end of [-1, 1]) {
+        const jack = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.26, 0.08), metalSilverMat);
+        const onDeck = hero || side === 1;
+        jack.position.set(cx + side * 0.92, onDeck ? 0.26 : 0.13, end * 2.62);
+        group.add(jack);
+      }
+      panel(carSide - 0.01, 1.78, side * 1.54, -Math.PI / 2, 1.38, 0.64, rubberMat);
+      panel(cx, 1.78, side * (hero ? 3.11 : 3.01), side < 0 ? Math.PI : 0, 1.74, 0.69, rubberMat);
+      panel(tentSide + 0.01, 1.35, 0.15 + side * 0.79, Math.PI / 2, 1.35, 0.97, pipeWhiteMat);
+      panel(1.22, 1.35, 0.15 + side * (hero ? 2.46 : 2.36), side < 0 ? Math.PI : 0, 1.53, 0.96, pipeWhiteMat);
+      const tyre = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.21, 16), rubberMat);
+      tyre.rotation.z = Math.PI / 2;
+      tyre.position.set(cx + side * 1.07, hero ? 0.48 : side === 1 ? 0.46 : 0.34, 0.24);
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.19, 0.19, 0.23, 12), metalSilverMat);
+      hub.rotation.z = Math.PI / 2;
+      hub.position.copy(tyre.position);
+      group.add(tyre, hub);
+    }
+    const skylight = new THREE.Mesh(new RoundedBoxGeometry(0.85, 0.16, 1.15, 1, 0.06), pitchDarkWinMat);
+    skylight.position.set(cx, hero ? 2.81 : 2.77, 0.65);
+    const door = new THREE.Mesh(new THREE.BoxGeometry(0.055, 1.92, 0.76), pipeWhiteMat);
+    door.position.set(tentSide, 1.11, -1.78);
+    const grip = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.19, 0.032), rubberMat);
+    grip.position.set(tentSide + 0.045, 0.98, -1.48);
+    const skirt = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.17, hero ? 4.94 : 4.74), roofDarkMat);
+    skirt.position.set(tentSide - 1.16, 0.22, 0.15);
+    group.add(skylight, door, grip, skirt);
+    panel(tentSide + 0.04, 1.44, -1.78, Math.PI / 2, 0.55, 0.9, roofDarkMat);
+    return mergeStaticMeshesByMaterial(group);
+  };
+  for (const part of pitchDetails(false).children) {
+    if (!(part instanceof THREE.Mesh)) continue;
+    const inst = new THREE.InstancedMesh(part.geometry, part.material, count);
+    instPitches.forEach((p, i) => setInst(inst, i, p.u, baseY, p.z, 0, 0, 0, p.yawRad));
+    inst.receiveShadow = true;
+    root.add(inst);
+  }
 
   // 7. Bespoke Hero Model for Jan's Pitch: Platz 162 (Corner of Querweg 2 x Äußerer Randweg)
   const p162 = new THREE.Group();
@@ -734,7 +909,7 @@ export function buildOstseesonneCampground(
   p162.add(p162Deck);
 
   // Hobby-style white caravan with classic blue flank stripe, skylight & night glow
-  const p162Hull = new THREE.Mesh(new THREE.BoxGeometry(2.42, 2.28, 6.2), caravanWhiteMat);
+  const p162Hull = new THREE.Mesh(new RoundedBoxGeometry(2.42, 2.28, 6.2, 2, 0.20), caravanWhiteMat);
   p162Hull.position.set(-1.18, 1.50, 0.0);
   p162Hull.castShadow = true;
   const p162Stripe = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.22, 6.0), hobbyStripeMat);
@@ -743,9 +918,7 @@ export function buildOstseesonneCampground(
   p162Roof.position.set(-1.18, 2.70, 0.0);
   const p162Drawbar = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 1.25), metalSilverMat);
   p162Drawbar.position.set(-1.18, 0.44, -3.55);
-  const p162Win = new THREE.Mesh(new THREE.BoxGeometry(2.46, 0.64, 1.65), params.windowMat);
-  p162Win.position.set(-1.18, 1.82, 0.65);
-  p162.add(p162Hull, p162Stripe, p162Roof, p162Drawbar, p162Win);
+  p162.add(p162Hull, p162Stripe, p162Roof, p162Drawbar, pitchDetails(true));
 
   // Iconic blue-and-white striped Ostseesonne fixed Vorzelt + protective roof (Schutzdach)
   const p162Vorzelt = new THREE.Mesh(new THREE.BoxGeometry(2.50, 2.08, 4.9), vorzelt162Mat);
@@ -754,13 +927,7 @@ export function buildOstseesonneCampground(
   const p162VorRoof = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.16, 5.2), roofDarkMat);
   p162VorRoof.position.set(1.22, 2.24, 0.15);
   p162VorRoof.rotation.z = -0.04;
-  const p162VorWinFrame = new THREE.Mesh(new THREE.PlaneGeometry(1.58, 0.96), pitchDarkWinMat);
-  p162VorWinFrame.position.set(2.48, 1.38, 0.15);
-  p162VorWinFrame.rotation.y = Math.PI * 0.5;
-  const p162VorWin = new THREE.Mesh(new THREE.PlaneGeometry(1.42, 0.80), params.windowMat);
-  p162VorWin.position.set(2.49, 1.38, 0.15);
-  p162VorWin.rotation.y = Math.PI * 0.5;
-  p162.add(p162Vorzelt, p162VorRoof, p162VorWinFrame, p162VorWin);
+  p162.add(p162Vorzelt, p162VorRoof);
 
   // Wooden corner terrace posts + round patio table & two chairs
   for (const [tx, tz] of [[2.85, 3.85], [2.85, -3.35], [-1.95, 3.85]] as const) {
@@ -769,13 +936,34 @@ export function buildOstseesonneCampground(
     p162.add(post);
   }
   const patioTable = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.05, 12), metalSilverMat);
-  patioTable.position.set(2.0, 0.74, 3.2);
+  patioTable.position.set(1.78, 0.88, 3.25);
   const patioLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.68, 6), roofDarkMat);
-  patioLeg.position.set(2.0, 0.38, 3.2);
-  p162.add(patioTable, patioLeg);
+  patioLeg.position.set(1.78, 0.52, 3.25);
+  const tableFoot = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.29, 0.05, 12), roofDarkMat);
+  tableFoot.position.set(1.78, 0.165, 3.25);
+  p162.add(patioTable, patioLeg, tableFoot);
+  for (const side of [-1, 1]) {
+    const chair = new THREE.Group();
+    chair.position.set(1.78 + side * 0.79, 0.14, 3.25);
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.045, 0.49), hobbyStripeMat);
+    seat.position.y = 0.44;
+    const back = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.44, 0.49), hobbyStripeMat);
+    back.position.set(side * 0.24, 0.66, 0);
+    back.rotation.z = -side * 0.14;
+    chair.add(seat, back);
+    for (const dz of [-0.21, 0.21]) {
+      for (const tilt of [-0.68, 0.68]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.55, 0.026), metalSilverMat);
+        leg.position.set(0, 0.22, dz);
+        leg.rotation.z = tilt;
+        chair.add(leg);
+      }
+    }
+    p162.add(chair);
+  }
 
   // Privet hedge along north border separating pitch 162 from pitch 163 (leaves corner intersection open)
-  const p162Hedge = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.25, 8.2), hedgeMat);
+  const p162Hedge = new THREE.Mesh(createPrivetHedge(8.2), hedgeMat);
   p162Hedge.position.set(-4.0, 0.625, 0.2);
   p162Hedge.castShadow = true;
   p162.add(p162Hedge);
@@ -814,11 +1002,15 @@ export function buildOstseesonneCampground(
     [45, 78, 0.90], [60, 79, 0.95], [82, 79, 1.0], [108, 79, 1.05],
     [-40, 44, 0.85], [-19, 34, 0.80], [34, 34, 0.85],
     [54, 38, 0.95],
+    [-33, 59, 1.25], [-21, 61, 1.18], [-9, 78, 1.15],
+    [3, 61, 1.14], [19, 63, 0.92], [42, 62, 1.22],
+    [-33, 116, 1.25], [-21, 117, 1.35], [-9, 112, 1.05],
+    [62, 93, 1.1], [88, 96, 1.24], [112, 112, 1.4],
   ] as const) {
     treeCoords.push([tu, tz, sc]);
   }
   const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.26, 2.4, 6), treeTrunkMat, treeCoords.length);
-  const crownInst = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(2.15, 1), treeCanopyMat, treeCoords.length);
+  const crownInst = new THREE.InstancedMesh(createCoastalCrown(2.15, 33).geometry, treeCanopyMat, treeCoords.length);
   treeCoords.forEach(([tu, tz, sc], idx) => {
     dummy.position.set(tu, baseY + 1.1 * sc, tz);
     dummy.rotation.set(0, idx * 0.7, 0);
@@ -830,6 +1022,7 @@ export function buildOstseesonneCampground(
     dummy.scale.set(sc * 1.15, sc * 0.95, sc * 1.1);
     dummy.updateMatrix();
     crownInst.setMatrixAt(idx, dummy.matrix);
+    crownInst.setColorAt(idx, new THREE.Color().setRGB(1 + 0.26 * Math.sin(tu), 0.93 + 0.18 * Math.cos(tz), 0.96));
   });
   for (const m of [trunkInst, crownInst]) {
     m.instanceMatrix.needsUpdate = true;

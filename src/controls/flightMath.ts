@@ -665,7 +665,7 @@ export function computeGeltingPhase2CameraPose(
   scratchSphPos = new THREE.Vector3(),
   scratchFlatPos = new THREE.Vector3(),
   scratchTarget = new THREE.Vector3()
-): { curAltKm: number; crestAltKm: number; eastKm: number; northKm: number } {
+): { curAltKm: number; crestAltKm: number; eastKm: number; northKm: number; landscapeMix: number } {
   const {
     p2,
     bodyR,
@@ -713,7 +713,17 @@ export function computeGeltingPhase2CameraPose(
   outLookDir.copy(scratchTarget).sub(outPos).normalize();
   outUp.copy(slerpUnitVectors(phase1EndUp, enu.up, p2));
 
-  return { curAltKm, crestAltKm, eastKm, northKm };
+  const landscapeMix = 1 - THREE.MathUtils.smoothstep(Math.log(crestAltKm), Math.log(0.205), Math.log(1.35));
+  return { curAltKm, crestAltKm, eastKm, northKm, landscapeMix };
+}
+
+export function geltingApproachEyeMeters(
+  orbitalEye: THREE.Vector3, up: THREE.Vector3, bodyRadius: number, out: THREE.Vector3
+): THREE.Vector3 {
+  return out.copy(orbitalEye)
+    .addScaledVector(up, -bodyRadius)
+    .multiplyScalar(6_371_000 / bodyRadius)
+    .addScaledVector(up, -APPROACH_DIKE_CREST_OFFSET_M);
 }
 
 /**

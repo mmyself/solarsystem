@@ -1,0 +1,195 @@
+import * as THREE from 'three';
+import { makeRandom } from './proceduralTextures.ts';
+
+// After pavilion batching, vertices and lamp centres are both in coast space.
+// Keep this local to the terrace instead of adding four lights to every material in the scene.
+export function addTerraceLighting(
+  materials: THREE.MeshStandardMaterial[],
+  lamps: THREE.Vector3[],
+  intensity: THREE.IUniform<number>
+) {
+  for (const material of materials) {
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.uLamps = { value: lamps };
+      shader.uniforms.uLampLevel = intensity;
+      shader.vertexShader = 'varying vec3 vTerracePos, vTerraceNormal;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
+        #include <begin_vertex>
+        vTerracePos = position;
+        vTerraceNormal = normal;
+      `);
+      shader.fragmentShader = `
+        varying vec3 vTerracePos, vTerraceNormal;
+        uniform vec3 uLamps[${lamps.length}];
+        uniform float uLampLevel;
+      ` + shader.fragmentShader.replace('#include <emissivemap_fragment>', `
+        #include <emissivemap_fragment>
+        float pool = 0.0;
+        for (int i = 0; i < ${lamps.length}; i++) {
+          vec3 delta = uLamps[i] - vTerracePos;
+          float distanceSq = dot(delta, delta);
+          float cone = 1.0 - smoothstep(0.05, 3.7, dot(delta.xz, delta.xz));
+          float incidence = dot(vTerraceNormal, delta) * inversesqrt(max(distanceSq, 0.001));
+          pool += cone * (0.12 + 0.88 * max(0.0, incidence)) / (0.37 + distanceSq);
+        }
+        totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.54, 0.22) * pool * uLampLevel;
+      `);
+    };
+  }
+}
+
+export function createInteriorLight(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const light = ctx.createRadialGradient(61, 28, 4, 64, 47, 88);
+  light.addColorStop(0, '#fff9dc');
+  light.addColorStop(0.47, '#e6c49d');
+  light.addColorStop(1, '#58463b');
+  ctx.fillStyle = light;
+  ctx.fillRect(0, 0, 128, 128);
+  for (let x = 0; x < 128; x++) {
+    const fold = 0.21 + 0.14 * Math.sin(x * 0.72);
+    const edge = THREE.MathUtils.smoothstep(Math.abs(x - 64), 26, 48);
+    ctx.fillStyle = `rgba(49,32,24,${edge * fold})`;
+    ctx.fillRect(x, 0, 1, 128);
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  return map;
+}
+
+export function createWindowGlass(): THREE.MeshStandardMaterial {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const reflection = ctx.createLinearGradient(0, 0, 0, 256);
+  reflection.addColorStop(0, '#364855');
+  reflection.addColorStop(0.38, '#87a1ae');
+  reflection.addColorStop(0.49, '#a4b5ba');
+  reflection.addColorStop(0.52, '#536566');
+  reflection.addColorStop(1, '#283338');
+  ctx.fillStyle = reflection;
+  ctx.fillRect(0, 0, 256, 256);
+  const rnd = makeRandom(294);
+  for (let x = 0; x < 256; x++) {
+    const height = 15 + 10 * Math.sin(x * Math.PI / 32) + 5 * Math.cos(x * Math.PI / 8) + rnd() * 5;
+    ctx.fillStyle = 'rgba(36,51,38,0.55)';
+    ctx.fillRect(x, 132 - height, 1, height);
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = THREE.RepeatWrapping;
+  const glass = new THREE.MeshStandardMaterial({ map, color: 0xafc3ce, metalness: 0.2, roughness: 0.16 });
+  glass.onBeforeCompile = (shader) => {
+    // Project the distant horizon in the dike's local frame, independently of the pane UVs.
+    shader.vertexShader = 'varying vec3 vCoastUp;\n' + shader.vertexShader.replace('#include <project_vertex>', `
+      #include <project_vertex>
+      vCoastUp = normalize(modelViewMatrix[1].xyz);
+    `);
+    shader.fragmentShader = 'varying vec3 vCoastUp;\n' + shader.fragmentShader.replace('#include <map_fragment>', `
+      vec3 ray = normalize(-vViewPosition);
+      vec3 paneNormal = normalize(vNormal);
+      vec3 reflected = reflect(ray, paneNormal);
+      vec2 skyUv = vec2(dot(reflected, cross(vCoastUp, paneNormal)), dot(reflected, vCoastUp)) * 0.74 + 0.5;
+      vec3 sky = texture2D(map, skyUv).rgb;
+      float curtain = smoothstep(0.27, 0.39, abs(vMapUv.x - 0.5));
+      float folds = 0.14 + 0.055 * sin(vMapUv.x * 106.0) + 0.032 * cos(vMapUv.x * 59.0);
+      vec3 interior = vec3(0.025, 0.029, 0.027) + vec3(1.0, 0.91, 0.8) * folds * curtain;
+      float fresnel = pow(1.0 - abs(dot(ray, paneNormal)), 3.0);
+      diffuseColor.rgb *= mix(interior, sky, 0.43 + 0.5 * fresnel);
+    `);
+  };
+  return glass;
+}
+
+export function createWicker(): THREE.MeshStandardMaterial {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#272524';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let y = 0; y < 128; y += 8) {
+    const light = ctx.createLinearGradient(0, y, 0, y + 7);
+    light.addColorStop(0, '#a39887');
+    light.addColorStop(1, '#49443c');
+    ctx.fillStyle = light;
+    for (let x = -(y % 16); x < 128; x += 16) ctx.fillRect(x, y, 15, 7);
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(4, 5);
+  map.anisotropy = 4;
+  return new THREE.MeshStandardMaterial({ map, bumpMap: map, bumpScale: 0.009, roughness: 0.86 });
+}
+
+export function createTerracePavers(): THREE.MeshStandardMaterial {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+  const rnd = makeRandom(216);
+  ctx.fillStyle = '#605b52';
+  ctx.fillRect(0, 0, 512, 512);
+  for (let y = 0; y < 512; y += 64) {
+    for (let x = -(y % 128); x < 512; x += 128) {
+      const shade = Math.floor(137 + rnd() * 26);
+      ctx.fillStyle = `rgb(${shade + 7},${shade},${shade - 10})`;
+      ctx.fillRect(x + 1, y + 1, 126, 62);
+      ctx.fillStyle = 'rgba(255,245,224,0.32)';
+      ctx.fillRect(x + 2, y + 1, 124, 1);
+    }
+  }
+  for (let i = 0; i < 32000; i++) {
+    ctx.fillStyle = rnd() < 0.5 ? 'rgba(50,38,24,0.18)' : 'rgba(255,246,240,0.23)';
+    ctx.fillRect(512 * rnd(), 512 * rnd(), 1.5, 1.5);
+  }
+  const map = new THREE.CanvasTexture(canvas);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  return new THREE.MeshStandardMaterial({ map, bumpMap: map, bumpScale: 0.018, roughness: 0.91 });
+}
+
+export function addPavilionTrim(
+  wall: THREE.Mesh<THREE.ExtrudeGeometry>,
+  roof: THREE.Mesh<THREE.BoxGeometry>,
+  metal: THREE.Material
+): void {
+  // ExtrudeGeometry's default UVs turn the boards sideways on the return walls.
+  const { position, normal, uv } = wall.geometry.attributes;
+  for (let i = 0; i < position.count; i++) {
+    const along = Math.abs(normal.getX(i)) > 0.5 ? position.getZ(i) : position.getX(i);
+    uv.setXY(i, along, position.getY(i));
+  }
+  const { width, depth, height } = roof.geometry.parameters;
+  const seam = new THREE.BoxGeometry(width - 0.02, 0.031, 0.025);
+  for (let z = -depth / 2 + 0.18; z < depth / 2; z += 0.43) {
+    const rib = new THREE.Mesh(seam, roof.material);
+    rib.position.set(0, height / 2 + 0.012, z);
+    roof.add(rib);
+  }
+  for (const side of [-1, 1]) {
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(width, 0.19, 0.045), metal);
+    fascia.position.set(0, -0.02, side * depth / 2);
+    roof.add(fascia);
+  }
+  const gutter = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, depth, 10), metal);
+  gutter.rotation.x = Math.PI / 2;
+  gutter.position.set(width / 2 + 0.035, -0.08, 0);
+  roof.add(gutter);
+}
+
+export function createAwningPanel(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.5, -0.5);
+  shape.lineTo(-0.5, 0.22);
+  shape.quadraticCurveTo(-0.5, 0.5, -0.37, 0.5);
+  shape.lineTo(0.37, 0.5);
+  shape.quadraticCurveTo(0.5, 0.5, 0.5, 0.22);
+  shape.lineTo(0.5, -0.5);
+  shape.closePath();
+  const geo = new THREE.ShapeGeometry(shape, 4);
+  const uv = geo.getAttribute('uv');
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) + 0.5, uv.getY(i) + 0.5);
+  return geo;
+}

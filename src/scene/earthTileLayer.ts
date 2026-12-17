@@ -20,6 +20,7 @@ interface CachedTile {
   mesh: THREE.Mesh;
   material: THREE.ShaderMaterial;
   imageryTex: THREE.Texture | null;
+  labelTex: THREE.Texture | null;
   elevationTex: THREE.Texture | null;
   nightTex: THREE.Texture | null;
   imageryLoaded: boolean;
@@ -179,6 +180,7 @@ export class EarthTileLayer {
       tile.mesh.geometry.dispose();
       tile.material.dispose();
       tile.imageryTex?.dispose();
+      tile.labelTex?.dispose();
       tile.elevationTex?.dispose();
       tile.nightTex?.dispose();
     }
@@ -263,7 +265,8 @@ export class EarthTileLayer {
     sunRadius: number,
     moonPos: THREE.Vector3,
     moonRadius: number,
-    mapClarity = 0
+    mapClarity = 0,
+    labelOpacity = 1
   ): void {
     this.group.visible = true;
     const now = performance.now();
@@ -422,10 +425,11 @@ export class EarthTileLayer {
       u.uSubCenterDir.value.copy(this.subCenterLocal);
       u.uNightReveal.value = nightReveal;
       u.uMapClarity.value = mapClarity;
+      u.uLabelOpacity.value = tile.labelTex ? labelOpacity : 0;
       u.uElevExag.value = elevExag;
 
-      u.uFadeCosOuter.value = fade.cosOuter;
-      u.uFadeCosInner.value = fade.cosInner;
+      u.uFadeChordSqOuter.value = 2 * (1 - fade.cosOuter);
+      u.uFadeChordSqInner.value = 2 * (1 - fade.cosInner);
     }
 
     this.evictIfNeeded();
@@ -465,6 +469,7 @@ export class EarthTileLayer {
       mesh,
       material: mat,
       imageryTex: null,
+      labelTex: null,
       elevationTex: null,
       nightTex: null,
       imageryLoaded: false,
@@ -644,23 +649,6 @@ export class EarthTileLayer {
         }
       }
 
-      if (style === 'hybrid' && tile.z >= 9 && tile.z <= 13) {
-        try {
-          const lblImg = await this.loadRawImage(ESRI_LABELS_URL(tile.z, tile.x, tile.y), gen, tile);
-          const comp = document.createElement('canvas');
-          comp.width = 256;
-          comp.height = 256;
-          const ctx = comp.getContext('2d');
-          if (ctx) {
-            ctx.drawImage(baseImg, 0, 0, 256, 256);
-            ctx.drawImage(lblImg, 0, 0, 256, 256);
-            return this.scheduleTextureUpload(gen, tile, true, comp);
-          }
-        } catch {
-          /* Over empty sea or network timeout: fall back cleanly to base satellite image */
-        }
-      }
-
       return this.scheduleTextureUpload(gen, tile, true, baseImg);
     };
 
@@ -694,6 +682,23 @@ export class EarthTileLayer {
       });
 
     const tasks: Array<Promise<void>> = [imageryPromise, elevationPromise];
+    if (style === 'hybrid' && !tile.labelTex && tile.z >= 9 && tile.z <= 13) {
+      // Keep labels separate so the descent can dissolve them without flushing the satellite cache.
+      tasks.push(this.loadRawImage(ESRI_LABELS_URL(tile.z, tile.x, tile.y), gen, tile)
+        .then(img => this.scheduleTextureUpload(gen, tile, true, img))
+        .then(tex => {
+          if (gen !== this.cacheGeneration || this.cache.get(tile.key) !== tile) {
+            tex.dispose();
+            return;
+          }
+          tile.labelTex = tex;
+          tile.material.uniforms.uLabelMap.value = tex;
+        }, error => {
+          if (gen === this.cacheGeneration && this.cache.get(tile.key) === tile) {
+            console.warn(`Hybrid labels unavailable for ${tile.key}`, error);
+          }
+        }));
+    }
     if (this.shouldLoadNightTile(tile)) {
       tasks.push(this.loadNightTileOverlay(tile));
     }
@@ -743,6 +748,7 @@ export class EarthTileLayer {
       victim.mesh.geometry.dispose();
       victim.material.dispose();
       victim.imageryTex?.dispose();
+      victim.labelTex?.dispose();
       victim.elevationTex?.dispose();
       victim.nightTex?.dispose();
     }

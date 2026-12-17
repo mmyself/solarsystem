@@ -2,6 +2,33 @@ export type SoundscapeContextMode = 'dike' | 'mars' | 'space';
 
 export const FISH_SPLASH_MAX_DIST_M = 30;
 
+export interface CoastalListener {
+  inlandM: number;
+  heightM: number;
+  rightZ: number;
+  daylight: number;
+  rain: number;
+  storm: number;
+  fog: number;
+}
+
+export function computeCoastalMix(listener: CoastalListener) {
+  const { inlandM, heightM, rightZ, daylight, rain, storm, fog } = listener;
+  const distance = Math.hypot(inlandM, heightM);
+  const beach = 1 / (1 + (distance / 33) ** 2);
+  const exposure = 1 / (1 + (Math.max(0, inlandM - 18) / 58) ** 2);
+  const altitude = 1 / (1 + (Math.max(0, heightM - 4) / 52) ** 2);
+  return {
+    pan: -0.68 * rightZ * inlandM / Math.hypot(inlandM, 9),
+    surf: (0.055 + 0.93 * beach) * (1 + 0.92 * storm - 0.48 * fog),
+    breeze: (0.12 + 0.19 * exposure) * (1 + 2.6 * storm - 0.67 * fog),
+    rain,
+    gull: daylight * (1 - rain) * (0.25 + 0.75 * beach),
+    thunder: Math.max(0, (storm - 0.68) / 0.32) * rain,
+    altitude,
+  };
+}
+
 export function computeFishSplashAttenuation(distanceM: number): number {
   if (!Number.isFinite(distanceM) || distanceM >= FISH_SPLASH_MAX_DIST_M) return 0;
   const x = Math.max(0, Math.min(1, (distanceM - 6) / (FISH_SPLASH_MAX_DIST_M - 6)));
@@ -12,9 +39,11 @@ export class CosmicSoundscape {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private dikeGain: GainNode | null = null;
+  private coast: ReturnType<CosmicSoundscape['createCoast']> | null = null;
+  private nextGull = 0;
+  private nextThunder = 0;
   private marsGain: GainNode | null = null;
   private spaceGain: GainNode | null = null;
-  private dikeFilter: BiquadFilterNode | null = null;
   private marsFilter: BiquadFilterNode | null = null;
   private spaceFilter: BiquadFilterNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
@@ -51,21 +80,10 @@ export class CosmicSoundscape {
     }
     this.noiseBuf = buf;
 
-    // 1. Baltic Ostsee waves + gentle coastal night breeze
-    const dikeSrc = ctx.createBufferSource();
-    dikeSrc.buffer = buf;
-    dikeSrc.loop = true;
-    const dikeFilter = ctx.createBiquadFilter();
-    dikeFilter.type = 'lowpass';
-    dikeFilter.frequency.value = 320;
-    dikeFilter.Q.value = 0.9;
+    // The coastal layers share a bus so even a long thunder tail fades on departure.
     const dikeGain = ctx.createGain();
     dikeGain.gain.value = 0;
-    dikeSrc.connect(dikeFilter);
-    dikeFilter.connect(dikeGain);
     dikeGain.connect(master);
-    dikeSrc.start();
-    this.dikeFilter = dikeFilter;
     this.dikeGain = dikeGain;
 
     // 2. Thin eerie Martian low-pressure wind
@@ -140,7 +158,7 @@ export class CosmicSoundscape {
   private suspendTimer: number | null = null;
   private contextTimer = 0;
 
-  public setContext(mode: SoundscapeContextMode, speedIntensity: number, dt: number): void {
+  public setContext(mode: SoundscapeContextMode, speedIntensity: number, dt: number, listener?: CoastalListener): void {
     if (!this.enabled || !this.ctx || !this.masterGain) return;
     this.contextTimer += Math.max(0, Math.min(dt, 0.2));
     if (this.contextTimer < 0.1) return;
@@ -148,17 +166,37 @@ export class CosmicSoundscape {
     this.contextTimer = 0;
     const t = this.ctx.currentTime;
 
-    const dikeTarget = mode === 'dike' ? 0.72 : 0.0;
+    const mix = mode === 'dike' && listener ? computeCoastalMix(listener) : null;
     const marsTarget = mode === 'mars' ? 0.68 : 0.0;
     const spaceTarget = mode === 'space' ? 0.36 + Math.min(0.45, speedIntensity * 0.45) : 0.0;
 
-    this.dikeGain?.gain.setTargetAtTime(dikeTarget, t, 0.45);
+    this.dikeGain?.gain.setTargetAtTime(mix?.altitude ?? 0, t, mix ? 0.35 : 0.08);
     this.marsGain?.gain.setTargetAtTime(marsTarget, t, 0.45);
     this.spaceGain?.gain.setTargetAtTime(spaceTarget, t, 0.45);
 
-    if (this.dikeFilter) {
-      const waveLfo = 0.5 + 0.5 * Math.sin(this.elapsed * 0.48);
-      this.dikeFilter.frequency.setTargetAtTime(190 + waveLfo * 290, t, 0.15);
+    if (mix && this.dikeGain && this.noiseBuf) {
+      this.coast ??= this.createCoast(this.ctx, this.dikeGain, this.noiseBuf);
+      const { wash, foam, wind, grass, drops, sea } = this.coast;
+      const swell = 0.5 + 0.5 * Math.sin(t * 1.28 + 0.8 * Math.sin(t * 0.43));
+      const gust = 0.54 + 0.28 * Math.sin(t * 0.79) + 0.18 * Math.sin(t * 1.92);
+      sea.pan.setTargetAtTime(mix.pan, t, 0.11);
+      wash.gain.gain.setTargetAtTime(mix.surf * (0.48 + 0.48 * swell), t, 0.24);
+      wash.filter.frequency.setTargetAtTime(170 + 410 * swell, t, 0.18);
+      foam.gain.gain.setTargetAtTime(mix.surf * (0.06 + 0.43 * swell ** 3), t, 0.36);
+      wind.gain.gain.setTargetAtTime(mix.breeze * (0.64 + 0.86 * gust), t, 0.25);
+      wind.filter.frequency.setTargetAtTime(210 + 370 * gust, t, 0.24);
+      grass.gain.gain.setTargetAtTime(mix.breeze * gust * 0.54, t, 0.16);
+      drops.gain.gain.setTargetAtTime(mix.rain * 0.87, t, 0.18);
+      if (mix.gull < 0.08 || mix.altitude < 0.4) this.nextGull = t + 4;
+      else if (t >= this.nextGull) {
+        this.gullCall(this.ctx, sea, mix.gull);
+        this.nextGull = t + 13 + Math.random() * 22;
+      }
+      if (mix.thunder < 0.4 || mix.altitude < 0.4) this.nextThunder = t + 3;
+      else if (t >= this.nextThunder) {
+        this.distantThunder(this.ctx, this.dikeGain, this.noiseBuf, mix.thunder);
+        this.nextThunder = t + 19 + Math.random() * 26;
+      }
     }
     if (this.marsFilter) {
       const gustLfo = 0.5 + 0.5 * Math.sin(this.elapsed * 0.34 + Math.sin(this.elapsed * 0.13) * 1.5);
@@ -167,6 +205,85 @@ export class CosmicSoundscape {
     if (this.spaceFilter) {
       this.spaceFilter.frequency.setTargetAtTime(180 + Math.min(1, speedIntensity) * 420, t, 0.2);
     }
+  }
+
+  private createCoast(ctx: AudioContext, bus: GainNode, noise: AudioBuffer) {
+    const sea = ctx.createStereoPanner();
+    sea.connect(bus);
+    const layer = (type: BiquadFilterType, hz: number, rate: number, output: AudioNode, buffer = noise) => {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+      source.playbackRate.value = rate;
+      const filter = ctx.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.value = hz;
+      filter.Q.value = 0.73;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      source.connect(filter).connect(gain).connect(output);
+      source.start();
+      return { filter, gain };
+    };
+    const rain = ctx.createBuffer(2, ctx.sampleRate * 4, ctx.sampleRate);
+    for (let channel = 0; channel < 2; channel++) {
+      const samples = rain.getChannelData(channel);
+      let drop = 0;
+      for (let i = 0; i < samples.length; i++) {
+        if (Math.random() < 65 / ctx.sampleRate) drop = Math.random() * 0.65;
+        samples[i] = (Math.random() * 2 - 1) * (0.15 + drop);
+        drop *= 0.996;
+      }
+    }
+    return {
+      sea,
+      wash: layer('lowpass', 260, 0.81, sea),
+      foam: layer('bandpass', 1600, 1.23, sea),
+      wind: layer('bandpass', 350, 0.55, bus),
+      grass: layer('bandpass', 2900, 1.47, bus),
+      drops: layer('bandpass', 3200, 1, bus, rain),
+    };
+  }
+
+  private gullCall(ctx: AudioContext, sea: AudioNode, level: number) {
+    const pitch = 660 + Math.random() * 170;
+    for (const delay of [0, 0.52]) {
+      const start = ctx.currentTime + delay;
+      const call = ctx.createOscillator();
+      call.type = 'triangle';
+      call.frequency.setValueAtTime(pitch * 0.8, start);
+      call.frequency.exponentialRampToValueAtTime(pitch * (1.42 - delay * 0.3), start + 0.09);
+      call.frequency.exponentialRampToValueAtTime(pitch * 0.91, start + 0.34);
+      call.frequency.exponentialRampToValueAtTime(pitch * 0.69, start + 0.43);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0, start);
+      gain.gain.linearRampToValueAtTime(0.062 * level, start + 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.45);
+      call.connect(gain).connect(sea);
+      call.start(start);
+      call.stop(start + 0.46);
+    }
+  }
+
+  private distantThunder(ctx: AudioContext, bus: AudioNode, noise: AudioBuffer, level: number) {
+    const source = ctx.createBufferSource();
+    source.buffer = noise;
+    source.playbackRate.value = 0.46;
+    const rumble = ctx.createBiquadFilter();
+    rumble.type = 'lowpass';
+    rumble.Q.value = 2.5;
+    const start = ctx.currentTime;
+    rumble.frequency.setValueAtTime(145, start);
+    rumble.frequency.exponentialRampToValueAtTime(46, start + 5);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(1.9 * level, start + 0.34);
+    gain.gain.linearRampToValueAtTime(0.58 * level, start + 1.1);
+    gain.gain.linearRampToValueAtTime(1.24 * level, start + 1.68);
+    gain.gain.exponentialRampToValueAtTime(0.001, start + 5.6);
+    source.connect(rumble).connect(gain).connect(bus);
+    source.start(start, Math.random() * 0.25);
+    source.stop(start + 5.7);
   }
 
   /**

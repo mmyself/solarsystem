@@ -42,7 +42,7 @@ export const OSTSEESONNE_MOTORHOMES: readonly MotorhomePlacement[] = [
   { u: 23, z: 50.0, variant: 'semi-integrated', yawRad: -0.04, bodyHex: 0xf2f4f7, accentHex: 0x325a7a, lit: true },
   { u: 38, z: 51.0, variant: 'campervan', yawRad: 0.05, bodyHex: 0x9aa4ae, accentHex: 0x222933, popTop: true, lit: true },
   { u: 11, z: 66.0, variant: 'alcove', yawRad: -0.04, bodyHex: 0xf3f0e6, accentHex: 0xa23c34, lit: false },
-  { u: 33, z: 74.0, variant: 'campervan', yawRad: 0.05, bodyHex: 0x4a5562, accentHex: 0xd0d7df, awningOut: true, lit: true },
+  { u: 33, z: 64.0, variant: 'campervan', yawRad: 0.05, bodyHex: 0x4a5562, accentHex: 0xd0d7df, awningOut: true, lit: true },
 
   // West-Wiese (Plätze 153–160, across Querweg 2 from Dauerstellplatz 162)
   { u: -29, z: 106.0, variant: 'semi-integrated', yawRad: 0.04, bodyHex: 0xf3f4f6, accentHex: 0x2f5f8f, awningOut: true, lit: false },
