@@ -147,12 +147,12 @@ export const CAMPGROUND_ZONES: readonly CampgroundZoneSpec[] = [
 
 // The tree line crosses the meadow just seaward of pitches 111–120, with gaps at the access lanes.
 export const CAMPGROUND_TREE_ROW: readonly [u: number, z: number, height: number, species: 'alder' | 'willow'][] = [
-  [-44, 74, 9, 'alder'], [-34, 77, 11, 'alder'], [-27, 78, 9, 'willow'],
-  [-17, 79, 12, 'alder'], [-10, 78, 10, 'alder'], [2, 78, 9, 'willow'],
-  [11, 79, 12.5, 'alder'], [18, 78, 11, 'alder'], [27, 79, 9.5, 'willow'],
-  [36, 78, 11.5, 'alder'], [43, 78, 9, 'willow'], [54, 80, 11, 'alder'],
-  [61, 80, 10, 'alder'], [72, 80, 9, 'willow'], [82, 80, 12, 'alder'],
-  [89, 79, 10, 'alder'], [99, 79, 9, 'willow'], [109, 79, 11, 'alder'],
+  [-44, 74, 3.2, 'alder'], [-34, 77, 3.6, 'alder'], [-27, 78, 3.3, 'willow'],
+  [-17, 79, 3.8, 'alder'], [-10, 78, 3.4, 'alder'], [2, 78, 3.2, 'willow'],
+  [11, 79, 3.9, 'alder'], [18, 78, 3.6, 'alder'], [27, 79, 3.5, 'willow'],
+  [36, 78, 3.7, 'alder'], [43, 78, 3.2, 'willow'], [54, 80, 3.6, 'alder'],
+  [61, 80, 3.4, 'alder'], [72, 80, 3.3, 'willow'], [82, 80, 3.8, 'alder'],
+  [89, 79, 3.4, 'alder'], [99, 79, 3.2, 'willow'], [109, 79, 3.6, 'alder'],
 ];
 
 /**
@@ -997,49 +997,48 @@ export function buildOstseesonneCampground(
   root.add(signGrp);
 
   // 8. Windbreak trees outside the Graben banks and smaller trees among the pitches.
-  const treeCoords: Array<[number, number, number]> = [];
+  const treeCoords: Array<[u: number, z: number, height: number]> = [];
   for (let u = -62; u <= 46; u += 10.5) {
-    treeCoords.push([u, 156.5, 1.15 + (Math.abs(u * 13) % 7) * 0.08]); // Outer bank of SW Graben
+    treeCoords.push([u, 156.5, 3.3 + (Math.abs(u * 13) % 7) * 0.08]); // Outer bank of SW Graben
   }
   for (let u = 58; u <= 118; u += 11.0) {
-    treeCoords.push([u, 138.0, 1.15 + (Math.abs(u * 7) % 5) * 0.08]); // Outer bank of SE back Graben
+    treeCoords.push([u, 138.0, 3.25 + (Math.abs(u * 7) % 5) * 0.12]); // Outer bank of SE back Graben
   }
   for (let z = 62; z <= 148; z += 11.5) {
-    treeCoords.push([-68.0, z, 1.1 + (z % 5) * 0.1]); // Outer bank of NW Graben
+    treeCoords.push([-68.0, z, 3.3 + (z % 5) * 0.12]); // Outer bank of NW Graben
   }
   for (let z = 22; z <= 130; z += 14.0) {
-    treeCoords.push([125.5, z, 1.1 + (z % 4) * 0.08]); // Outer bank of SE flank Graben
+    treeCoords.push([125.5, z, 3.25 + (z % 5) * 0.12]); // Outer bank of SE flank Graben
   }
-  for (const [tu, tz, sc] of [
-    [-32, 92, 0.85], [-14, 92, 0.90], [10, 92, 0.85], [32, 92, 0.95],
-    [-40, 44, 0.85], [-19, 34, 0.80], [34, 34, 0.85],
-    [54, 38, 0.95],
-    [-33, 59, 1.25], [-21, 61, 1.18],
-    [3, 61, 1.14], [19, 63, 0.92], [42, 62, 1.22],
-    [-33, 116, 1.25], [-21, 117, 1.35], [-9, 112, 1.05],
-    [62, 93, 1.1], [88, 96, 1.24], [112, 112, 1.4],
-  ] as const) {
-    treeCoords.push([tu, tz, sc]);
-  }
+  treeCoords.push(
+    [-32, 92, 3.1], [-14, 92, 3.2], [10, 92, 3.1], [32, 92, 3.3],
+    [-40, 44, 3.1], [-19, 34, 3.1], [34, 34, 3.2], [54, 38, 3.3],
+    [-33, 59, 3.6], [-21, 61, 3.5], [3, 61, 3.4], [19, 63, 3.2], [42, 62, 3.6],
+    [-33, 116, 3.6], [-21, 117, 3.7], [-9, 112, 3.3],
+    [62, 93, 3.4], [88, 96, 3.6], [112, 112, 3.8],
+  );
   const crown = createCoastalCrown(2.15, 66);
+  // Measure the outer leaf tips, not just the nominal radius of the crown.
+  crown.geometry.computeBoundingBox();
+  const crownTop = crown.geometry.boundingBox!.max.y;
   const sprays = createWillowSprays();
   params.shrubCrowns.push(crown, sprays);
   const willowInst = new THREE.InstancedMesh(sprays.geometry, treeCanopyMat,
     CAMPGROUND_TREE_ROW.filter(([, , , species]) => species === 'willow').length * 4);
   let sprayIndex = 0;
-  const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.26, 2.4, 7), treeTrunkMat,
+  const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.055, 0.105, 1, 7), treeTrunkMat,
     treeCoords.length + CAMPGROUND_TREE_ROW.length * 5);
   const crownInst = new THREE.InstancedMesh(crown.geometry, treeCanopyMat,
     treeCoords.length + CAMPGROUND_TREE_ROW.length * 5);
-  treeCoords.forEach(([tu, tz, sc], idx) => {
-    dummy.position.set(tu, baseY + 1.1 * sc, tz);
+  treeCoords.forEach(([tu, tz, h], idx) => {
+    dummy.position.set(tu, baseY + 0.25 * h, tz);
     dummy.rotation.set(0, idx * 0.7, 0);
-    dummy.scale.set(sc, sc, sc);
+    dummy.scale.set(h / 3.6, 0.5 * h + 0.16, h / 3.6);
     dummy.updateMatrix();
     trunkInst.setMatrixAt(idx, dummy.matrix);
 
-    dummy.position.set(tu, baseY + 3.2 * sc, tz);
-    dummy.scale.set(sc * 1.15, sc * 0.95, sc * 1.1);
+    dummy.position.set(tu, baseY + 0.65 * h, tz);
+    dummy.scale.set(h * 0.135, 0.35 * h / crownTop, h * 0.12);
     dummy.updateMatrix();
     crownInst.setMatrixAt(idx, dummy.matrix);
     crownInst.setColorAt(idx, new THREE.Color().setRGB(1 + 0.26 * Math.sin(tu), 0.93 + 0.18 * Math.cos(tz), 0.96));
@@ -1057,11 +1056,11 @@ export function buildOstseesonneCampground(
       const dx = Math.sin(angle) * spread;
       const dz = Math.cos(angle) * spread;
       const y = b === 0 ? h * 0.71 : h * ((willow ? 0.56 : 0.48) + trees() * 0.13);
-      const from = b === 0 ? -0.1 : fork - 0.3;
+      const from = b === 0 ? -0.1 : fork - 0.08;
       const branch = new THREE.Vector3(dx, y - from, dz);
-      const thickness = b === 0 ? h * 0.13 : 0.52 + trees() * 0.25;
+      const thickness = b === 0 ? h / 3.6 : 0.27 + trees() * 0.16;
       dummy.position.set(u + dx / 2, baseY + (from + y) / 2, z + dz / 2);
-      dummy.scale.set(thickness, branch.length() / 2.4, thickness);
+      dummy.scale.set(thickness, branch.length(), thickness);
       dummy.quaternion.setFromUnitVectors(yAxis, branch.normalize());
       dummy.updateMatrix();
       trunkInst.setMatrixAt(treeIndex, dummy.matrix);
@@ -1069,7 +1068,8 @@ export function buildOstseesonneCampground(
       const radius = h * (willow ? 0.115 : 0.092);
       dummy.position.set(u + dx, baseY + y, z + dz);
       dummy.rotation.set(0, angle, 0);
-      dummy.scale.set(radius, h * (willow && b ? 0.105 : 0.136), radius * (0.85 + trees() * 0.25));
+      const crownHeight = b === 0 ? h - y : h * (willow ? 0.22 : 0.26);
+      dummy.scale.set(radius, crownHeight / crownTop, radius * (0.85 + trees() * 0.25));
       dummy.updateMatrix();
       crownInst.setMatrixAt(treeIndex, dummy.matrix);
       crownInst.setColorAt(treeIndex++, cTmp.setHSL(hue + trees() * 0.025, willow ? 0.24 : 0.37,
