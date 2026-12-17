@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Unser Sonnensystem · 3D &amp; WebXR</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='30' fill='%23050814'/%3E%3Ccircle cx='32' cy='32' r='11' fill='%23ffbd4a'/%3E%3Cellipse cx='32' cy='32' rx='24' ry='9' fill='none' stroke='%2378b0ff' stroke-width='2'/%3E%3C/svg%3E" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #03040a;
+        color: #eef3ff;
+        overflow: hidden;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      body.app-loading > :not(#loader) {
+        opacity: 0 !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+      #loader {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        gap: 14px;
+        background: radial-gradient(circle at 50% 42%, #0d1832 0%, #03040a 72%);
+        transition: opacity 0.55s ease;
+      }
+      #loader.hidden-fade {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #loader .ring {
+        width: 48px;
+        height: 48px;
+        border: 3px solid rgba(120, 176, 255, 0.22);
+        border-top-color: #78b0ff;
+        border-radius: 50%;
+        animation: loader-spin 1s linear infinite;
+      }
+      @keyframes loader-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      #loader .loader-title {
+        font-size: 18px;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        color: #f0f5ff;
+      }
+      #loader p {
+        margin: 0;
+        font-size: 13px;
+        letter-spacing: 0.1em;
+        text-transform: uppercase;
+        opacity: 0.72;
+      }
+    </style>
+  </head>
+  <body class="app-loading">
+    <div id="loader" role="status" aria-live="polite">
+      <div class="ring"></div>
+      <div class="loader-title">Unser Kosmos</div>
+      <p id="loaderStatus">Lade Erde, Wolken &amp; Raumstation ISS …</p>
+    </div>
+
+    <div id="handoffVeil" class="handoff-veil"></div>
+
+    <div id="pins-layer" aria-hidden="false"></div>
+
+    <aside id="ui" class="glass-panel">
+      <div class="ui-header">
+        <div>
+          <h1>Unser Kosmos</h1>
+          <p class="sub">Echte Ephemeriden · Gaia/HYG · Nebel · WebXR</p>
+        </div>
+        <button id="togglePanel" class="icon-btn" title="Menü ein-/ausklappen" aria-label="Menü ein-/ausklappen">▾</button>
+      </div>
+
+      <div id="uiBody">
+        <div class="domain-switch" role="group" aria-label="Raum-Ebene">
+          <button class="domain-pill active" data-domain="solar-system">Sonnensystem</button>
+          <button class="domain-pill" data-domain="interstellar">Sternenflug 3D</button>
+        </div>
+
+        <div class="journey-block" id="journeyBlock">
+          <div class="journey-head">
+            <span class="journey-title">Kosmische Reise</span>
+            <button id="journeyToggleStages" class="mini-toggle" type="button" title="Einzel-Stufen ein-/ausklappen">19 Stufen ▸</button>
+          </div>
+          <div class="journey-actions">
+            <button id="journeyPlayBtn" class="journey-hero-btn" type="button">▶ Reise ab Erde</button>
+            <button id="journeyPrevBtn" class="journey-icon-btn hidden" type="button" title="Vorherige Stufe">◀</button>
+            <button id="journeyNextBtn" class="journey-icon-btn hidden" type="button" title="Nächste Stufe">▶</button>
+            <button id="journeyStopBtn" class="journey-icon-btn hidden" type="button" title="Reise beenden">⏹</button>
+          </div>
+          <button id="journeyReverseBtn" class="journey-reverse-btn" type="button" title="Vom Universum-Horizont (CMB) zurück bis auf den Geltinger Deich fliegen">↩ Rückflug · CMB → Deich</button>
+          <button id="geltingDikeBtn" class="dike-action-btn" type="button" title="Aus dem Orbit auf dem Deich am Gammeldamm (Gelting) landen oder wieder starten">🌊 Landung Deich · Gelting</button>
+          <div id="journeyStagesDrawer" class="journey-stages-drawer hidden">
+            <div class="journey-preset-row" role="group" aria-label="Reise-Umfang">
+              <button id="journeyPresetCompact" class="preset-pill active" type="button">Kompakt (19)</button>
+              <button id="journeyPresetExtended" class="preset-pill" type="button">Entdecker (24)</button>
+            </div>
+            <div id="journeyStageGrid" class="journey-stage-grid"></div>
+          </div>
+        </div>
+
+        <details id="solarControlsGroup" class="ui-accordion solar-only" open>
+          <summary>⏱️ Zeit &amp; Maßstab</summary>
+          <div class="ui-accordion-body">
+            <div class="clock">
+              <div class="clock-label">Hier &amp; Jetzt</div>
+              <div class="clock-date" id="simDate">–</div>
+              <div class="clock-time" id="simClock">–</div>
+            </div>
+
+            <div class="btn-row">
+              <button id="pauseBtn">Pause</button>
+              <button id="nowBtn">Jetzt</button>
+              <button id="overviewBtn">Übersicht</button>
+            </div>
+
+            <div class="control-block">
+              <div class="control-head">
+                <label for="speedSlider">Tempo</label>
+                <span id="speedVal" class="muted-val">Echtzeit</span>
+              </div>
+              <input id="speedSlider" type="range" min="0" max="7" step="0.01" value="0" />
+            </div>
+
+            <div class="control-block">
+              <div class="control-head">
+                <span>Maßstab-Modus</span>
+                <span id="scaleVal" class="muted-val">Übersicht</span>
+              </div>
+              <div class="mode-grid">
+                <button class="mode-pill active" data-mode="overview">Übersicht</button>
+                <button class="mode-pill" data-mode="true-distances">Echte Abstände</button>
+                <button class="mode-pill" data-mode="true-1to1">Echt 1:1</button>
+                <button class="mode-pill" data-mode="lineup">Größenvergleich</button>
+              </div>
+              <input id="scaleSlider" type="range" min="0" max="1" step="0.005" value="0.04" />
+              <p class="scale-note" id="scaleNote">Größen und Abstände kompakt komprimiert</p>
+            </div>
+          </div>
+        </details>
+
+        <div class="interstellar-only hidden">
+          <div class="clock telemetry">
+            <div class="clock-label">Kosmischer Flug (Milchstraße &amp; Galaxien)</div>
+            <div class="telemetry-row">
+              <span>Abstand zu Sol</span>
+              <strong id="solDistVal">0 Lj</strong>
+            </div>
+            <div class="telemetry-row">
+              <span>Reisetempo</span>
+              <strong id="travelSpeedVal">0 Lj/s</strong>
+            </div>
+          </div>
+          <details id="interstellarTargetsGroup" class="ui-accordion">
+            <summary>🧭 Schnellziele (8)</summary>
+            <div class="ui-accordion-body">
+              <div class="btn-grid">
+                <button id="flySolBtn">Zurück zu Sol</button>
+                <button id="interstellarOverviewBtn">Übersicht (1.000 Lj)</button>
+                <button id="galaxyOverviewBtn">Milchstraße</button>
+                <button id="localGroupBtn">Lokale Gruppe</button>
+                <button id="cosmosOverviewBtn">Alle Galaxien (65 Mio. Lj)</button>
+                <button id="laniakeaBtn">Laniakea (2MRS)</button>
+                <button id="cosmicWebBtn">Kosmischer Schaum</button>
+                <button id="universeCmbBtn">Universum (CMB)</button>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <details id="displayTogglesGroup" class="ui-accordion">
+          <summary>👁️ Ansicht &amp; Ebenen</summary>
+          <div class="ui-accordion-body">
+            <div class="toggles">
+              <div class="row solar-only">
+                <label for="orbitsToggle">Umlaufbahnen</label>
+                <label class="switch"><input id="orbitsToggle" type="checkbox" checked /><span class="slider"></span></label>
+              </div>
+              <div class="row">
+                <label for="nebulaeToggle">Nebel &amp; Deep Sky (24)</label>
+                <label class="switch"><input id="nebulaeToggle" type="checkbox" checked /><span class="slider"></span></label>
+              </div>
+              <div class="row interstellar-only hidden">
+                <label for="gridToggle">Entfernungsringe (Lj)</label>
+                <label class="switch"><input id="gridToggle" type="checkbox" checked /><span class="slider"></span></label>
+              </div>
+              <div class="row">
+                <label for="labelsToggle">Beschriftungen</label>
+                <label class="switch"><input id="labelsToggle" type="checkbox" checked /><span class="slider"></span></label>
+              </div>
+              <div class="row solar-only">
+                <label for="constellationsToggle">Sternbilder</label>
+                <label class="switch"><input id="constellationsToggle" type="checkbox" /><span class="slider"></span></label>
+              </div>
+              <div class="row">
+                <label for="starsToggle">Einzelsterne (18.184)</label>
+                <label class="switch"><input id="starsToggle" type="checkbox" checked /><span class="slider"></span></label>
+              </div>
+              <div class="row">
+                <label for="galaxyToggle">Milchstraße</label>
+                <label class="switch"><input id="galaxyToggle" type="checkbox" checked /><span class="slider"></span></label>
+              </div>
+              <div class="control-block compact">
+                <div class="control-head">
+                  <label for="galaxyBright">Helligkeit Milchstraße</label>
+                </div>
+                <input id="galaxyBright" type="range" min="0" max="1.6" step="0.02" value="0.72" />
+                <div class="style-switch" role="group" aria-label="Milchstraße Karte">
+                  <button class="style-pill active" data-mwstyle="gaia">Gaia (1,7 Mrd.)</button>
+                  <button class="style-pill" data-mwstyle="eso">ESO-Foto</button>
+                </div>
+              </div>
+              <div class="row solar-only">
+                <label for="lightPulseToggle">Lichtpuls (1c Sonne→Erde)</label>
+                <label class="switch"><input id="lightPulseToggle" type="checkbox" /><span class="slider"></span></label>
+              </div>
+              <div id="lightPulseStatus" class="pulse-status hidden solar-only">00:00 / 08:19 (1c)</div>
+            </div>
+          </div>
+        </details>
+      </div>
+    </aside>
+
+    <div id="journeyBanner" class="glass-panel hidden" aria-live="polite">
+      <div class="jb-top">
+        <span id="jbStep" class="jb-step">Stufe 1 / 19</span>
+        <span id="jbScale" class="jb-scale">~150 Einh.</span>
+        <div class="jb-ctrls">
+          <button id="jbPrev" type="button" title="Zurück">◀</button>
+          <button id="jbPlayPause" class="jb-pause-btn" type="button" title="Reise anhalten zum freien Umschauen (Taste P / Leertaste)">⏸ Pause · Umsehen</button>
+          <button id="jbNext" type="button" title="Weiter">▶</button>
+          <button id="jbClose" type="button" title="Schließen">×</button>
+        </div>
+      </div>
+      <div id="jbTitle" class="jb-title">Unser Sonnensystem</div>
+      <p id="jbCaption" class="jb-caption">–</p>
+      <p id="jbDetail" class="jb-detail"></p>
+      <div id="jbPills" class="jb-pills"></div>
+      <div class="jb-progress-track"><div id="jbProgressFill" class="jb-progress-fill"></div></div>
+    </div>
+
+    <div id="topRight">
+      <div id="xrBar" class="glass-panel">
+        <button id="cinemaModeBtn" type="button" title="Kino-Modus ein/aus (Taste H)">🎬 Kino</button>
+        <button id="qualityBtn" type="button" title="Grafikqualität umschalten: Auto / Hoch / Quest">⚡ Auto</button>
+        <button id="soundToggleBtn" type="button" title="Umgebungsklang ein-/ausschalten (Ostsee, Marswind, All)">🔇 Klang</button>
+        <button id="vrBtn" disabled title="WebXR-Headset wird geprüft …">VR starten</button>
+        <button id="mrBtn" disabled title="Mixed Reality wird geprüft …">Mixed Reality</button>
+      </div>
+
+      <section id="infoCard" class="glass-panel" aria-live="polite">
+        <button class="close" id="infoClose" title="Schließen">×</button>
+        <h2 id="infoName">–</h2>
+        <p id="infoSub" class="info-sub">–</p>
+        <p id="infoDesc" class="info-desc hidden"></p>
+        <dl id="infoLive" class="info-dl"></dl>
+        <div class="info-divider"></div>
+        <dl id="infoStatic" class="info-dl"></dl>
+        <button id="infoActionBtn" class="info-action hidden"></button>
+      </section>
+    </div>
+
+    <nav id="dock" class="glass-panel" aria-label="Schnellauswahl Himmelskörper">
+      <div id="moonDock" class="dock-row moon-row hidden"></div>
+      <div id="planetDock" class="dock-row"></div>
+    </nav>
+
+    <section id="issOrbitPanel" class="glass-panel hidden" aria-label="ISS-Umlaufbahn Steuerung">
+      <div class="iss-head">
+        <div class="iss-title">
+          <span class="iss-dot"></span>
+          <strong>ISS-Umlaufbahn</strong>
+          <span id="issSourceBadge" class="iss-badge">Live NORAD</span>
+        </div>
+        <div id="issTelemetry" class="iss-telemetry">415 km · 27.600 km/h</div>
+        <div class="iss-actions">
+          <button id="issSunlitBtn" title="Zur sonnigen Tagseite der ISS-Bahn springen">Tagseite</button>
+          <button id="issResetBtn" title="Zurück zur exakten Echtzeit-Position der ISS">Live jetzt</button>
+          <button id="issExitBtn">Verlassen</button>
+        </div>
+      </div>
+      <div class="iss-controls">
+        <div class="iss-speed-group" role="group" aria-label="Orbit-Tempo">
+          <button class="iss-speed-pill active" data-speed="1">1× Echt</button>
+          <button class="iss-speed-pill" data-speed="15">15×</button>
+          <button class="iss-speed-pill" data-speed="45">45×</button>
+          <button class="iss-speed-pill" data-speed="90">90×</button>
+        </div>
+        <label class="iss-slider-box">
+          <span>Bahn-Position <strong id="issPhaseVal">+0°</strong></span>
+          <input id="issPhaseSlider" type="range" min="-180" max="180" step="1" value="0" />
+        </label>
+        <label class="iss-slider-box">
+          <span>Höhe <strong id="issAltVal">415 km</strong></span>
+          <input id="issAltSlider" type="range" min="250" max="2500" step="10" value="415" />
+        </label>
+        <label class="iss-slider-box">
+          <span>Neigung <strong id="issIncVal">51,6°</strong></span>
+          <input id="issIncSlider" type="range" min="0" max="90" step="0.5" value="51.6" />
+        </label>
+      </div>
+    </section>
+
+    <section id="geltingDikePanel" class="glass-panel hidden" aria-label="Deich Gelting Nachthimmel">
+      <div class="iss-head">
+        <div class="iss-title">
+          <span class="dike-dot"></span>
+          <strong>Deich Gelting · Gammeldamm</strong>
+          <span class="dike-badge">54°45′48″N · 9°58′16″O</span>
+        </div>
+        <div id="dikeTelemetry" class="iss-telemetry">Blick: OSO 114° · Höhe +14° · Nachthimmel</div>
+        <div class="iss-actions">
+          <button id="dikeLaunchBtn" class="dike-launch-btn" title="Zurück in die Erdumlaufbahn starten">🚀 In den Orbit</button>
+        </div>
+      </div>
+      <div class="dike-primary-bar">
+        <button id="dikeDayBtn" title="Tageslicht am heutigen Datum anzeigen">☀️ Tag</button>
+        <button id="dikeNightBtn" title="Astronomisch exakten Abend-/Nachthimmel dieses Tages anzeigen">🌙 Abendhimmel</button>
+        <button id="dikeLiveBtn" title="Aktuelle Echtzeit-Uhrzeit anzeigen">🕒 Live</button>
+        <button id="dikeSpotsMenuBtn" class="dike-menu-btn" type="button" title="Standort auf Vorplatz, Deich, Strand oder Teich wechseln">📍 Deich ▾</button>
+        <button id="dikeDroneBtn" type="button" title="Drohnen-Zoom (Taste F oder Alt+Scroll): Vom aktuellen Standort senkrecht hoch- und wieder runterscrollen">🚁 Drohne (F)</button>
+        <button id="dikeAuroraBtn" title="Polarlicht über der Ostsee ein-/ausblenden">🌌 Polarlicht</button>
+        <button id="dikeExtrasMenuBtn" class="dike-menu-btn" type="button" title="Sternbilder, Uhrzeit, Karte und 360°-Foto einstellen">⚙️ Himmel &amp; Optionen ▾</button>
+      </div>
+      <div id="dikeSubmenuDrawer" class="dike-submenu hidden">
+        <div id="dikeSpotsPane" class="dike-submenu-pane hidden">
+          <div class="dike-submenu-row">
+            <button id="dikeSpotBtn" title="Direkt zum Vorplatz vor der Hütte & Sliprampe gehen">🏠 Vorplatz</button>
+            <button id="dikeCenterBtn" title="Oben auf die Deichkrone am Strandabschnitt gehen">🌊 Deich</button>
+            <button id="dikeBeachBtn" title="Hinten zum breiten Sandstrand hinter der Deichkurve gehen">🏖️ Strand</button>
+            <button id="dikePondBtn" title="Zur Holzbank am Trampelpfad & Seerosenteich hinter dem Deich gehen">🪷 Teich</button>
+            <button id="dikePlatz162Btn" title="Direkt zu Platz 162 auf dem Campingplatz Ostseesonne gehen">🏕️ Platz 162</button>
+          </div>
+          <div id="dikeSkyHint" class="dike-sky-note">
+            WASD / Pfeile = Gehen (Shift = schneller) · Ziehen = Umschauen · Scrollen = Zoom · Falshöft links (NW) · Ostsee voraus (NO)
+          </div>
+        </div>
+        <div id="dikeExtrasPane" class="dike-submenu-pane hidden">
+          <div class="dike-submenu-row">
+            <button id="dikeConstellationsBtn" title="Sternbildlinien & Namen ein-/ausblenden">✨ Sternbilder</button>
+            <button id="dikeMapStyleBtn" title="Kartenebene beim Abflug umschalten (Hybrid mit Orten / Satellit / OpenStreetMap)">🗺️ Karte: Hybrid</button>
+            <button id="dikePanoBtn" title="Eigenes 360°-Deichpanorama laden">📷 360°-Foto</button>
+            <input id="dikePanoInput" type="file" accept="image/*" class="hidden" />
+          </div>
+          <div class="dike-controls">
+            <label class="dike-slider-box">
+              <span>Nachthimmel-Uhrzeit <strong id="dikeTimeVal">22:00 Uhr</strong></span>
+              <input id="dikeTimeSlider" type="range" min="-6" max="6" step="0.05" value="0" />
+            </label>
+            <label id="dikePanoYawWrap" class="dike-slider-box hidden">
+              <span>360°-Foto Drehung <strong id="dikePanoYawVal">0°</strong></span>
+              <input id="dikePanoYawSlider" type="range" min="-180" max="180" step="1" value="0" />
+            </label>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="marsSurfacePanel" class="glass-panel hidden" aria-label="Mars Jezero-Krater Rover-Ansicht">
+      <div class="iss-head">
+        <div class="iss-title">
+          <span class="mars-dot"></span>
+          <strong>Jezero-Krater · Perseverance & Ingenuity</strong>
+          <span class="mars-badge">18,38° N · 77,58° O</span>
+        </div>
+        <div id="marsTelemetry" class="iss-telemetry">Blick: N 8° · Höhe +6° · Mars-Tag</div>
+        <div class="iss-actions">
+          <button id="marsDayBtn" title="Heller Mars-Tag im Jezero-Krater">☀️ Mars-Tag</button>
+          <button id="marsSunsetBtn" title="Blauer Mars-Sonnenuntergang">🌅 Mars-Abend</button>
+          <button id="marsLaunchBtn" class="dike-launch-btn" title="Zurück in den Mars-Orbit starten">🚀 Mars-Orbit</button>
+        </div>
+      </div>
+    </section>
+
+    <p id="hint">
+      Ziehen = drehen · Scrollen = zoomen · Klick = Fokus · P / Leertaste = Reise-Pause · H = Kino · Doppelklick Erde = ISS-Orbit · Esc = Übersicht
+    </p>
+
+    <button id="cinemaExitBtn" class="glass-panel hidden" type="button" title="UI wieder einblenden (Taste H)">🎬 UI (H)</button>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

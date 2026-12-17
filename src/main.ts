@@ -1,0 +1,1711 @@
+import './style.css';
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { getBodyLiveInfo, getGalacticToSceneMatrix } from './astronomy/ephemeris.ts';
+import {
+  GELTING_DIKE_LOCATION,
+  computeLocalEnuFrame,
+  computeSunAltitudeDeg,
+  computeTodayDayDate,
+  computeTonightNightDate,
+} from './astronomy/groundObserver.ts';
+import { CosmicSoundscape } from './audio/soundscape.ts';
+import { CameraController, type Selection, type SpaceDomain } from './controls/cameraController.ts';
+import { CosmicJourneyController, type JourneyStage } from './controls/cosmicJourney.ts';
+import {
+  computeHandoffVeilColors,
+  computeInterstellarParallaxVec,
+  computeInterstellarSkyOptics,
+} from './controls/flightMath.ts';
+import { ScaleMode, ScaleSystem } from './core/scaleSystem.ts';
+import { NEBULA_KIND_LABELS } from './data/nebulaeData.ts';
+import { COMET_INFO } from './scene/cometScene.ts';
+import { DIDYMOS_INFO } from './scene/detailAsteroidScene.ts';
+import { DWARF_EXOTIC_CATALOG } from './scene/dwarfAndExoticLayer.ts';
+import {
+  APPROACH_DIKE_CREST_OFFSET_M,
+  DIKE_HEADING_OFFSET_RAD,
+  FALSHOFT_BASE_Y_M,
+  FALSHOFT_COAST_LOCAL,
+  GeltingDikeScene,
+  createApproachFalshoftLighthouseGroup,
+  setApproachFalshoftOpacity,
+} from './scene/geltingDikeScene.ts';
+import { InterstellarScene } from './scene/interstellarScene.ts';
+import { MarsSurfaceScene } from './scene/marsSurfaceScene.ts';
+import { GALACTIC_LANDMARKS, type GalacticLandmarkId } from './scene/milkyWay3D.ts';
+import { SkyDome } from './scene/skyDome.ts';
+import { SolarSystemScene } from './scene/solarSystemScene.ts';
+import { L2_INFO, SPACECRAFT_CATALOG } from './scene/spacecraftLayer.ts';
+import { WarpStreaks } from './scene/warpStreaks.ts';
+import { Hud } from './ui/hud.ts';
+import { XRManager } from './xr/xrManager.ts';
+import type { XrInfoSummary } from './xr/xrPanel.ts';
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(
+  50,
+  window.innerWidth / window.innerHeight,
+  0.005,
+  300_000_000_000
+);
+
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  alpha: true,
+  powerPreference: 'high-performance',
+  logarithmicDepthBuffer: true,
+});
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setClearColor(0x03040a, 1);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.autoUpdate = false;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+document.body.appendChild(renderer.domElement);
+
+type QualityPreset = 'auto' | 'high' | 'quest';
+let qualityPreset: QualityPreset = 'auto';
+let cinemaMode = false;
+let currentFps = 0;
+
+function getTargetPixelRatio(): number {
+  const cap = qualityPreset === 'quest' ? 1.15 : qualityPreset === 'high' ? 1.75 : 1.5;
+  return Math.min(window.devicePixelRatio, cap);
+}
+
+let composerRt: THREE.WebGLRenderTarget | null = null;
+let composer: EffectComposer | null = null;
+let bloomPass: UnrealBloomPass | null = null;
+
+function ensureComposer(): EffectComposer {
+  if (composer && composerRt && bloomPass) return composer;
+  const pr = getTargetPixelRatio();
+  composerRt = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
+    type: THREE.HalfFloatType,
+    samples: 2,
+  });
+  composer = new EffectComposer(renderer, composerRt);
+  composer.setPixelRatio(pr);
+  composer.setSize(window.innerWidth, window.innerHeight);
+  const renderPass = new RenderPass(scene, camera);
+  bloomPass = new UnrealBloomPass(
+    new THREE.Vector2(
+      Math.max(256, Math.round(window.innerWidth * 0.5)),
+      Math.max(256, Math.round(window.innerHeight * 0.5))
+    ),
+    0.34,
+    0.42,
+    0.96
+  );
+  const outputPass = new OutputPass();
+  composer.addPass(renderPass);
+  composer.addPass(bloomPass);
+  composer.addPass(outputPass);
+  return composer;
+}
+
+function disposeComposer(): void {
+  if (!composer) return;
+  composer.dispose();
+  composerRt?.dispose();
+  bloomPass?.dispose();
+  composer = null;
+  composerRt = null;
+  bloomPass = null;
+}
+
+const soundscape = new CosmicSoundscape();
+
+function createSpaceEnvironment(glRenderer: THREE.WebGLRenderer): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(glRenderer);
+  const envScene = new THREE.Scene();
+  envScene.background = new THREE.Color(0x060a16);
+  const warmSun = new THREE.DirectionalLight(0xfff1d6, 3.2);
+  warmSun.position.set(1, 0.4, 0.7);
+  const coolNebula = new THREE.DirectionalLight(0x6da8ff, 1.3);
+  coolNebula.position.set(-1, -0.5, -0.6);
+  const earthBounce = new THREE.HemisphereLight(0x8bb6ff, 0x2a1c12, 0.9);
+  envScene.add(warmSun, coolNebula, earthBounce);
+  const keySphere = new THREE.Mesh(
+    new THREE.SphereGeometry(0.6, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0xffe4b8 })
+  );
+  keySphere.position.set(6, 2.4, 4.2);
+  const rimSphere = new THREE.Mesh(
+    new THREE.SphereGeometry(0.9, 12, 12),
+    new THREE.MeshBasicMaterial({ color: 0x3b6cb8 })
+  );
+  rimSphere.position.set(-6, -2.0, -4.5);
+  envScene.add(keySphere, rimSphere);
+  const envRT = pmrem.fromScene(envScene, 0.04);
+  keySphere.geometry.dispose();
+  (keySphere.material as THREE.Material).dispose();
+  rimSphere.geometry.dispose();
+  (rimSphere.material as THREE.Material).dispose();
+  pmrem.dispose();
+  return envRT.texture;
+}
+scene.environment = createSpaceEnvironment(renderer);
+scene.environmentIntensity = 0.85;
+
+const scaleSystem = new ScaleSystem();
+const skyDome = new SkyDome(renderer);
+const solarScene = new SolarSystemScene(renderer);
+const geltingDikeScene = new GeltingDikeScene(renderer);
+geltingDikeScene.onFishSplash = (distM) => {
+  soundscape.playFishSplash(distM);
+};
+let approachFalshoftGroup: THREE.Group | null = null;
+const approachUpAxis = new THREE.Vector3(0, 1, 0);
+const approachHeadingQuat = new THREE.Quaternion().setFromAxisAngle(approachUpAxis, DIKE_HEADING_OFFSET_RAD);
+const tmpApproachFalshoftOff = new THREE.Vector3();
+const marsSurfaceScene = new MarsSurfaceScene(renderer);
+const interstellarScene = new InterstellarScene();
+const warpStreaks = new WarpStreaks();
+scene.add(
+  skyDome.group,
+  solarScene.solarRoot,
+  geltingDikeScene.group,
+  marsSurfaceScene.group,
+  interstellarScene.root,
+  warpStreaks.group
+);
+
+// Share loaded HYG star catalog with 3D Interstellar scene
+skyDome.onCatalogsReady((rawStars, namedStars) => {
+  interstellarScene.initFromCatalog(rawStars, namedStars);
+  hud.ensureInterstellarPins(interstellarScene);
+});
+
+const sunPoint = new THREE.PointLight(0xfff4e2, 2.2, 0, 0);
+const beltAmbient = new THREE.AmbientLight(0x3a486e, 0.35);
+scene.add(sunPoint, beltAmbient);
+
+const cameraCtrl = new CameraController(
+  camera,
+  renderer.domElement,
+  solarScene,
+  interstellarScene,
+  skyDome,
+  scaleSystem
+);
+
+let domain: SpaceDomain = 'solar-system';
+let simTimeMs = Date.now();
+let paused = false;
+let timeFactor = 1;
+let orbitsVisible = true;
+let constellationsVisible = false;
+let nebulaeVisible = true;
+let gridVisible = true;
+let lastSelection: Selection = null;
+let dikeNightBaseMs: number | null = null;
+let dikeSkyMode: 'day' | 'night' | 'live' = 'day';
+let xrGroundSite: 'none' | 'gelting' | 'mars' = 'none';
+let smoothSimTimeTransition: {
+  startMs: number;
+  targetMs: number;
+  elapsed: number;
+  duration: number;
+} | null = null;
+
+function shiftToGeltingDaySky(smoothDurationSec = 0): void {
+  const dayDate = computeTodayDayDate(new Date(simTimeMs));
+  let targetMs = dayDate.getTime();
+  if (smoothDurationSec > 0) {
+    let deltaMs = targetMs - simTimeMs;
+    while (deltaMs > 43_200_000) deltaMs -= 86_400_000;
+    while (deltaMs < -43_200_000) deltaMs += 86_400_000;
+    targetMs = simTimeMs + deltaMs;
+    dikeNightBaseMs = targetMs;
+    dikeSkyMode = 'day';
+    smoothSimTimeTransition = {
+      startMs: simTimeMs,
+      targetMs,
+      elapsed: 0,
+      duration: smoothDurationSec,
+    };
+    return;
+  }
+  smoothSimTimeTransition = null;
+  dikeNightBaseMs = targetMs;
+  simTimeMs = targetMs;
+  dikeSkyMode = 'day';
+}
+
+function shiftToGeltingNightSky(): void {
+  smoothSimTimeTransition = null;
+  const nightDate = computeTonightNightDate(new Date(simTimeMs));
+  dikeNightBaseMs = nightDate.getTime();
+  simTimeMs = dikeNightBaseMs;
+  dikeSkyMode = 'night';
+}
+
+function commitDomainSwap(next: SpaceDomain): void {
+  if (domain === next) return;
+  domain = next;
+  const isInterstellar = next === 'interstellar';
+  if (isInterstellar) {
+    interstellarScene.ensureInitialized();
+  }
+
+  solarScene.solarRoot.visible = !isInterstellar;
+  interstellarScene.root.visible = isInterstellar;
+  if (!isInterstellar) skyDome.setInterstellarFade(1.0);
+  skyDome.setInterstellarMode(isInterstellar);
+
+  hud.setDomain(next);
+  lastSelection = null;
+  hud.setSelection(null, new Date(simTimeMs));
+}
+
+function requestDomainSwitch(
+  next: SpaceDomain,
+  opts?: { instant?: boolean; onArrived?: () => void }
+): void {
+  const instant = Boolean(opts?.instant || xrManager.inXr);
+  if (next === 'interstellar') {
+    cameraCtrl.transitionToInterstellar({
+      trigger: opts?.onArrived ? 'to-target' : 'button',
+      instant,
+      onArrived: opts?.onArrived,
+    });
+  } else {
+    cameraCtrl.transitionToSolarSystem({
+      trigger: 'button',
+      instant,
+      onArrived: opts?.onArrived,
+    });
+  }
+}
+
+function selectLandmark(landmarkId: string): void {
+  interstellarScene.ensureInitialized();
+  const flyToLandmark = () => {
+    if (landmarkId === 'sol') {
+      cameraCtrl.flyToSol();
+    } else if (landmarkId.startsWith('neb:')) {
+      cameraCtrl.flyToNebula(landmarkId.slice(4));
+    } else if (landmarkId.startsWith('gal:')) {
+      cameraCtrl.flyToGalactic(landmarkId.slice(4) as GalacticLandmarkId);
+    } else if (landmarkId.startsWith('ext:')) {
+      cameraCtrl.flyToNeighborGalaxy(landmarkId.slice(4));
+    } else if (landmarkId.startsWith('star:')) {
+      const h = interstellarScene.starByName.get(landmarkId.slice(5));
+      if (h) cameraCtrl.flyToStar(h.star);
+    } else if (landmarkId.startsWith('exstar:')) {
+      cameraCtrl.flyToExoticStar(landmarkId.slice(7));
+    } else if (landmarkId.startsWith('dsculpt:')) {
+      cameraCtrl.flyToDeepSkySculpture(landmarkId.slice(8));
+    } else if (landmarkId.startsWith('extcos:')) {
+      cameraCtrl.flyToExtremeCosmos(landmarkId.slice(7));
+    }
+  };
+
+  if (domain !== 'interstellar') {
+    requestDomainSwitch('interstellar', {
+      onArrived: flyToLandmark,
+    });
+    return;
+  }
+  flyToLandmark();
+}
+
+function buildXrInfoSummary(): XrInfoSummary | null {
+  if (!lastSelection) return null;
+  if (lastSelection.type === 'body') {
+    if (
+      lastSelection.id === 'l2' ||
+      lastSelection.id === 'didymos' ||
+      lastSelection.id === 'comet' ||
+      lastSelection.id.startsWith('exotic:')
+    ) {
+      const selId = lastSelection.id;
+      const exoticSpec = selId.startsWith('exotic:')
+        ? DWARF_EXOTIC_CATALOG.find((e) => e.id === selId.slice(7))
+        : null;
+      const staticSpec = exoticSpec
+        ? exoticSpec
+        : selId === 'l2'
+          ? L2_INFO
+          : selId === 'comet'
+            ? COMET_INFO
+            : DIDYMOS_INFO;
+      return {
+        id: staticSpec.id,
+        title: staticSpec.name,
+        subtitle: staticSpec.subtitle,
+        rows: Object.entries(staticSpec.facts),
+      };
+    }
+    const info = getBodyLiveInfo(lastSelection.id, new Date(simTimeMs));
+    if (!info) return null;
+    return {
+      id: info.id,
+      title: info.name,
+      subtitle: info.subtitle,
+      rows: [...info.liveMetrics, ...info.staticFacts],
+    };
+  }
+  if (lastSelection.type === 'spacecraft') {
+    const scId = lastSelection.id;
+    const sc = SPACECRAFT_CATALOG.find((s) => s.id === scId);
+    if (!sc) return null;
+    return {
+      id: `sc:${sc.id}`,
+      title: sc.name,
+      subtitle: `${sc.agency} · ${sc.subtitle}`,
+      rows: sc.facts,
+    };
+  }
+  if (lastSelection.type === 'nebula') {
+    const n = lastSelection.nebula;
+    return {
+      id: `neb:${n.id}`,
+      title: n.name,
+      subtitle: `${NEBULA_KIND_LABELS[n.kind]} · ${n.catalog}`,
+      rows: [
+        ['Entfernung', `${n.distLy.toLocaleString('de-DE')} Lichtjahre`],
+        ['Durchmesser', `~${n.diameterLy.toLocaleString('de-DE')} Lj`],
+        ['Sternbild', n.con],
+      ],
+    };
+  }
+  if (lastSelection.type === 'star') {
+    const s = lastSelection.star;
+    return {
+      id: `star:${s.name}`,
+      title: s.name,
+      subtitle: `Sternbild ${s.con || '–'}`,
+      rows: [
+        ['Entfernung', `${s.distLy.toLocaleString('de-DE')} Lichtjahre`],
+        ['Helligkeit', `${s.mag.toFixed(2).replace('.', ',')} mag`],
+        ['Spektraltyp', s.spect || '–'],
+      ],
+    };
+  }
+  if (lastSelection.type === 'exoticStar') {
+    const e = lastSelection.exoticStar;
+    return {
+      id: `exstar:${e.id}`,
+      title: e.name,
+      subtitle: e.subtitle,
+      rows: [
+        ['Entfernung', `${e.distLy.toLocaleString('de-DE')} Lichtjahre`],
+        ...Object.entries(e.facts),
+      ],
+    };
+  }
+  if (lastSelection.type === 'deepSkySculpture') {
+    const s = lastSelection.sculpture;
+    return {
+      id: `dsculpt:${s.id}`,
+      title: s.name,
+      subtitle: s.subtitle,
+      rows: [
+        ['Entfernung', `${s.distLy.toLocaleString('de-DE')} Lichtjahre`],
+        ...Object.entries(s.facts),
+      ],
+    };
+  }
+  if (lastSelection.type === 'extremeCosmos') {
+    const o = lastSelection.object;
+    return {
+      id: `extcos:${o.id}`,
+      title: o.name,
+      subtitle: o.subtitle,
+      rows: [
+        ['Entfernung', `${(o.distLy / 1_000_000).toFixed(1).replace('.', ',')} Mio. Lj`],
+        ...Object.entries(o.facts),
+      ],
+    };
+  }
+  if (lastSelection.type === 'galactic') {
+    const g = GALACTIC_LANDMARKS[lastSelection.id];
+    return {
+      id: `gal:${g.id}`,
+      title: g.name,
+      subtitle: g.subtitle,
+      rows: g.facts,
+    };
+  }
+  if (lastSelection.type === 'galaxy') {
+    const g = lastSelection.galaxy;
+    return {
+      id: `ext:${g.id}`,
+      title: g.name,
+      subtitle: `${g.kindLabel} · ${g.catalog}`,
+      rows: [
+        ['Entfernung', `${(g.distLy / 1_000_000).toFixed(2).replace('.', ',')} Mio. Lj`],
+        ['Durchmesser', `~${g.diameterLy.toLocaleString('de-DE')} Lj`],
+        ...g.facts,
+      ],
+    };
+  }
+  return {
+    id: 'sol',
+    title: 'Sonnensystem (Sol)',
+    subtitle: 'Heimat-Sternsystem',
+    rows: [['Position', '0 Lj (Ursprung)']],
+  };
+}
+
+const hud = new Hud({
+  onSwitchDomain: (next) => requestDomainSwitch(next),
+  onTogglePause: () => {
+    paused = !paused;
+    hud.setPauseState(paused);
+  },
+  onResetNow: () => {
+    simTimeMs = Date.now();
+    solarScene.marsShowcaseSpinOffsetRad = 0;
+  },
+  onOverview: () => {
+    journeyCtrl.stop();
+    cameraCtrl.flyToOverview();
+  },
+  onSpeedChange: (f) => {
+    timeFactor = f;
+  },
+  onScaleMode: (mode: ScaleMode) => {
+    const prevOuter = scaleSystem.getOuterRadius();
+    scaleSystem.setMode(mode);
+    hud.syncScaleUI(scaleSystem);
+    cameraCtrl.onScaleModeChanged(mode, prevOuter);
+  },
+  onScaleSlider: (t: number) => {
+    const prevBodyRadius = cameraCtrl.focusedId
+      ? solarScene.bodyById.get(cameraCtrl.focusedId)?.currentRadius ?? null
+      : null;
+    const prevOuter = scaleSystem.getOuterRadius();
+    scaleSystem.setCustomScaleT(t);
+    solarScene.update(
+      new Date(simTimeMs),
+      timer.getElapsed(),
+      0,
+      timeFactor,
+      scaleSystem,
+      camera.position,
+      cameraCtrl.focusedId
+    );
+    hud.syncScaleUI(scaleSystem);
+    cameraCtrl.onContinuousScaleChange(prevBodyRadius, prevOuter);
+  },
+  onToggleOrbits: (v) => {
+    orbitsVisible = v;
+    solarScene.setOrbitsVisible(v);
+  },
+  onToggleNebulae: (v) => {
+    nebulaeVisible = v;
+    skyDome.setNebulaeVisible(v);
+    interstellarScene.setNebulaeVisible(v);
+  },
+  onToggleGrid: (v) => {
+    gridVisible = v;
+    interstellarScene.setGridVisible(v);
+  },
+  onToggleLabels: (v) => {
+    if (xrManager.inXr) solarScene.setVrLabelsVisible(v);
+  },
+  onToggleConstellations: (v) => {
+    constellationsVisible = v;
+    skyDome.setConstellationsVisible(v);
+  },
+  onToggleStars: (v) => {
+    skyDome.setStarsVisible(v);
+    interstellarScene.setStarsVisible(v);
+  },
+  onToggleGalaxy: (v) => {
+    skyDome.setMilkyWayVisible(v);
+    interstellarScene.setMilkyWayVisible(v);
+  },
+  onGalaxyBrightness: (v) => {
+    skyDome.setMilkyWayBrightness(v);
+    interstellarScene.setMilkyWayBrightness(v);
+  },
+  onMilkyWayStyle: (style) => skyDome.setMilkyWayStyle(style),
+  onToggleLightPulse: (v) => {
+    if (v) {
+      solarScene.lightPulse.start(1.0);
+    } else {
+      solarScene.lightPulse.stop();
+    }
+  },
+  onSelectBody: (id) => {
+    journeyCtrl.stop();
+    cameraCtrl.focusBody(id);
+  },
+  onSelectLunarSite: (site) => {
+    journeyCtrl.stop();
+    cameraCtrl.focusLunarSite(site.id);
+  },
+  onSelectLandmark: (id) => {
+    journeyCtrl.stop();
+    selectLandmark(id);
+  },
+  onFlyToSelection: (sel) => {
+    if (!sel) return;
+    journeyCtrl.stop();
+    if (sel.type === 'body') {
+      cameraCtrl.focusBody(sel.id);
+      return;
+    }
+    if (sel.type === 'sol') {
+      requestDomainSwitch('solar-system');
+      return;
+    }
+    if (sel.type === 'spacecraft') {
+      if (domain !== 'solar-system') {
+        requestDomainSwitch('solar-system', {
+          onArrived: () => cameraCtrl.flyToSpacecraftShowcase(sel.id, 5.2),
+        });
+      } else {
+        cameraCtrl.flyToSpacecraftShowcase(sel.id, 5.2);
+      }
+      return;
+    }
+    if (sel.type === 'lunarSite') {
+      cameraCtrl.focusLunarSite(sel.site.id);
+      return;
+    }
+    if (sel.type === 'exoticStar') {
+      if (domain !== 'interstellar') {
+        requestDomainSwitch('interstellar', {
+          onArrived: () => cameraCtrl.flyToExoticStar(sel.exoticStar.id),
+        });
+      } else {
+        cameraCtrl.flyToExoticStar(sel.exoticStar.id);
+      }
+      return;
+    }
+    if (sel.type === 'deepSkySculpture') {
+      if (domain !== 'interstellar') {
+        requestDomainSwitch('interstellar', {
+          onArrived: () => cameraCtrl.flyToDeepSkySculpture(sel.sculpture.id),
+        });
+      } else {
+        cameraCtrl.flyToDeepSkySculpture(sel.sculpture.id);
+      }
+      return;
+    }
+    if (sel.type === 'extremeCosmos') {
+      if (domain !== 'interstellar') {
+        requestDomainSwitch('interstellar', {
+          onArrived: () => cameraCtrl.flyToExtremeCosmos(sel.object.id),
+        });
+      } else {
+        cameraCtrl.flyToExtremeCosmos(sel.object.id);
+      }
+      return;
+    }
+    if (sel.type === 'nebula') {
+      if (domain !== 'interstellar') {
+        requestDomainSwitch('interstellar', {
+          onArrived: () => cameraCtrl.flyToNebula(sel.nebula.id),
+        });
+      } else {
+        cameraCtrl.flyToNebula(sel.nebula.id);
+      }
+      return;
+    }
+    if (sel.type === 'galactic') {
+      if (domain !== 'interstellar') {
+        requestDomainSwitch('interstellar', {
+          onArrived: () => cameraCtrl.flyToGalactic(sel.id),
+        });
+      } else {
+        cameraCtrl.flyToGalactic(sel.id);
+      }
+      return;
+    }
+    if (sel.type === 'galaxy') {
+      if (domain !== 'interstellar') {
+        requestDomainSwitch('interstellar', {
+          onArrived: () => cameraCtrl.flyToNeighborGalaxy(sel.galaxy.id),
+        });
+      } else {
+        cameraCtrl.flyToNeighborGalaxy(sel.galaxy.id);
+      }
+      return;
+    }
+    if (sel.type === 'star') {
+      if (domain !== 'interstellar') {
+        requestDomainSwitch('interstellar', {
+          onArrived: () => cameraCtrl.flyToStar(sel.star),
+        });
+      } else {
+        cameraCtrl.flyToStar(sel.star);
+      }
+    }
+  },
+  onFlyToSol: () => {
+    journeyCtrl.stop();
+    cameraCtrl.flyToSol();
+  },
+  onInterstellarOverview: () => {
+    journeyCtrl.stop();
+    cameraCtrl.flyToInterstellarOverview();
+  },
+  onGalaxyOverview: () => {
+    journeyCtrl.stop();
+    cameraCtrl.flyToGalactic('milky-way');
+  },
+  onLocalGroupOverview: () => {
+    journeyCtrl.stop();
+    cameraCtrl.flyToGalactic('local-group');
+  },
+  onCosmosOverview: () => {
+    journeyCtrl.stop();
+    cameraCtrl.flyToGalactic('cosmos-all');
+  },
+  onLaniakeaOverview: () => {
+    journeyCtrl.stop();
+    cameraCtrl.flyToGalactic('laniakea');
+  },
+  onCosmicWebOverview: () => {
+    journeyCtrl.stop();
+    cameraCtrl.flyToGalactic('cosmic-web');
+  },
+  onUniverseCmbOverview: () => {
+    journeyCtrl.stop();
+    cameraCtrl.flyToGalactic('observable-universe');
+  },
+  onClearInfo: () => {
+    cameraCtrl.selectedStar = null;
+    cameraCtrl.selectedNebula = null;
+    lastSelection = null;
+    hud.setSelection(null, new Date(simTimeMs));
+  },
+  onToggleSound: () => soundscape.toggle(),
+  onStartVr: () => void xrManager.startSession('immersive-vr'),
+  onStartMr: () => void xrManager.startSession('immersive-ar'),
+  onEnterEarthOrbit: () => {
+    journeyCtrl.stop();
+    cameraCtrl.enterEarthOrbit();
+  },
+  onExitEarthOrbit: () => cameraCtrl.exitEarthOrbit(true),
+  onIssOverridesChange: (patch) => {
+    cameraCtrl.setIssOverrides(patch);
+    hud.updateIssTelemetry(
+      solarScene.latestIssState,
+      solarScene.issElements.source,
+      cameraCtrl.issOverrides,
+      cameraCtrl.autoSunlitShifted
+    );
+  },
+  onIssResetLive: () => {
+    cameraCtrl.resetIssToLive();
+    hud.syncIssOverrides(cameraCtrl.issOverrides, solarScene.latestIssState);
+  },
+  onIssJumpSunlit: () => {
+    cameraCtrl.jumpToIssSunlit();
+    hud.syncIssOverrides(cameraCtrl.issOverrides, solarScene.latestIssState);
+  },
+  onJourneyTogglePlay: () => journeyCtrl.togglePlayPause(),
+  onJourneyStop: () => journeyCtrl.stop(),
+  onJourneyPrev: () => journeyCtrl.prev(),
+  onJourneyNext: () => journeyCtrl.next(),
+  onJourneyReverse: () => journeyCtrl.startReverse(),
+  onJourneySelectStage: (idx) => journeyCtrl.flySingleStage(idx),
+  onSetJourneyPreset: (preset) => journeyCtrl.setPreset(preset),
+  onToggleCinema: () => toggleCinemaMode(),
+  onCycleQuality: () => cycleQualityPreset(),
+  onLandGeltingDike: () => {
+    journeyCtrl.stop();
+    shiftToGeltingDaySky(4.5);
+    cameraCtrl.landOnGeltingDike(24.0);
+  },
+  onLaunchFromDike: () => {
+    journeyCtrl.stop();
+    cameraCtrl.launchFromGeltingDikeToOrbit(26.0);
+  },
+  onDikeDayMode: () => {
+    shiftToGeltingDaySky();
+  },
+  onDikeNightMode: () => {
+    shiftToGeltingNightSky();
+  },
+  onDikeLiveMode: () => {
+    smoothSimTimeTransition = null;
+    dikeNightBaseMs = null;
+    simTimeMs = Date.now();
+    dikeSkyMode = 'live';
+  },
+  onDikeSelectSpot: (spot) => {
+    cameraCtrl.setGeltingStandSpot(spot);
+  },
+  onToggleDikeDrone: () => cameraCtrl.toggleGeltingDroneMode(),
+  onDikeTimeOffsetHours: (offsetHours) => {
+    smoothSimTimeTransition = null;
+    if (dikeNightBaseMs === null) {
+      dikeNightBaseMs = computeTonightNightDate(new Date(simTimeMs)).getTime();
+    }
+    simTimeMs = dikeNightBaseMs + offsetHours * 3_600_000;
+    dikeSkyMode = 'night';
+  },
+  onToggleDikeAurora: () => {
+    const next = !geltingDikeScene.isAuroraEnabled();
+    geltingDikeScene.setAuroraEnabled(next);
+    return next;
+  },
+  onUploadDikePano: (objUrl) => {
+    geltingDikeScene.setCustomPanorama(objUrl);
+    geltingDikeScene.setPanoramaEnabled(true);
+  },
+  onDikePanoYawChange: (deg) => {
+    geltingDikeScene.setPanoramaYawOffset(deg);
+  },
+  onCycleDikeMapStyle: () => {
+    const order = ['hybrid', 'satellite', 'osm'] as const;
+    const labels: Record<(typeof order)[number], string> = {
+      hybrid: '🗺️ Karte: Hybrid',
+      satellite: '🛰️ Karte: Satellit',
+      osm: '🗺️ Karte: OSM',
+    };
+    const cur = solarScene.getEarthMapStyle();
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    solarScene.setEarthMapStyle(next);
+    solarScene.prewarmEarthLocation(GELTING_DIKE_LOCATION.latDeg, GELTING_DIKE_LOCATION.lonDeg);
+    return labels[next];
+  },
+  onLandMarsRover: () => {
+    journeyCtrl.stop();
+    cameraCtrl.landOnMarsRover(8.5);
+  },
+  onLaunchFromMars: () => {
+    journeyCtrl.stop();
+    cameraCtrl.launchFromMarsToOrbit(6.5);
+  },
+  onMarsDayMode: () => {
+    marsSurfaceScene.setSunsetMode(false);
+    cameraCtrl.panGroundView(8, 6);
+  },
+  onMarsSunsetMode: () => {
+    marsSurfaceScene.setSunsetMode(true);
+    cameraCtrl.panGroundView(242, 9);
+  },
+});
+
+const dramaticMwExitDir = new THREE.Vector3(0.8, 0.24, 0.55)
+  .normalize()
+  .applyMatrix4(getGalacticToSceneMatrix());
+
+const journeyCtrl: CosmicJourneyController = new CosmicJourneyController({
+  flyToStage: (stage: JourneyStage, _fromStage: JourneyStage | null, cinematic: boolean) => {
+    if (xrManager.inXr) {
+      if (stage.id === 'solar-system') interstellarScene.ensureInitialized();
+      xrManager.flyToJourneyStage(stage);
+      return;
+    }
+    const durScale = cinematic ? 2.8 : 1.5;
+    if (stage.domain === 'solar-system') {
+      if (stage.solarMode === 'gelting-dike-land') {
+        shiftToGeltingDaySky(4.5);
+        cameraCtrl.landOnGeltingDike(cinematic ? stage.flightDurationSec : 18.5);
+        return;
+      }
+      if (stage.solarMode === 'earth-orbit-align') {
+        cameraCtrl.flyEarthFullOrbitToMoonAlign(cinematic ? stage.flightDurationSec : 12.0);
+        return;
+      }
+      if (stage.solarMode === 'earth-launch-to-moon') {
+        cameraCtrl.flyEarthLaunchToMoon(cinematic ? stage.flightDurationSec : 6.0);
+        return;
+      }
+      if (stage.solarMode === 'l2-observatories') {
+        if (domain !== 'solar-system') {
+          cameraCtrl.transitionToSolarSystem({ trigger: 'button', instant: true });
+        }
+        cameraCtrl.flyToL2Showcase(cinematic ? stage.flightDurationSec : 5.8);
+        return;
+      }
+      if (stage.solarMode === 'mars-rovers') {
+        cameraCtrl.flyToMarsRoverShowcase(cinematic ? stage.flightDurationSec : 5.8);
+        return;
+      }
+      if (stage.solarMode === 'mars-land') {
+        marsSurfaceScene.setSunsetMode(false);
+        cameraCtrl.landOnMarsRover(cinematic ? stage.flightDurationSec : 6.5);
+        return;
+      }
+      if (stage.exoticSolarId) {
+        if (domain !== 'solar-system') {
+          cameraCtrl.transitionToSolarSystem({ trigger: 'button', instant: true });
+        }
+        cameraCtrl.focusBody(`exotic:${stage.exoticSolarId}`);
+        return;
+      }
+      if (stage.solarMode === 'didymos-flyby') {
+        cameraCtrl.flyToDidymosShowcase(cinematic ? stage.flightDurationSec : 6.5);
+        return;
+      }
+      if (stage.id === 'solar-system') {
+        interstellarScene.ensureInitialized();
+      }
+      if (
+        stage.solarMode === 'planet-flyby' &&
+        (stage.solarBodyId === 'jupiter' ||
+          stage.solarBodyId === 'saturn' ||
+          stage.solarBodyId === 'uranus' ||
+          stage.solarBodyId === 'neptune')
+      ) {
+        cameraCtrl.flyToSolarPlanetShowcase(
+          stage.solarBodyId,
+          cinematic ? stage.flightDurationSec : 5.2
+        );
+        return;
+      }
+      if (domain !== 'solar-system') {
+        cameraCtrl.transitionToSolarSystem({ trigger: 'button', durationScale: durScale });
+      } else {
+        cameraCtrl.flyToSolarJourneyView(cinematic ? stage.flightDurationSec : 3.2);
+      }
+      return;
+    }
+
+    if (stage.exoticStarId) {
+      const targetDur = cinematic ? stage.flightDurationSec : 3.2;
+      if (domain !== 'interstellar') {
+        cameraCtrl.transitionToInterstellar({
+          trigger: 'to-target',
+          durationScale: cinematic ? 2.2 : 1.35,
+          preferredDir: dramaticMwExitDir,
+          onArrived: () => cameraCtrl.flyToExoticStar(stage.exoticStarId!, targetDur),
+        });
+      } else {
+        cameraCtrl.flyToExoticStar(stage.exoticStarId, targetDur);
+      }
+    } else if (stage.deepSkySculptureId) {
+      const targetDur = cinematic ? stage.flightDurationSec : 3.4;
+      if (domain !== 'interstellar') {
+        cameraCtrl.transitionToInterstellar({
+          trigger: 'to-target',
+          durationScale: cinematic ? 2.2 : 1.35,
+          preferredDir: dramaticMwExitDir,
+          onArrived: () => cameraCtrl.flyToDeepSkySculpture(stage.deepSkySculptureId!, targetDur),
+        });
+      } else {
+        cameraCtrl.flyToDeepSkySculpture(stage.deepSkySculptureId, targetDur);
+      }
+    } else if (stage.extremeCosmosId) {
+      const targetDur = cinematic ? stage.flightDurationSec : 3.6;
+      if (domain !== 'interstellar') {
+        cameraCtrl.transitionToInterstellar({
+          trigger: 'to-target',
+          durationScale: cinematic ? 2.2 : 1.35,
+          preferredDir: dramaticMwExitDir,
+          onArrived: () => cameraCtrl.flyToExtremeCosmos(stage.extremeCosmosId!, targetDur),
+        });
+      } else {
+        cameraCtrl.flyToExtremeCosmos(stage.extremeCosmosId, targetDur);
+      }
+    } else if (stage.galacticId) {
+      const targetDur = cinematic
+        ? stage.flightDurationSec
+        : Math.min(6.4, stage.flightDurationSec * 0.62);
+      if (domain !== 'interstellar') {
+        cameraCtrl.transitionToInterstellar({
+          trigger: 'to-target',
+          durationScale: cinematic ? 2.2 : 1.35,
+          preferredDir: dramaticMwExitDir,
+          onArrived: () => cameraCtrl.flyToGalactic(stage.galacticId!, targetDur),
+        });
+      } else {
+        cameraCtrl.flyToGalactic(stage.galacticId, targetDur);
+      }
+    } else {
+      if (domain !== 'interstellar') {
+        cameraCtrl.transitionToInterstellar({
+          trigger: 'button',
+          durationScale: cinematic ? 3.1 : 1.75,
+          arriveRadius: 1_450,
+          preferredDir: dramaticMwExitDir,
+        });
+      } else {
+        cameraCtrl.flyToNebulaCorridor(cinematic ? stage.flightDurationSec : 3.4);
+      }
+    }
+  },
+  prewarmStage: (stage: JourneyStage) => {
+    if (stage.id === 'gelting-dike' || stage.id === 'earth-orbit') {
+      solarScene.prewarmEarthLocation(GELTING_DIKE_LOCATION.latDeg, GELTING_DIKE_LOCATION.lonDeg);
+      solarScene.prewarmSpacecraft(['iss', 'hubble']);
+    } else if (stage.id === 'l2-observatories') {
+      solarScene.prewarmSpacecraft(['jwst', 'roman', 'euclid', 'gaia', 'soho']);
+    } else if (stage.id === 'mars-rovers' || stage.id === 'didymos-flyby') {
+      marsSurfaceScene.ensureInitialized();
+      solarScene.prewarmSpacecraft(['hera']);
+    } else if (stage.id === 'jupiter-flyby' || stage.id === 'saturn-flyby') {
+      solarScene.prewarmSpacecraft(['juno', 'europa-clipper']);
+    } else if (stage.id === 'neptune-flyby' || stage.id === 'solar-system') {
+      solarScene.prewarmSpacecraft(['new-horizons', 'voyager-1', 'voyager-2']);
+      interstellarScene.ensureInitialized();
+    } else if (stage.id === 'nebula-corridor') {
+      interstellarScene.prewarmHeroTextures('nebulae');
+    } else if (stage.id === 'milky-way' || stage.id === 'local-group') {
+      interstellarScene.prewarmHeroTextures('galactic');
+    } else if (
+      stage.id === 'galaxy-neighbors' ||
+      stage.id === 'deep-field' ||
+      stage.id === 'laniakea' ||
+      stage.id === 'cosmic-web' ||
+      stage.id === 'observable-universe'
+    ) {
+      interstellarScene.prewarmHeroTextures('deepfield');
+    }
+  },
+  pauseCameraMotion: () => {
+    if (xrManager.inXr) xrManager.pauseJourneyMotion();
+    else cameraCtrl.pauseJourneyMotion();
+  },
+  isCameraMoving: () => (xrManager.inXr ? xrManager.isJourneyMoving : cameraCtrl.isMoving),
+  applyOrbitDrift: (dt, radPerSec, stage, dwellProgress) => {
+    if (xrManager.inXr) return;
+    cameraCtrl.applyGentleOrbitDrift(dt, radPerSec, stage?.dwellMotion ?? 'orbit', dwellProgress ?? 0);
+  },
+  onStateChange: (snap) => hud.updateJourneyUI(snap, journeyCtrl.activeStageIndex),
+});
+
+cameraCtrl.setUserInteractCallback(() => journeyCtrl.pauseOnUserInteraction());
+
+cameraCtrl.setCallbacks(
+  (sel) => {
+    lastSelection = sel;
+    hud.setSelection(sel, new Date(simTimeMs));
+  },
+  (next) => commitDomainSwap(next),
+  (active) => hud.setEarthOrbitState(active),
+  (overrides) => hud.syncIssOverrides(overrides, solarScene.latestIssState),
+  () => {
+    scaleSystem.setMode('overview');
+    hud.syncScaleUI(scaleSystem);
+  },
+  (mode, site) => hud.setGroundState(mode, site)
+);
+
+const XR_TIME_PRESETS: Array<{ factor: number; label: string }> = [
+  { factor: 1, label: '1× Echt' },
+  { factor: 3600, label: '1 Std/s' },
+  { factor: 86400, label: '1 Tag/s' },
+  { factor: 2_592_000, label: '1 Mon/s' },
+];
+
+function getTimeFactorLabel(f: number): string {
+  const exact = XR_TIME_PRESETS.find((p) => Math.abs(p.factor - f) < 0.5);
+  if (exact) return exact.label;
+  if (f < 90) return `${Math.round(f)}×`;
+  if (f < 5400) return `${Math.round(f / 60)} Min/s`;
+  if (f < 129_600) return `${(f / 3600).toFixed(0)} Std/s`;
+  if (f < 3_944_700) return `${(f / 86_400).toFixed(0)} Tag/s`;
+  return `${(f / 2_629_800).toFixed(0)} Mon/s`;
+}
+
+function cycleTimeFactor(): void {
+  const curIdx = XR_TIME_PRESETS.findIndex((p) => p.factor >= timeFactor * 0.99);
+  const next = XR_TIME_PRESETS[(curIdx + 1) % XR_TIME_PRESETS.length];
+  timeFactor = next.factor;
+  if (paused) {
+    paused = false;
+    hud.setPauseState(false);
+  }
+}
+
+const xrManager: XRManager = new XRManager(
+  renderer,
+  scene,
+  camera,
+  solarScene,
+  interstellarScene,
+  skyDome,
+  scaleSystem,
+  {
+    onSwitchDomain: (next) => requestDomainSwitch(next, { instant: true }),
+    onScaleMode: (mode) => {
+      scaleSystem.setMode(mode);
+      hud.syncScaleUI(scaleSystem);
+    },
+    onToggleOrbits: () => {
+      orbitsVisible = !orbitsVisible;
+      solarScene.setOrbitsVisible(orbitsVisible);
+    },
+    onToggleConstellations: () => {
+      constellationsVisible = !constellationsVisible;
+      skyDome.setConstellationsVisible(constellationsVisible);
+    },
+    onToggleNebulae: () => {
+      nebulaeVisible = !nebulaeVisible;
+      skyDome.setNebulaeVisible(nebulaeVisible);
+      interstellarScene.setNebulaeVisible(nebulaeVisible);
+    },
+    onToggleGrid: () => {
+      gridVisible = !gridVisible;
+      interstellarScene.setGridVisible(gridVisible);
+    },
+    onTogglePause: () => {
+      paused = !paused;
+      hud.setPauseState(paused);
+    },
+    onToggleLightPulse: () => {
+      if (solarScene.lightPulse.active) solarScene.lightPulse.stop();
+      else solarScene.lightPulse.start(1.0);
+    },
+    onToggleDikeAurora: () => {
+      const next = !geltingDikeScene.isAuroraEnabled();
+      geltingDikeScene.setAuroraEnabled(next);
+      return next;
+    },
+    onDikeDayMode: () => {
+      shiftToGeltingDaySky();
+    },
+    onDikeNightMode: () => {
+      shiftToGeltingNightSky();
+    },
+    onDikeLiveMode: () => {
+      smoothSimTimeTransition = null;
+      dikeNightBaseMs = null;
+      simTimeMs = Date.now();
+      dikeSkyMode = 'live';
+    },
+    onSetMarsSunset: (sunset) => {
+      marsSurfaceScene.setSunsetMode(sunset);
+    },
+    onCycleTimeFactor: () => {
+      cycleTimeFactor();
+    },
+    onJourneyTogglePlay: () => {
+      journeyCtrl.togglePlayPause();
+    },
+    onJourneyPrev: () => {
+      journeyCtrl.prev();
+    },
+    onJourneyNext: () => {
+      journeyCtrl.next();
+    },
+    onJourneyReverse: () => {
+      journeyCtrl.startReverse();
+    },
+    onJourneySelectStage: (idx) => {
+      journeyCtrl.flySingleStage(idx);
+    },
+    onToggleJourneyPreset: () => {
+      journeyCtrl.setPreset(journeyCtrl.preset === 'extended' ? 'compact' : 'extended');
+    },
+    onGroundSiteChange: (site) => {
+      xrGroundSite = site;
+      if (site === 'gelting') {
+        shiftToGeltingDaySky();
+      } else if (site === 'mars') {
+        marsSurfaceScene.setSunsetMode(false);
+      }
+    },
+    onSelect: (sel) => {
+      lastSelection = sel;
+      if (sel?.type === 'body') {
+        cameraCtrl.focusedId = sel.id;
+      } else if (sel?.type === 'spacecraft') {
+        cameraCtrl.focusedId = `sc:${sel.id}`;
+      }
+      hud.setSelection(sel, new Date(simTimeMs));
+    },
+    getPanelState: () => {
+      const snap = journeyCtrl.getSnapshot();
+      return {
+        domain,
+        scaleMode: scaleSystem.mode,
+        orbits: orbitsVisible,
+        constellations: constellationsVisible,
+        nebulae: nebulaeVisible,
+        grid: gridVisible,
+        paused,
+        lightPulse: solarScene.lightPulse.active,
+        journeyRunning: snap.running,
+        journeyPaused: snap.phase === 'paused',
+        journeyDirection: snap.direction,
+        journeyPreset: snap.preset,
+        journeyStageCount: snap.stageCount,
+        journeyStageIndex: snap.stageIndex,
+        journeyLabel: `${snap.stage.shortLabel}`,
+        dikeAurora: geltingDikeScene.isAuroraEnabled(),
+        dikeSkyMode,
+        marsSunset: marsSurfaceScene.isSunsetMode(),
+        timeFactorLabel: getTimeFactorLabel(timeFactor),
+        info: buildXrInfoSummary(),
+      };
+    },
+    onSessionStateChange: (inXr) => {
+      if (inXr && cameraCtrl.earthOrbitActive) {
+        cameraCtrl.exitEarthOrbit(false);
+      }
+      if (!inXr) xrGroundSite = 'none';
+      hud.setInXr(inXr);
+      if (!inXr) {
+        hud.syncControlsFromState({
+          domain,
+          scaleSystem,
+          orbits: orbitsVisible,
+          nebulae: nebulaeVisible,
+          grid: gridVisible,
+          constellations: constellationsVisible,
+          paused,
+          lightPulse: solarScene.lightPulse.active,
+        });
+        cameraCtrl.flyToOverview();
+      }
+    },
+  }
+);
+
+void xrManager.checkSupport().then((sup) => hud.setXrSupport(sup));
+
+function updateQualityBadge(): void {
+  const label =
+    qualityPreset === 'auto'
+      ? '⚡ Auto'
+      : qualityPreset === 'high'
+        ? '✨ Hoch'
+        : '🥽 Quest';
+  const fpsSuffix = currentFps > 0 ? ` · ${currentFps} FPS` : '';
+  hud.setQualityBadge(`${label}${fpsSuffix}`);
+}
+
+function applyQualityPreset(): void {
+  const pr = getTargetPixelRatio();
+  renderer.setPixelRatio(pr);
+  if (qualityPreset !== 'high') {
+    disposeComposer();
+  } else if (composer && bloomPass) {
+    composer.setPixelRatio(pr);
+    composer.setSize(window.innerWidth, window.innerHeight);
+    bloomPass.resolution.set(
+      Math.max(256, Math.round(window.innerWidth * 0.5)),
+      Math.max(256, Math.round(window.innerHeight * 0.5))
+    );
+  }
+  updateQualityBadge();
+}
+
+function cycleQualityPreset(): void {
+  qualityPreset = qualityPreset === 'auto' ? 'high' : qualityPreset === 'high' ? 'quest' : 'auto';
+  applyQualityPreset();
+}
+
+function toggleCinemaMode(): void {
+  cinemaMode = !cinemaMode;
+  hud.setCinemaMode(cinemaMode);
+}
+
+applyQualityPreset();
+
+// Keyboard shortcuts
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement) return;
+  if (e.code === 'KeyH') {
+    e.preventDefault();
+    toggleCinemaMode();
+  } else if (e.code === 'KeyP' && journeyCtrl.phase !== 'idle') {
+    e.preventDefault();
+    journeyCtrl.togglePlayPause();
+  } else if (
+    e.code === 'Space' &&
+    (journeyCtrl.phase === 'flying' ||
+      journeyCtrl.phase === 'dwelling' ||
+      journeyCtrl.phase === 'paused')
+  ) {
+    e.preventDefault();
+    journeyCtrl.togglePlayPause();
+  } else if (e.code === 'Space' && domain === 'solar-system') {
+    e.preventDefault();
+    paused = !paused;
+    hud.setPauseState(paused);
+  } else if (e.code === 'ArrowRight') {
+    e.preventDefault();
+    cameraCtrl.tourStep(1);
+  } else if (e.code === 'ArrowLeft') {
+    e.preventDefault();
+    cameraCtrl.tourStep(-1);
+  } else if (e.code === 'Escape') {
+    if (cameraCtrl.groundMode === 'standing' || cameraCtrl.groundMode === 'landing') {
+      if (cameraCtrl.groundSite === 'mars') cameraCtrl.launchFromMarsToOrbit(6.5);
+      else cameraCtrl.launchFromGeltingDikeToOrbit(26.0);
+    } else if (cameraCtrl.earthOrbitActive) {
+      cameraCtrl.exitEarthOrbit(true);
+    } else {
+      cameraCtrl.flyToOverview();
+    }
+  } else if (e.code === 'KeyF' && cameraCtrl.groundMode === 'standing' && cameraCtrl.groundSite === 'gelting') {
+    e.preventDefault();
+    cameraCtrl.toggleGeltingDroneMode();
+  } else if (e.code === 'KeyR') {
+    cameraCtrl.flyToOverview();
+  } else if (domain === 'solar-system' && ['1', '2', '3', '4'].includes(e.key)) {
+    const map: Record<string, ScaleMode> = {
+      '1': 'overview',
+      '2': 'true-distances',
+      '3': 'true-1to1',
+      '4': 'lineup',
+    };
+    const m = map[e.key];
+    const prev = scaleSystem.getOuterRadius();
+    scaleSystem.setMode(m);
+    hud.syncScaleUI(scaleSystem);
+    cameraCtrl.onScaleModeChanged(m, prev);
+  }
+});
+
+window.addEventListener('resize', () => {
+  if (xrManager.inXr) return;
+  const pr = getTargetPixelRatio();
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(pr);
+  if (composer && bloomPass) {
+    composer.setSize(window.innerWidth, window.innerHeight);
+    composer.setPixelRatio(pr);
+    bloomPass.resolution.set(
+      Math.max(256, Math.round(window.innerWidth * 0.5)),
+      Math.max(256, Math.round(window.innerHeight * 0.5))
+    );
+  }
+});
+
+const timer = new THREE.Timer();
+const camWorldPos = new THREE.Vector3();
+const tmpCamForward = new THREE.Vector3();
+const camGalPos = new THREE.Vector3();
+const skyParallaxGal = new THREE.Vector3();
+const drawBufSize = new THREE.Vector2();
+const tmpSunFromMars = new THREE.Vector3();
+const handoffVeilEl = document.getElementById('handoffVeil') as HTMLElement | null;
+let uiTimer = 0;
+let shadowTimer = 0;
+let wasShadowGround = false;
+let fpsFrames = 0;
+let fpsAccum = 0;
+let loaderHidden = false;
+let startupReady = false;
+let settledFramesAfterReady = 0;
+
+function hideLoader() {
+  if (loaderHidden) return;
+  loaderHidden = true;
+  document.body.classList.remove('app-loading');
+  const loader = document.getElementById('loader');
+  if (!loader) return;
+  loader.classList.add('hidden-fade');
+  setTimeout(() => loader.remove(), 600);
+}
+
+solarScene.update(new Date(simTimeMs), 0, 0, timeFactor, scaleSystem, camera.position, null);
+hud.syncScaleUI(scaleSystem);
+
+async function initStartupOrbit() {
+  const statusEl = document.getElementById('loaderStatus');
+  if (statusEl) statusEl.textContent = 'Lade Erde, Wolken & Raumstation ISS …';
+  const prewarmP = solarScene.prewarmSpacecraft(['iss', 'hubble']);
+  await Promise.race([
+    Promise.all([solarScene.liveIssReady, prewarmP, solarScene.whenEarthTexturesReady()]),
+    new Promise<void>((resolve) => window.setTimeout(resolve, 4500)),
+  ]);
+  // Freeze orbital TLE at startup so late network responses cannot flip the ISS mid-hover
+  solarScene.lockStartupIssOrbit();
+  if (statusEl) statusEl.textContent = 'Positioniere Erdumlaufbahn …';
+  cameraCtrl.enterEarthOrbit({
+    instant: true,
+    silentHud: true,
+    speedMultiplier: 1,
+  });
+  const startupForward = new THREE.Vector3();
+  camera.getWorldDirection(startupForward);
+  solarScene.update(
+    new Date(simTimeMs),
+    0,
+    0,
+    timeFactor,
+    scaleSystem,
+    camera.position,
+    cameraCtrl.focusedId,
+    false,
+    undefined,
+    startupForward
+  );
+  startupReady = true;
+}
+
+void initStartupOrbit();
+
+const gl2 = renderer.getContext() as WebGL2RenderingContext;
+const timerExt =
+  gl2 && typeof gl2.createQuery === 'function'
+    ? gl2.getExtension('EXT_disjoint_timer_query_webgl2')
+    : null;
+const pendingGpuQueries: WebGLQuery[] = [];
+let lastGpuMs = 0;
+let smoothGpuMs = 0;
+let lastCpuMs = 0;
+let smoothCpuMs = 0;
+
+(window as unknown as Record<string, unknown>).__perfDiag = () => ({
+  calls: renderer.info.render.calls,
+  triangles: renderer.info.render.triangles,
+  points: renderer.info.render.points,
+  lines: renderer.info.render.lines,
+  geometries: renderer.info.memory.geometries,
+  textures: renderer.info.memory.textures,
+  programs: renderer.info.programs?.length ?? 0,
+  fps: currentFps,
+  pixelRatio: renderer.getPixelRatio(),
+  qualityPreset,
+  domain,
+  groundMode: cameraCtrl.groundMode,
+  gpuMs: +smoothGpuMs.toFixed(2),
+  lastGpuMs: +lastGpuMs.toFixed(2),
+  cpuMs: +smoothCpuMs.toFixed(2),
+  timerExt: Boolean(timerExt),
+});
+
+renderer.setAnimationLoop(() => {
+  const frameCpuT0 = performance.now();
+  if (timerExt && pendingGpuQueries.length > 0) {
+    const disjoint = gl2.getParameter(timerExt.GPU_DISJOINT_EXT);
+    while (pendingGpuQueries.length > 0) {
+      const q = pendingGpuQueries[0];
+      const avail = gl2.getQueryParameter(q, gl2.QUERY_RESULT_AVAILABLE);
+      if (!avail) break;
+      pendingGpuQueries.shift();
+      if (!disjoint) {
+        const ns = gl2.getQueryParameter(q, gl2.QUERY_RESULT) as number;
+        lastGpuMs = ns / 1e6;
+        smoothGpuMs = smoothGpuMs === 0 ? lastGpuMs : smoothGpuMs * 0.85 + lastGpuMs * 0.15;
+      }
+      gl2.deleteQuery(q);
+    }
+  }
+  timer.update();
+  const dt = Math.min(timer.getDelta(), 0.1);
+  const elapsed = timer.getElapsed();
+
+  if (smoothSimTimeTransition) {
+    smoothSimTimeTransition.elapsed += dt;
+    const rawT = Math.min(1, smoothSimTimeTransition.elapsed / smoothSimTimeTransition.duration);
+    const s = rawT * rawT * (3 - 2 * rawT);
+    simTimeMs =
+      smoothSimTimeTransition.startMs +
+      (smoothSimTimeTransition.targetMs - smoothSimTimeTransition.startMs) * s;
+    if (rawT >= 1) {
+      simTimeMs = smoothSimTimeTransition.targetMs;
+      smoothSimTimeTransition = null;
+    }
+  } else if (!paused) {
+    simTimeMs += dt * timeFactor * 1000;
+  }
+
+  scaleSystem.step(dt);
+
+  const simDate = new Date(simTimeMs);
+  camera.getWorldPosition(camWorldPos);
+  const camForwardDir = tmpCamForward;
+  camera.getWorldDirection(camForwardDir);
+
+  const standingOnGround =
+    domain === 'solar-system' &&
+    !xrManager.inXr &&
+    cameraCtrl.groundMode === 'standing' &&
+    (cameraCtrl.groundSite === 'gelting' || cameraCtrl.groundSite === 'mars') &&
+    !cameraCtrl.isGeltingDroneHighAlt();
+
+  if (domain === 'solar-system') {
+    if (standingOnGround) {
+      solarScene.updateHostBodyOnly(cameraCtrl.groundSite === 'mars' ? 'mars' : 'earth', simDate);
+    } else {
+      const focusedForOrigin = xrManager.inXr && xrManager.navMode === 'hologram' ? null : cameraCtrl.focusedId;
+      solarScene.update(
+        simDate,
+        elapsed,
+        dt,
+        timeFactor,
+        scaleSystem,
+        camWorldPos,
+        focusedForOrigin,
+        paused,
+        cameraCtrl.getIssDate(simDate),
+        camForwardDir
+      );
+      solarScene.sunMesh.getWorldPosition(sunPoint.position);
+    }
+  } else {
+    renderer.getDrawingBufferSize(drawBufSize);
+    interstellarScene.update(elapsed, camWorldPos, drawBufSize.y);
+  }
+
+  const domainBeforeCtrl = domain;
+  const earthBody = solarScene.bodyById.get('earth');
+  const marsBody = solarScene.bodyById.get('mars');
+
+  if (xrManager.inXr) {
+    xrManager.update(dt);
+    journeyCtrl.update(dt);
+  } else {
+    cameraCtrl.update(dt, paused);
+    journeyCtrl.update(dt);
+    // Prewarm destination 1:1 scene during Phase 1 descent so handoff has zero shader/texture stall
+    if (cameraCtrl.groundMode === 'landing') {
+      if (cameraCtrl.groundSite === 'gelting') geltingDikeScene.ensureInitialized();
+      else if (cameraCtrl.groundSite === 'mars') marsSurfaceScene.ensureInitialized();
+    }
+  }
+
+  const geltingMix = xrManager.inXr
+    ? xrGroundSite === 'gelting'
+      ? 1.0
+      : 0.0
+    : cameraCtrl.groundSite === 'gelting'
+      ? cameraCtrl.groundMix
+      : 0;
+  const marsMix = xrManager.inXr
+    ? xrGroundSite === 'mars'
+      ? 1.0
+      : 0.0
+    : cameraCtrl.groundSite === 'mars'
+      ? cameraCtrl.groundMix
+      : 0;
+
+  const approachAltKm =
+    domain === 'solar-system' && !xrManager.inXr ? cameraCtrl.getGeltingApproachAltitudeKm() : null;
+  if (earthBody && approachAltKm !== null && approachAltKm < 12.0 && geltingMix < 0.015) {
+    if (!approachFalshoftGroup) {
+      approachFalshoftGroup = createApproachFalshoftLighthouseGroup(undefined, true);
+      solarScene.solarRoot.add(approachFalshoftGroup);
+    }
+    const enu = computeLocalEnuFrame(
+      GELTING_DIKE_LOCATION.latDeg,
+      GELTING_DIKE_LOCATION.lonDeg,
+      earthBody.mesh.quaternion
+    );
+    const meterToSolar = Math.max(0.015, earthBody.currentRadius) / 6_371_000;
+    // Align virtual dike crest (+78.55 m) + lighthouse plinth (-3.55 m) = +75.00 m above earthR (cleanly atop z=15 tiles at +70.08 m)
+    const surfaceR =
+      earthBody.currentRadius + (APPROACH_DIKE_CREST_OFFSET_M + FALSHOFT_BASE_Y_M) * meterToSolar;
+    tmpApproachFalshoftOff
+      .set(FALSHOFT_COAST_LOCAL.u, 0, FALSHOFT_COAST_LOCAL.z)
+      .applyAxisAngle(approachUpAxis, DIKE_HEADING_OFFSET_RAD)
+      .applyQuaternion(enu.basisQuat)
+      .multiplyScalar(meterToSolar);
+    approachFalshoftGroup.position
+      .copy(earthBody.pivot.position)
+      .addScaledVector(enu.up, surfaceR)
+      .add(tmpApproachFalshoftOff);
+    approachFalshoftGroup.quaternion.copy(enu.basisQuat).multiply(approachHeadingQuat);
+    const fadeIn = THREE.MathUtils.smoothstep(12.0 - approachAltKm, 0.0, 7.0);
+    setApproachFalshoftOpacity(approachFalshoftGroup, fadeIn);
+    const boostT = THREE.MathUtils.smoothstep(approachAltKm, 1.2, 10.0);
+    approachFalshoftGroup.scale.setScalar(meterToSolar * (1.0 + 1.4 * boostT));
+    approachFalshoftGroup.visible = fadeIn > 0.002;
+  } else if (approachFalshoftGroup) {
+    approachFalshoftGroup.visible = false;
+  }
+  const showGelting = domain === 'solar-system' && Boolean(earthBody) && geltingMix > 0.0005;
+  const showMars = domain === 'solar-system' && Boolean(marsBody) && marsMix > 0.0005;
+  const showGround = showGelting || showMars;
+
+  let geltingSky = null;
+  if (showGelting && earthBody) {
+    geltingSky = geltingDikeScene.update(
+      elapsed,
+      simDate,
+      earthBody.mesh.quaternion,
+      geltingMix,
+      solarScene.issElements,
+      cameraCtrl.getGeltingStandCoastPos()
+    );
+  } else {
+    geltingDikeScene.group.visible = false;
+  }
+
+  let marsSky = null;
+  if (showMars && marsBody) {
+    tmpSunFromMars.set(-marsBody.worldPos.x, -marsBody.worldPos.y, -marsBody.worldPos.z);
+    if (tmpSunFromMars.lengthSq() < 1e-8) tmpSunFromMars.set(1, 0, 0);
+    tmpSunFromMars.normalize();
+    marsSky = marsSurfaceScene.update(elapsed, marsBody.mesh.quaternion, tmpSunFromMars, marsMix);
+  } else {
+    marsSurfaceScene.group.visible = false;
+  }
+
+  if (xrManager.inXr) {
+    if (xrGroundSite === 'gelting' && geltingSky) {
+      xrManager.syncGroundEnuFrame(geltingSky.enu.basisQuat);
+    } else if (xrGroundSite === 'mars' && marsSky) {
+      xrManager.syncGroundEnuFrame(marsSky.enu.basisQuat);
+    }
+  } else {
+    solarScene.solarRoot.visible = domain === 'solar-system' && !showGround;
+    hud.updatePins(
+      solarScene,
+      interstellarScene,
+      camera,
+      cameraCtrl.focusedId,
+      cameraCtrl.groundMix,
+      geltingSky,
+      marsSky,
+      skyDome.constellations
+    );
+  }
+
+  camera.getWorldPosition(camWorldPos);
+  if (domain === 'interstellar') {
+    skyDome.worldToGalactic(camWorldPos, camGalPos);
+    const optics = computeInterstellarSkyOptics(camGalPos);
+    computeInterstellarParallaxVec(camGalPos, optics.parallaxMag, skyParallaxGal);
+    skyDome.setTransitionOptics({
+      parallaxGal: skyParallaxGal,
+      bandSqueeze: optics.bandSqueeze,
+      modeBlend: xrManager.inXr ? 1.0 : cameraCtrl.skyTransition.modeBlend,
+      sky2DFade: 0,
+      interstellarFade: optics.skyFade,
+    });
+    const entryFade = xrManager.inXr ? 1.0 : cameraCtrl.skyTransition.interstellarEntryFade;
+    interstellarScene.setEntryFade(entryFade);
+    if (domainBeforeCtrl !== 'interstellar') {
+      renderer.getDrawingBufferSize(drawBufSize);
+      interstellarScene.update(elapsed, camWorldPos, drawBufSize.y);
+    }
+  } else if (xrManager.inXr) {
+    const starVis =
+      xrGroundSite === 'mars'
+        ? 1.0 - marsSurfaceScene.getStarDimFactor()
+        : xrGroundSite === 'gelting'
+          ? 1.0 - geltingDikeScene.getStarDimFactor()
+          : 1.0;
+    skyDome.setGroundScintillation(elapsed, xrGroundSite === 'gelting' ? 1.0 : 0.0);
+    skyDome.setTransitionOptics({
+      parallaxWorldDir: null,
+      parallaxMag: 0,
+      bandSqueeze: 0,
+      modeBlend: 0,
+      sky2DFade: starVis,
+      interstellarFade: starVis,
+    });
+  } else {
+    const starVis =
+      domain === 'solar-system'
+        ? cameraCtrl.groundSite === 'mars'
+          ? 1.0 - marsSurfaceScene.getStarDimFactor() * marsMix
+          : 1.0 - geltingDikeScene.getStarDimFactor() * geltingMix
+        : 1.0;
+    skyDome.setGroundScintillation(elapsed, domain === 'solar-system' ? geltingMix : 0);
+    skyDome.setTransitionOptics({
+      parallaxWorldDir: cameraCtrl.skyTransition.recedeDirWorld,
+      parallaxMag: cameraCtrl.skyTransition.recedeMag,
+      bandSqueeze: cameraCtrl.skyTransition.bandSqueeze,
+      modeBlend: cameraCtrl.skyTransition.modeBlend,
+      sky2DFade: cameraCtrl.skyTransition.sky2DFade * starVis,
+      interstellarFade: starVis,
+    });
+  }
+  skyDome.update(camWorldPos);
+  if (handoffVeilEl) {
+    handoffVeilEl.style.opacity = cameraCtrl.handoffVeilOpacity.toFixed(3);
+    if (cameraCtrl.handoffVeilOpacity > 0.001) {
+      const sunAltDeg = computeSunAltitudeDeg(
+        simDate,
+        GELTING_DIKE_LOCATION.latDeg,
+        GELTING_DIKE_LOCATION.lonDeg
+      );
+      handoffVeilEl.style.background = computeHandoffVeilColors(sunAltDeg).background;
+    }
+  }
+  warpStreaks.update(dt, camWorldPos, cameraCtrl.travelDirection, cameraCtrl.warpIntensity, xrManager.inXr);
+  const soundMode =
+    !xrManager.inXr && cameraCtrl.groundMix > 0.25
+      ? cameraCtrl.groundSite === 'mars'
+        ? 'mars'
+        : 'dike'
+      : 'space';
+  soundscape.setContext(soundMode, Math.min(1, cameraCtrl.warpIntensity), dt);
+
+  uiTimer += dt;
+  if (uiTimer >= 0.2) {
+    uiTimer = 0;
+    const pulseTxt = solarScene.lightPulse.active ? solarScene.lightPulse.getStatusText() : null;
+    hud.updateClockAndInfo(
+      simDate,
+      pulseTxt,
+      cameraCtrl.getCameraPosLy(),
+      cameraCtrl.currentSpeedLyPerSec
+    );
+    hud.updateIssTelemetry(
+      solarScene.latestIssState,
+      solarScene.issElements.source,
+      cameraCtrl.issOverrides,
+      cameraCtrl.autoSunlitShifted
+    );
+    const groundSunAlt =
+      cameraCtrl.groundSite === 'mars' ? marsSurfaceScene.lastSunAltDeg : geltingDikeScene.lastSunAltDeg;
+    hud.updateGroundTelemetry(
+      cameraCtrl.getGroundTelemetry(),
+      groundSunAlt,
+      simDate
+    );
+  }
+
+  fpsFrames += 1;
+  fpsAccum += dt;
+  if (fpsAccum >= 0.5) {
+    currentFps = Math.round(fpsFrames / fpsAccum);
+    fpsFrames = 0;
+    fpsAccum = 0;
+    updateQualityBadge();
+  }
+
+  const inGroundScene = xrManager.inXr ? xrGroundSite !== 'none' : cameraCtrl.groundMix > 0.35;
+  sunPoint.visible = !inGroundScene;
+  beltAmbient.visible = !inGroundScene;
+
+  const wantShadows = !xrManager.inXr && qualityPreset !== 'quest' && inGroundScene;
+  if (wantShadows) {
+    shadowTimer += dt;
+    if (!wasShadowGround || shadowTimer >= 0.35) {
+      renderer.shadowMap.needsUpdate = true;
+      shadowTimer = 0;
+    }
+  } else {
+    shadowTimer = 0;
+  }
+  wasShadowGround = wantShadows;
+
+  let activeQuery: WebGLQuery | null = null;
+  if (timerExt && pendingGpuQueries.length < 4) {
+    activeQuery = gl2.createQuery();
+    if (activeQuery) gl2.beginQuery(timerExt.TIME_ELAPSED_EXT, activeQuery);
+  }
+
+  const useDirectRender = xrManager.inXr || qualityPreset !== 'high' || inGroundScene;
+  if (useDirectRender) {
+    renderer.render(scene, camera);
+  } else {
+    ensureComposer().render();
+  }
+
+  if (timerExt && activeQuery) {
+    gl2.endQuery(timerExt.TIME_ELAPSED_EXT);
+    pendingGpuQueries.push(activeQuery);
+  }
+
+  lastCpuMs = performance.now() - frameCpuT0;
+  smoothCpuMs = smoothCpuMs === 0 ? lastCpuMs : smoothCpuMs * 0.85 + lastCpuMs * 0.15;
+  if (startupReady) {
+    settledFramesAfterReady++;
+    if (settledFramesAfterReady >= 3) {
+      hideLoader();
+    }
+  }
+});

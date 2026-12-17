@@ -1,0 +1,1980 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>3D-Sonnensystem · Three.js</title>
+<style>
+  :root {
+    --ui-bg: rgba(10, 14, 28, 0.62);
+    --ui-border: rgba(150, 190, 255, 0.22);
+    --ui-text: #dce6ff;
+    --accent: #7fb2ff;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #03040a;
+    color: var(--ui-text);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+
+  /* Der Canvas füllt immer den gesamten Viewport (responsiv) */
+  canvas { display: block; }
+
+  /* ---------- Ladebildschirm ---------- */
+  #loader {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    gap: 14px;
+    justify-items: center;
+    background: #03040a;
+    z-index: 30;
+    transition: opacity 0.8s ease;
+  }
+  #loader.hidden { opacity: 0; pointer-events: none; }
+  #loader .ring {
+    width: 46px; height: 46px;
+    border: 3px solid rgba(127, 178, 255, 0.2);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #loader p { margin: 0; font-size: 13px; letter-spacing: 0.14em; text-transform: uppercase; opacity: 0.7; }
+
+  /* ---------- Bedienpanel ---------- */
+  #ui {
+    position: fixed;
+    top: 16px; left: 16px;
+    width: 250px;
+    padding: 14px 16px;
+    background: var(--ui-bg);
+    border: 1px solid var(--ui-border);
+    border-radius: 14px;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    z-index: 20;
+    font-size: 13px;
+    user-select: none;
+  }
+  #ui h1 {
+    margin: 0 0 2px;
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+  }
+  #ui .sub { margin: 0 0 12px; font-size: 11px; opacity: 0.55; }
+
+  .row { display: flex; align-items: center; justify-content: space-between; margin: 9px 0; gap: 10px; }
+  .row label { opacity: 0.85; }
+
+  .credit {
+    margin: 12px 0 0;
+    font-size: 10px;
+    line-height: 1.45;
+    opacity: 0.38;
+  }
+  .credit a { color: inherit; }
+
+  .scale-note {
+    margin: 4px 0 10px;
+    font-size: 10px;
+    line-height: 1.4;
+    opacity: 0.45;
+    min-height: 26px;
+  }
+
+  .clock {
+    margin: 0 0 12px;
+    padding: 8px 10px;
+    border: 1px solid var(--ui-border);
+    border-radius: 10px;
+    background: rgba(127, 178, 255, 0.07);
+    text-align: center;
+  }
+  .clock-date {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    font-variant-numeric: tabular-nums;
+  }
+  .clock-time {
+    margin-top: 2px;
+    font-size: 11px;
+    opacity: 0.5;
+    font-variant-numeric: tabular-nums;
+  }
+
+  input[type="range"] {
+    -webkit-appearance: none; appearance: none;
+    width: 100%; height: 4px; margin: 6px 0 2px;
+    border-radius: 4px;
+    background: linear-gradient(90deg, var(--accent), rgba(127,178,255,0.15));
+    outline: none;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; border: 2px solid var(--accent); cursor: pointer;
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 12px; height: 12px; border-radius: 50%;
+    background: #fff; border: 2px solid var(--accent); cursor: pointer;
+  }
+
+  /* Schalter */
+  .switch { position: relative; display: block; width: 38px; height: 20px; flex: 0 0 auto; cursor: pointer; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; cursor: pointer;
+    background: rgba(255,255,255,0.14);
+    border-radius: 20px; transition: 0.25s;
+  }
+  .slider::before {
+    content: ""; position: absolute;
+    width: 14px; height: 14px; left: 3px; top: 3px;
+    background: #fff; border-radius: 50%; transition: 0.25s;
+  }
+  .switch input:checked + .slider { background: var(--accent); }
+  .switch input:checked + .slider::before { transform: translateX(18px); }
+
+  .btn-row { display: flex; gap: 8px; margin-top: 12px; }
+  button {
+    flex: 1;
+    padding: 7px 10px;
+    font: inherit; font-size: 12px;
+    color: var(--ui-text);
+    background: rgba(127, 178, 255, 0.12);
+    border: 1px solid var(--ui-border);
+    border-radius: 9px;
+    cursor: pointer;
+    transition: background 0.2s, transform 0.1s;
+  }
+  button:hover { background: rgba(127, 178, 255, 0.26); }
+  button:active { transform: scale(0.97); }
+
+  /* ---------- Info-Karte ---------- */
+  #info {
+    position: fixed;
+    right: 16px; top: 16px;
+    width: 230px;
+    padding: 14px 16px;
+    background: var(--ui-bg);
+    border: 1px solid var(--ui-border);
+    border-radius: 14px;
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    z-index: 20;
+    font-size: 12px;
+    opacity: 0;
+    transform: translateY(-8px);
+    transition: opacity 0.3s ease, transform 0.3s ease;
+    pointer-events: none;
+  }
+  #info.visible { opacity: 1; transform: translateY(0); pointer-events: auto; }
+  #info h2 { margin: 0 0 8px; font-size: 15px; }
+  #info dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; }
+  #info dt { opacity: 0.55; }
+  #info dd { margin: 0; text-align: right; }
+  #info .close {
+    position: absolute; top: 8px; right: 10px;
+    background: none; border: none; padding: 0;
+    width: auto; font-size: 16px; line-height: 1; opacity: 0.5; cursor: pointer;
+  }
+
+  #hint {
+    position: fixed;
+    bottom: 14px; left: 50%;
+    transform: translateX(-50%);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    opacity: 0.4;
+    z-index: 20;
+    text-align: center;
+    pointer-events: none;
+  }
+
+  @media (max-width: 640px) {
+    #ui  { width: calc(100vw - 32px); }
+    #info { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<div id="loader"><div class="ring"></div><p>Sonnensystem wird erzeugt …</p></div>
+
+<div id="ui">
+  <h1>Unser Sonnensystem</h1>
+  <p class="sub">Three.js · WebGL · NASA/JPL-Texturen</p>
+
+  <div class="clock">
+    <div class="clock-date" id="simDate">–</div>
+    <div class="clock-time" id="simClock">–</div>
+  </div>
+
+  <label for="speed">Zeitraffer <span id="speedVal" style="opacity:.6">Echtzeit</span></label>
+  <input id="speed" type="range" min="0" max="9" step="0.01" value="0" />
+
+  <div class="row">
+    <label for="reverse">Rückwärts</label>
+    <label class="switch"><input id="reverse" type="checkbox" /><span class="slider"></span></label>
+  </div>
+
+  <label for="scale">Maßstab <span id="scaleVal" style="opacity:.6">3 %</span></label>
+  <input id="scale" type="range" min="0" max="1" step="0.005" value="0.03" />
+  <p class="scale-note" id="scaleNote">Größen und Abstände harmonisch komprimiert</p>
+
+  <div class="row">
+    <label for="orbits">Umlaufbahnen</label>
+    <label class="switch"><input id="orbits" type="checkbox" checked /><span class="slider"></span></label>
+  </div>
+  <div class="row">
+    <label for="labels">Beschriftungen</label>
+    <label class="switch"><input id="labels" type="checkbox" checked /><span class="slider"></span></label>
+  </div>
+  <div class="row">
+    <label for="stars">Sternenhimmel</label>
+    <label class="switch"><input id="stars" type="checkbox" checked /><span class="slider"></span></label>
+  </div>
+  <div class="row">
+    <label for="galaxy">Milchstraße</label>
+    <label class="switch"><input id="galaxy" type="checkbox" checked /><span class="slider"></span></label>
+  </div>
+
+  <label for="gbright">Helligkeit Milchstraße</label>
+  <input id="gbright" type="range" min="0" max="1.6" step="0.02" value="0.4" />
+
+  <div class="btn-row">
+    <button id="pause">Pause</button>
+    <button id="today">Heute</button>
+    <button id="reset">Ansicht</button>
+  </div>
+  <div class="btn-row">
+    <button id="tour">Nächster Planet →</button>
+  </div>
+
+  <p class="credit">Bahnelemente: JPL/Standish (Genauigkeit 1800–2050) ·
+  Planetenkarten: NASA/JPL (via threex.planets &amp; three.js) ·
+  Milchstraßen-Panorama: ESO/S. Brunier (CC BY 4.0) ·
+  galaktische Ebene 60,2° gegen die Ekliptik geneigt</p>
+</div>
+
+<div id="info">
+  <button class="close" id="infoClose" title="Schließen">×</button>
+  <h2 id="infoName">–</h2>
+  <dl id="infoData"></dl>
+</div>
+
+<p id="hint">Ziehen = drehen · Scrollen = zoomen · Klick auf Planet = fokussieren ·
+→ / ← = nächster / vorheriger Planet · Leertaste = Pause · Esc = Fokus lösen</p>
+
+<!-- Import Map: moderne ES-Module-Auflösung für Three.js + Addons -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+/* ============================================================================
+   1. PROZEDURALE TEXTUR-ERZEUGUNG (Canvas 2D)
+   Es werden keinerlei externe Bild-URLs benötigt – alles wird zur Laufzeit
+   berechnet. Dadurch funktioniert die Szene garantiert offline / fehlerfrei.
+   ========================================================================== */
+
+/** Deterministischer Pseudo-Zufallsgenerator (LCG) */
+function makeRandom(seed) {
+  let s = seed >>> 0;
+  return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+}
+
+/** Permutationstabelle für Value-Noise */
+function makePerm(seed) {
+  const rnd = makeRandom(seed);
+  const p = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) p[i] = i;
+  for (let i = 255; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1));
+    [p[i], p[j]] = [p[j], p[i]];
+  }
+  return p;
+}
+
+/** 2D-Value-Noise mit Wrapping in X (nahtlos auf der Kugel) */
+function valueNoise(x, y, grid, perm) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf);
+  const v = yf * yf * (3 - 2 * yf);
+  const h = (a, b) => {
+    const ax = ((a % grid) + grid) % grid;
+    const by = ((b % grid) + grid) % grid;
+    return perm[(perm[ax & 255] + by) & 255] / 255;
+  };
+  const n00 = h(xi, yi),     n10 = h(xi + 1, yi);
+  const n01 = h(xi, yi + 1), n11 = h(xi + 1, yi + 1);
+  return (n00 * (1 - u) + n10 * u) * (1 - v) + (n01 * (1 - u) + n11 * u) * v;
+}
+
+/** Fraktales Rauschen (fBm) über mehrere Oktaven */
+function fbm(nx, ny, perm, octaves = 4, baseFreq = 4) {
+  let sum = 0, norm = 0, amp = 1, f = baseFreq;
+  for (let o = 0; o < octaves; o++) {
+    sum += amp * valueNoise(nx * f, ny * f, f, perm);
+    norm += amp;
+    amp *= 0.5;
+    f *= 2;
+  }
+  return sum / norm;
+}
+
+const _cA = new THREE.Color(), _cB = new THREE.Color(), _cOut = new THREE.Color();
+
+/** Farbverlauf aus Stützstellen [[t, '#hex'], …] auswerten */
+function sampleGradient(stops, t) {
+  t = Math.min(1, Math.max(0, t));
+  for (let i = 0; i < stops.length - 1; i++) {
+    const [t0, c0] = stops[i], [t1, c1] = stops[i + 1];
+    if (t <= t1) {
+      const k = t1 === t0 ? 0 : (t - t0) / (t1 - t0);
+      _cA.set(c0); _cB.set(c1);
+      return _cOut.copy(_cA).lerp(_cB, k);
+    }
+  }
+  return _cOut.set(stops[stops.length - 1][1]);
+}
+
+/**
+ * Erzeugt eine equirektangulare Planetentextur.
+ * @param {Object} o  stops, seed, bands (Bandanzahl bei Gasriesen),
+ *                    turbulence, poles (Polkappen 0..1), octaves
+ */
+function createPlanetTexture(o) {
+  const W = 512, H = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const perm = makePerm(o.seed ?? 1);
+  const octaves = o.octaves ?? 4;
+  const bands = o.bands ?? 0;
+  const turb = o.turbulence ?? 0;
+  const poles = o.poles ?? 0;
+
+  for (let y = 0; y < H; y++) {
+    const ny = y / H;
+    // Verzerrung nahe der Pole ausgleichen, damit Muster nicht "zusammenlaufen"
+    const lat = (ny - 0.5) * Math.PI;
+    const stretch = 1 / Math.max(0.25, Math.cos(lat));
+    for (let x = 0; x < W; x++) {
+      const nx = x / W;
+      const n = fbm(nx, ny * 0.5 + 0.25, perm, octaves, 4);
+      let t;
+      if (bands > 0) {
+        // Gasriesen: horizontale Bänder, durch Rauschen verwirbelt
+        t = 0.5 + 0.5 * Math.sin((ny * bands + (n - 0.5) * turb) * Math.PI * 2);
+        t = t * 0.82 + n * 0.18;
+      } else {
+        t = n;
+      }
+      let col = sampleGradient(o.stops, t);
+      let r = col.r, g = col.g, b = col.b;
+
+      // Polkappen (weiches Einblenden zu Weiß)
+      if (poles > 0) {
+        const d = Math.abs(ny - 0.5) * 2;                    // 0 = Äquator, 1 = Pol
+        const k = Math.max(0, (d - (1 - poles)) / poles);
+        const cap = Math.min(1, k * k * (1 + (n - 0.5) * 0.6 * stretch));
+        r += (1 - r) * cap; g += (1 - g) * cap; b += (1 - b) * cap;
+      }
+
+      const i = (y * W + x) * 4;
+      img.data[i]     = r * 255;
+      img.data[i + 1] = g * 255;
+      img.data[i + 2] = b * 255;
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+/** Halbtransparente Wolkenschicht (Alpha aus Rauschen) */
+function createCloudTexture(seed) {
+  const W = 512, H = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const perm = makePerm(seed);
+  for (let y = 0; y < H; y++) {
+    for (let x = 0; x < W; x++) {
+      const n = fbm(x / W, (y / H) * 0.5 + 0.25, perm, 5, 5);
+      const a = Math.max(0, (n - 0.52)) * 3.4;
+      const i = (y * W + x) * 4;
+      img.data[i] = img.data[i + 1] = img.data[i + 2] = 255;
+      img.data[i + 3] = Math.min(1, a) * 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
+
+/** Ringtextur: horizontaler Verlauf, X entspricht später dem Radius */
+function createRingTexture(stops, seed) {
+  const W = 1024, H = 8;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const perm = makePerm(seed);
+  for (let x = 0; x < W; x++) {
+    const t = x / W;
+    const n = fbm(t, 0.5, perm, 5, 9);
+    const col = sampleGradient(stops, n * 0.75 + t * 0.25);
+    // feine Cassini-artige Lücken
+    let a = 0.85 * (0.35 + n * 0.9);
+    a *= 0.35 + 0.65 * Math.abs(Math.sin(t * Math.PI * 9 + n * 3));
+    a *= Math.min(1, t * 6) * Math.min(1, (1 - t) * 5);   // weiche Kanten
+    for (let y = 0; y < H; y++) {
+      const i = (y * W + x) * 4;
+      img.data[i]     = col.r * 255;
+      img.data[i + 1] = col.g * 255;
+      img.data[i + 2] = col.b * 255;
+      img.data[i + 3] = Math.min(1, a) * 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Weicher radialer Verlauf – für Sternpunkte und den Sonnen-Glow */
+function createGlowTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255,255,255,0)') {
+  const S = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  g.addColorStop(0.0, inner);
+  g.addColorStop(0.25, 'rgba(255,220,150,0.55)');
+  g.addColorStop(0.55, 'rgba(255,150,60,0.16)');
+  g.addColorStop(1.0, outer);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Einfache runde Sternpunkt-Textur */
+function createStarSprite() {
+  const S = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.35, 'rgba(255,255,255,0.6)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, S, S);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+/** Text-Sprite für Planetennamen */
+function createLabel(text) {
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d');
+  const font = '600 40px system-ui, sans-serif';
+  ctx.font = font;
+  const w = Math.ceil(ctx.measureText(text).width) + 40;
+  canvas.width = w; canvas.height = 64;
+  ctx.font = font;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(220,232,255,0.92)';
+  ctx.shadowColor = 'rgba(0,0,0,0.9)';
+  ctx.shadowBlur = 8;
+  ctx.fillText(text, w / 2, 34);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: tex, transparent: true, depthTest: false, depthWrite: false, sizeAttenuation: false
+  }));
+  sprite.scale.set((w / 64) * 0.035, 0.035, 1);
+  sprite.renderOrder = 10;
+  return sprite;
+}
+
+/* ============================================================================
+   2. SZENE, KAMERA, RENDERER
+   ========================================================================== */
+
+const scene = new THREE.Scene();
+
+const camera = new THREE.PerspectiveCamera(
+  50, window.innerWidth / window.innerHeight, 0.01, 400000
+);
+const HOME_CAM = new THREE.Vector3(0, 78, 185);
+camera.position.copy(HOME_CAM);
+
+// logarithmicDepthBuffer: Der Maßstabsregler spannt den Bereich von 0,01 bis
+// über 300.000 Einheiten auf – ein linearer Tiefenpuffer würde dabei versagen.
+const renderer = new THREE.WebGLRenderer({
+  antialias: true,
+  powerPreference: 'high-performance',
+  logarithmicDepthBuffer: true
+});
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+// outputColorSpace ist ab r152 standardmäßig sRGB – hier nur zur Verdeutlichung:
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+document.body.appendChild(renderer.domElement);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.06;
+controls.rotateSpeed = 0.55;
+controls.zoomSpeed = 0.9;
+controls.panSpeed = 0.6;
+controls.minDistance = 6;
+controls.maxDistance = 600;
+controls.maxPolarAngle = Math.PI * 0.98;
+
+/* ============================================================================
+   3. BELEUCHTUNG
+   ========================================================================== */
+
+// Hauptlichtquelle im Zentrum der Sonne – wirft die Schatten der Planeten
+const sunLight = new THREE.PointLight(0xfff2df, 155, 0, 1.1);
+sunLight.castShadow = true;
+sunLight.shadow.mapSize.set(2048, 2048);
+sunLight.shadow.camera.near = 1;
+sunLight.shadow.camera.far = 260;
+// normalBias verschiebt entlang der Normalen und unterdrückt damit das
+// Schatten-„Acne" auf gekrümmten Flächen deutlich besser als bias allein
+sunLight.shadow.bias = -0.0008;
+sunLight.shadow.normalBias = 0.06;
+sunLight.shadow.radius = 3;
+scene.add(sunLight);
+
+// Minimale Grundhelligkeit, damit die Nachtseiten nicht komplett schwarz sind
+scene.add(new THREE.AmbientLight(0x3d4a72, 1.0));
+// Sehr schwaches Gegenlicht ("Sternenlicht") für plastischere Silhouetten
+const rim = new THREE.DirectionalLight(0x5577bb, 0.18);
+rim.position.set(-1, 0.4, -1);
+scene.add(rim);
+
+/* ============================================================================
+   4. HIMMELSKUGEL: MILCHSTRASSE + STERNENHIMMEL
+
+   Ausrichtung nach echten Daten: Die galaktische Ebene ist um 60,2° gegen die
+   Ekliptik (= Bahnebene der Planeten, hier die XZ-Ebene) geneigt. Statt einen
+   Winkel zu raten, wird die Rotation aus zwei astronomischen Richtungen
+   aufgebaut – dem Galaktischen Zentrum (Sgr A*) und dem Nordgalaktischen Pol,
+   jeweils in ekliptikalen Koordinaten (J2000).
+   ========================================================================== */
+
+/** Richtungsvektor aus ekliptikaler Länge/Breite (Grad) in Szenenkoordinaten */
+function eclipticDirection(lonDeg, latDeg) {
+  const l = lonDeg * Math.PI / 180;
+  const b = latDeg * Math.PI / 180;
+  return new THREE.Vector3(
+    Math.cos(b) * Math.cos(l),
+    Math.sin(b),
+    -Math.cos(b) * Math.sin(l)
+  );
+}
+
+// Galaktisches Zentrum (Sgr A*):  ekl. Länge 266,84° / Breite −5,54°
+const GAL_CENTER = eclipticDirection(266.84, -5.54);
+// Nordgalaktischer Pol (NGP):     ekl. Länge 180,02° / Breite +29,81°
+const GAL_NORTH  = eclipticDirection(180.02, 29.81).normalize();
+// Dritte Achse: Richtung galaktische Länge l = 90°
+const GAL_SIDE   = new THREE.Vector3().crossVectors(GAL_NORTH, GAL_CENTER).normalize();
+
+/* Lokales Koordinatensystem der Himmelskugel (Panorama in galaktischen
+   Koordinaten, Zentrum des Bildes = Galaktisches Zentrum, oben = NGP):
+     lokales −X → Galaktisches Zentrum
+     lokales +Y → Nordgalaktischer Pol
+     lokales +Z → l = +90°                                                    */
+const galacticMatrix = new THREE.Matrix4().makeBasis(
+  GAL_CENTER.clone().negate(),
+  GAL_NORTH,
+  GAL_SIDE
+);
+
+const skyGroup = new THREE.Group();
+skyGroup.setRotationFromMatrix(galacticMatrix);
+scene.add(skyGroup);
+
+/* ---- Prozedurales Ersatz-Panorama ---------------------------------------
+   Wird sofort angezeigt und dient zugleich als Fallback, falls das externe
+   Bild nicht geladen werden kann (offline / blockiert).                     */
+function createMilkyWayFallback() {
+  const W = 1024, H = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const perm = makePerm(2024);
+  const dustPerm = makePerm(4048);
+  const rnd = makeRandom(9081);
+
+  for (let y = 0; y < H; y++) {
+    const b = (y / H - 0.5) * 2;                 // −1 … +1 (galaktische Breite)
+    for (let x = 0; x < W; x++) {
+      const nx = x / W;
+      const l = (nx - 0.5) * 2;                  // −1 … +1 (Länge ab Zentrum)
+
+      // Bandbreite: zur Zentralwölbung hin deutlich dicker
+      const bulge = Math.exp(-(l * l) / 0.045);
+      const sigma = 0.055 + 0.075 * bulge;
+      let v = Math.exp(-(b * b) / (2 * sigma * sigma));
+      v *= 0.25 + 0.75 * Math.exp(-(l * l) / 0.55);   // Helligkeit nimmt nach außen ab
+
+      // Strukturierung durch fraktales Rauschen
+      const n = fbm(nx, (b * 0.5 + 0.5) * 0.5 + 0.25, perm, 5, 6);
+      v *= 0.45 + 1.1 * n;
+
+      // Dunkelwolken entlang der Ebene
+      const dust = fbm(nx, (b * 0.5 + 0.5) * 0.5 + 0.25, dustPerm, 4, 10);
+      v *= 1 - 0.75 * Math.exp(-((b + 0.012) ** 2) / (2 * 0.022 * 0.022)) * Math.max(0, dust - 0.35) * 2.2;
+
+      v = Math.max(0, Math.min(1, v));
+
+      // Farbe: warmes Zentrum, bläuliche Ränder
+      const warm = Math.min(1, bulge * 0.9 + v * 0.35);
+      let r = v * (0.62 + 0.38 * warm);
+      let g = v * (0.60 + 0.22 * warm);
+      let bl = v * (0.72 - 0.05 * warm);
+
+      // Feldsterne, in der Ebene deutlich dichter
+      if (rnd() < 0.0016 + v * 0.02) {
+        const s = 0.35 + rnd() * 0.65;
+        r += s; g += s; bl += s;
+      }
+
+      const i = (y * W + x) * 4;
+      img.data[i]     = Math.min(1, r) * 255;
+      img.data[i + 1] = Math.min(1, g) * 255;
+      img.data[i + 2] = Math.min(1, bl) * 255;
+      img.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+// Kugel von innen betrachtet: Skalierung −1 in X dreht die Flächen nach innen
+// und verhindert gleichzeitig ein spiegelverkehrtes Panorama.
+const skyGeometry = new THREE.SphereGeometry(2600, 96, 48);
+skyGeometry.scale(-1, 1, 1);
+
+const GALAXY_BRIGHTNESS = 0.4;
+const milkyWayMaterial = new THREE.MeshBasicMaterial({
+  map: createMilkyWayFallback(),
+  depthWrite: false,
+  side: THREE.FrontSide
+});
+milkyWayMaterial.color.setScalar(GALAXY_BRIGHTNESS);
+
+const milkyWay = new THREE.Mesh(skyGeometry, milkyWayMaterial);
+milkyWay.renderOrder = -1000;
+milkyWay.frustumCulled = false;
+skyGroup.add(milkyWay);
+
+/* ---- Hochauflösendes Original-Panorama nachladen -------------------------
+   ESO/S. Brunier – „The Milky Way panorama" (eso0932a), 6000 × 3000 px,
+   equirektangular in galaktischen Koordinaten, CC BY 4.0.
+   Bei Fehler bleibt automatisch das prozedurale Panorama aktiv.             */
+const PANORAMA_SOURCES = [
+  'https://cdn.eso.org/images/large/eso0932a.jpg',            // 6000 × 3000
+  'https://cdn.eso.org/images/publicationjpg/eso0932a.jpg'    // 4000 × 2000
+];
+
+function loadPanorama(index = 0) {
+  if (index >= PANORAMA_SOURCES.length) return;   // Fallback bleibt bestehen
+  new THREE.TextureLoader()
+    .setCrossOrigin('anonymous')
+    .load(
+      PANORAMA_SOURCES[index],
+      (tex) => {
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+        tex.minFilter = THREE.LinearMipmapLinearFilter;
+        tex.generateMipmaps = true;
+        const old = milkyWayMaterial.map;
+        milkyWayMaterial.map = tex;
+        milkyWayMaterial.needsUpdate = true;
+        old?.dispose();
+      },
+      undefined,
+      () => loadPanorama(index + 1)
+    );
+}
+loadPanorama();
+
+/* ---- Vordergrund-Sterne als Punktewolke ----------------------------------
+   Wird ebenfalls im galaktischen System erzeugt, damit sich die Sterne zur
+   Milchstraßenebene hin verdichten und exakt zum Panorama passen.           */
+function createStarfield(count = 6000) {
+  const positions = new Float32Array(count * 3);
+  const colors = new Float32Array(count * 3);
+  const rnd = makeRandom(20260726);
+  const c = new THREE.Color();
+
+  for (let i = 0; i < count; i++) {
+    // Galaktische Breite: 70 % der Sterne konzentrieren sich zur Scheibe
+    const disk = rnd() < 0.7;
+    const s = rnd() * 2 - 1;
+    const sinB = disk ? Math.sign(s) * Math.pow(Math.abs(s), 3.2) * 0.55 : s;
+    const cosB = Math.sqrt(Math.max(0, 1 - sinB * sinB));
+
+    // Galaktische Länge: leichte Häufung Richtung Galaktisches Zentrum (lokal −X)
+    const phi = rnd() < 0.45
+      ? Math.PI + (rnd() + rnd() + rnd() - 1.5) * 1.5
+      : rnd() * Math.PI * 2;
+
+    const r = 1100 + rnd() * 900;
+    positions[i * 3]     = cosB * Math.cos(phi) * r;
+    positions[i * 3 + 1] = sinB * r;
+    positions[i * 3 + 2] = cosB * Math.sin(phi) * r;
+
+    // Sternfarben von rötlich über weiß bis bläulich
+    const t = rnd();
+    c.setHSL(t < 0.75 ? 0.58 - rnd() * 0.06 : 0.08 + rnd() * 0.04, 0.35 + rnd() * 0.4, 0.62 + rnd() * 0.3);
+    colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+  const mat = new THREE.PointsMaterial({
+    size: 5,
+    map: createStarSprite(),
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.75,
+    alphaTest: 0.02,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    sizeAttenuation: true
+  });
+
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  return points;
+}
+
+const starfield = createStarfield();
+skyGroup.add(starfield);
+
+
+/* ============================================================================
+   5. ECHTE PLANETENTEXTUREN
+
+   Alle Körper starten mit ihrer prozeduralen Textur und werden anschließend
+   asynchron durch echte Oberflächenkarten (NASA/JPL-Bildmaterial) ersetzt.
+   Schlägt ein Download fehl – etwa offline – bleibt die prozedurale Version
+   einfach bestehen. Beide Quellen liefern CORS-Header, sind also für WebGL
+   verwendbar.
+   ========================================================================== */
+
+const TEX_PLANETS = 'https://cdn.jsdelivr.net/gh/jeromeetienne/threex.planets@master/images/';
+const TEX_THREE   = 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r180/examples/textures/planets/';
+
+const textureLoader = new THREE.TextureLoader().setCrossOrigin('anonymous');
+const MAX_ANISOTROPY = renderer.capabilities.getMaxAnisotropy();
+
+function prepareTexture(tex, srgb) {
+  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.anisotropy = MAX_ANISOTROPY;
+  tex.wrapS = THREE.RepeatWrapping;
+  return tex;
+}
+
+/** Lädt eine Textur nach und tauscht sie im Material aus (Fallback bleibt bei Fehler) */
+function loadTextureInto(material, slot, url, srgb = false) {
+  textureLoader.load(
+    url,
+    (tex) => {
+      const previous = material[slot];
+      material[slot] = prepareTexture(tex, srgb);
+      material.needsUpdate = true;
+      if (previous?.isCanvasTexture) previous.dispose();
+    },
+    undefined,
+    () => { /* Ladefehler: prozedurale Textur bleibt aktiv */ }
+  );
+}
+
+/* Ringe: Die Farbkarte ist in den Lücken schwarz und eignet sich damit direkt
+   als Alphamaske. Sie wird zweimal geladen (der Browser liefert das zweite Mal
+   aus dem Cache), weil map in sRGB und alphaMap linear interpretiert werden
+   muss. Erst wenn beide da sind, wird getauscht – sonst gäbe es kurzzeitig
+   eine undurchsichtige Scheibe. */
+function loadRingTextures(material, colorUrl) {
+  let color = null, alpha = null;
+  const applyWhenComplete = () => {
+    if (!color || !alpha) return;
+    const previous = material.map;
+    material.map = color;
+    material.alphaMap = alpha;
+    material.needsUpdate = true;
+    if (previous?.isCanvasTexture) previous.dispose();
+  };
+  textureLoader.load(colorUrl, (t) => { color = prepareTexture(t, true); applyWhenComplete(); });
+  textureLoader.load(colorUrl, (t) => { alpha = prepareTexture(t, false); applyWhenComplete(); });
+}
+
+/* ============================================================================
+   6. SONNE
+   ========================================================================== */
+
+const sunGroup = new THREE.Group();
+scene.add(sunGroup);
+
+const SUN_RADIUS = 5;
+
+// Kern: selbstleuchtendes Material (wird nicht vom Licht beeinflusst)
+const sunTexture = createPlanetTexture({
+  seed: 7,
+  octaves: 5,
+  stops: [[0, '#ff5f05'], [0.3, '#ffa62a'], [0.55, '#ffd970'], [0.78, '#fff6cf'], [1, '#ffffff']]
+});
+const sunMesh = new THREE.Mesh(
+  new THREE.SphereGeometry(SUN_RADIUS, 64, 32),
+  new THREE.MeshBasicMaterial({ map: sunTexture, toneMapped: false })
+);
+sunMesh.name = 'Sonne';
+// Aufhellung, damit die reale Photosphärenkarte wie eine Lichtquelle wirkt
+sunMesh.material.color.setScalar(1.18);
+loadTextureInto(sunMesh.material, 'map', TEX_PLANETS + 'sunmap.jpg', true);
+sunGroup.add(sunMesh);
+
+// Zweite, gegenläufig rotierende Schicht für "brodelnde" Oberfläche
+const sunShell = new THREE.Mesh(
+  new THREE.SphereGeometry(SUN_RADIUS * 1.015, 48, 24),
+  new THREE.MeshBasicMaterial({
+    map: createPlanetTexture({ seed: 99, octaves: 5, stops: [[0, '#000000'], [0.55, '#331000'], [1, '#ff9a2e']] }),
+    blending: THREE.AdditiveBlending, transparent: true, opacity: 0.5, depthWrite: false, toneMapped: false
+  })
+);
+sunGroup.add(sunShell);
+
+// Korona/Glow als kameraorientiertes Sprite
+const sunGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: createGlowTexture(),
+  color: 0xffd9a0,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+  toneMapped: false
+}));
+sunGlow.scale.setScalar(SUN_RADIUS * 7);
+sunGroup.add(sunGlow);
+
+/* ============================================================================
+   7. PLANETEN-DATEN
+   Größen & Abstände sind künstlerisch komprimiert (nicht maßstabsgetreu),
+   damit alle Körper gleichzeitig gut sichtbar sind.
+   ========================================================================== */
+
+const PLANETS = [
+  {
+    name: 'Merkur', radius: 0.55, distance: 9.5, rotHours: 1407.6,
+    au: 0.3871, km: 2440,
+    el: { a: [0.38709927, 0.00000037], e: [0.20563593, 0.00001906], i: [7.00497902, -0.00594749],
+          L: [252.25032350, 149472.67411175], w: [77.45779628, 0.16047689], o: [48.33076593, -0.12534081] },
+    tilt: 0.03, roughness: 0.95, seed: 11,
+    map: TEX_PLANETS + 'mercurymap.jpg', bump: TEX_PLANETS + 'mercurybump.jpg', bumpScale: 0.012,
+    stops: [[0, '#3a3430'], [0.45, '#7a6f66'], [0.75, '#a2968a'], [1, '#c9beb2']],
+    facts: { 'Durchmesser': '4.879 km', 'Sonnenabstand': '57,9 Mio. km', 'Umlaufzeit': '88 Tage', 'Monde': '0' }
+  },
+  {
+    name: 'Venus', radius: 0.95, distance: 13.5, rotHours: -5832.5,
+    au: 0.7233, km: 6052,
+    el: { a: [0.72333566, 0.00000390], e: [0.00677672, -0.00004107], i: [3.39467605, -0.00078890],
+          L: [181.97909950, 58517.81538729], w: [131.60246718, 0.00268329], o: [76.67984255, -0.27769418] },
+    tilt: 177.4, roughness: 0.85, seed: 23,
+    map: TEX_PLANETS + 'venusmap.jpg', bump: TEX_PLANETS + 'venusbump.jpg', bumpScale: 0.015,
+    stops: [[0, '#7a4a12'], [0.4, '#c98c33'], [0.7, '#e8c07a'], [1, '#fdf0cf']],
+    facts: { 'Durchmesser': '12.104 km', 'Sonnenabstand': '108,2 Mio. km', 'Umlaufzeit': '225 Tage', 'Monde': '0' }
+  },
+  {
+    name: 'Erde', radius: 1.0, distance: 18.5, rotHours: 23.9345,
+    au: 1.0000, km: 6371,
+    el: { a: [1.00000261, 0.00000562], e: [0.01671123, -0.00004392], i: [-0.00001531, -0.01294668],
+          L: [100.46457166, 35999.37244981], w: [102.93768193, 0.32327364], o: [0.0, 0.0] },
+    tilt: 23.4, roughness: 0.7, seed: 42, poles: 0.28, clouds: true,
+    map: TEX_THREE + 'earth_atmos_2048.jpg', normal: TEX_THREE + 'earth_normal_2048.jpg',
+    cloudMap: TEX_THREE + 'earth_clouds_1024.png',
+    stops: [[0, '#062a55'], [0.42, '#0d5a95'], [0.5, '#c8b483'], [0.56, '#2f7a2a'],
+            [0.75, '#1d5a20'], [0.9, '#6d6a4a'], [1, '#e8e8e8']],
+    facts: { 'Durchmesser': '12.742 km', 'Sonnenabstand': '149,6 Mio. km', 'Umlaufzeit': '365,25 Tage', 'Monde': '1' },
+    moons: [{ name: 'Mond', radius: 0.27, distance: 2.1, days: 27.3217, color: '#b9b4ae', seed: 77,
+              map: TEX_THREE + 'moon_1024.jpg' }]
+  },
+  {
+    name: 'Mars', radius: 0.7, distance: 24, rotHours: 24.6229,
+    au: 1.5237, km: 3390,
+    el: { a: [1.52371034, 0.00001847], e: [0.09339410, 0.00007882], i: [1.84969142, -0.00813131],
+          L: [-4.55343205, 19140.30268499], w: [-23.94362959, 0.44441088], o: [49.55953891, -0.29257343] },
+    tilt: 25.2, roughness: 0.95, seed: 55, poles: 0.2,
+    map: TEX_PLANETS + 'marsmap1k.jpg', bump: TEX_PLANETS + 'marsbump1k.jpg', bumpScale: 0.02,
+    stops: [[0, '#4a1c0c'], [0.4, '#8f3d1c'], [0.7, '#c46b34'], [1, '#e0a276']],
+    facts: { 'Durchmesser': '6.779 km', 'Sonnenabstand': '227,9 Mio. km', 'Umlaufzeit': '687 Tage', 'Monde': '2' },
+    moons: [
+      { name: 'Phobos', radius: 0.12, distance: 1.3, days: 0.31891, color: '#8b8177', seed: 81 },
+      { name: 'Deimos', radius: 0.09, distance: 1.9, days: 1.26244, color: '#7d7368', seed: 82 }
+    ]
+  },
+  {
+    name: 'Jupiter', radius: 3.2, distance: 38, rotHours: 9.925,
+    au: 5.2026, km: 69911,
+    el: { a: [5.20288700, -0.00011607], e: [0.04838624, -0.00013253], i: [1.30439695, -0.00183714],
+          L: [34.39644051, 3034.74612775], w: [14.72847983, 0.21252668], o: [100.47390909, 0.20469106] },
+    tilt: 3.1, roughness: 0.9, seed: 3, bands: 11, turbulence: 1.6,
+    map: TEX_PLANETS + 'jupitermap.jpg',
+    stops: [[0, '#6d4423'], [0.28, '#b98a55'], [0.5, '#e6d3b0'], [0.72, '#c79a68'], [1, '#f2e6d2']],
+    facts: { 'Durchmesser': '139.820 km', 'Sonnenabstand': '778,5 Mio. km', 'Umlaufzeit': '11,9 Jahre', 'Monde': '95' },
+    moons: [
+      { name: 'Io', radius: 0.2, distance: 4.4, days: 1.769138, color: '#ded08a', seed: 91 },
+      { name: 'Europa', radius: 0.18, distance: 5.3, days: 3.551181, color: '#cfc3ac', seed: 92 },
+      { name: 'Ganymed', radius: 0.26, distance: 6.4, days: 7.154553, color: '#9b8f80', seed: 93 },
+      { name: 'Kallisto', radius: 0.24, distance: 7.5, days: 16.689018, color: '#6f645b', seed: 94 }
+    ]
+  },
+  {
+    name: 'Saturn', radius: 2.7, distance: 51, rotHours: 10.656,
+    au: 9.5415, km: 58232,
+    el: { a: [9.53667594, -0.00125060], e: [0.05386179, -0.00050991], i: [2.48599187, 0.00193609],
+          L: [49.95424423, 1222.49362201], w: [92.59887831, -0.41897216], o: [113.66242448, -0.28867794] },
+    tilt: 26.7, roughness: 0.9, seed: 17, bands: 9, turbulence: 1.2,
+    map: TEX_PLANETS + 'saturnmap.jpg',
+    stops: [[0, '#8a6a35'], [0.3, '#c8a86a'], [0.55, '#efdfb8'], [0.8, '#d8bf8c'], [1, '#f7eed8']],
+    ring: { inner: 3.5, outer: 6.2, opacity: 0.9,
+            colorUrl: TEX_PLANETS + 'saturnringcolor.jpg',
+            stops: [[0, '#4a3a26'], [0.35, '#c2ab84'], [0.6, '#efe2c6'], [1, '#8a7758']] },
+    facts: { 'Durchmesser': '116.460 km', 'Sonnenabstand': '1,43 Mrd. km', 'Umlaufzeit': '29,5 Jahre', 'Monde': '146' },
+    moons: [{ name: 'Titan', radius: 0.28, distance: 7.4, days: 15.945, color: '#c9922f', seed: 95 }]
+  },
+  {
+    name: 'Uranus', radius: 1.9, distance: 64, rotHours: -17.24,
+    au: 19.1914, km: 25362,
+    el: { a: [19.18916464, -0.00196176], e: [0.04725744, -0.00004397], i: [0.77263783, -0.00242939],
+          L: [313.23810451, 428.48202785], w: [170.95427630, 0.40805281], o: [74.01692503, 0.04240589] },
+    tilt: 97.8, roughness: 0.85, seed: 61, bands: 5, turbulence: 0.7,
+    map: TEX_PLANETS + 'uranusmap.jpg',
+    stops: [[0, '#2b7a86'], [0.4, '#63c2cc'], [0.7, '#9fe0e6'], [1, '#d3f2f5']],
+    ring: { inner: 2.6, outer: 3.6, opacity: 0.45, vertical: true,
+            colorUrl: TEX_PLANETS + 'uranusringcolour.jpg',
+            stops: [[0, '#2c4a52'], [0.5, '#8fc9d2'], [1, '#3d6670']] },
+    facts: { 'Durchmesser': '50.724 km', 'Sonnenabstand': '2,87 Mrd. km', 'Umlaufzeit': '84 Jahre', 'Monde': '28' }
+  },
+  {
+    name: 'Neptun', radius: 1.85, distance: 76, rotHours: 16.11,
+    au: 30.0699, km: 24622,
+    el: { a: [30.06992276, 0.00026291], e: [0.00859048, 0.00005105], i: [1.77004347, 0.00035372],
+          L: [-55.12002969, 218.45945325], w: [44.96476227, -0.32241464], o: [131.78422574, -0.00508664] },
+    tilt: 28.3, roughness: 0.85, seed: 73, bands: 6, turbulence: 1.1,
+    map: TEX_PLANETS + 'neptunemap.jpg',
+    stops: [[0, '#12306e'], [0.4, '#2a55b8'], [0.72, '#6f9be8'], [1, '#c3d9ff']],
+    facts: { 'Durchmesser': '49.244 km', 'Sonnenabstand': '4,50 Mrd. km', 'Umlaufzeit': '164,8 Jahre', 'Monde': '16' },
+    moons: [{ name: 'Triton', radius: 0.2, distance: 3.6, days: -5.876854, color: '#b9c6cf', seed: 96 }]
+  }
+];
+
+const DEG = Math.PI / 180;
+const TAU = Math.PI * 2;
+
+const bodies = [];          // animierbare Objekte
+const selectable = [];       // per Raycast anklickbare Meshes
+const orbitLines = new THREE.Group();
+const labelGroup = new THREE.Group();
+scene.add(orbitLines, labelGroup);
+
+/* ---- Ephemeriden --------------------------------------------------------
+   Keplersche Bahnelemente nach Standish (JPL, „Approximate Positions of the
+   Major Planets"), gültig 1800–2050 mit Abweichungen unter einer Bogenminute.
+   Die Elemente werden linear mit der Zeit fortgeschrieben, danach wird die
+   Kepler-Gleichung numerisch gelöst.
+
+   Ergebnis liegt in ekliptikalen J2000-Koordinaten und wird direkt in
+   Szenenkoordinaten übersetzt: Szene = (x, z, −y), also Ekliptik = XZ-Ebene
+   und +Y = ekliptikaler Nordpol – dieselbe Konvention wie beim Milchstraßen-
+   Panorama.
+-------------------------------------------------------------------------- */
+
+const J2000_MS   = Date.UTC(2000, 0, 1, 12, 0, 0);   // JD 2451545,0
+const CENTURY_MS = 36525 * 86400000;
+const DAY_MS     = 86400000;
+
+const centuriesSince = (ms) => (ms - J2000_MS) / CENTURY_MS;
+const daysSince      = (ms) => (ms - J2000_MS) / DAY_MS;
+
+// Simulationszeit in Millisekunden seit der Unix-Epoche – startet mit jetzt,
+// die Szene zeigt also beim Laden die tatsächliche aktuelle Konstellation.
+let simTime = Date.now();
+
+/** Aktuelle Bahnelemente und Ebenen-Basisvektoren zum Zeitpunkt T (Jahrhunderte seit J2000) */
+function orbitState(el, T, out) {
+  const a  = el.a[0] + el.a[1] * T;
+  const e  = el.e[0] + el.e[1] * T;
+  const I  = (el.i[0] + el.i[1] * T) * DEG;
+  const L  = (el.L[0] + el.L[1] * T) * DEG;
+  const wB = (el.w[0] + el.w[1] * T) * DEG;      // Länge des Perihels
+  const O  = (el.o[0] + el.o[1] * T) * DEG;      // Länge des aufsteigenden Knotens
+  const w  = wB - O;                             // Argument des Perihels
+
+  // Mittlere Anomalie auf [−π, π] normieren
+  let M = (L - wB) % TAU;
+  if (M > Math.PI) M -= TAU;
+  if (M < -Math.PI) M += TAU;
+
+  // Kepler-Gleichung M = E − e·sin E per Newton-Verfahren
+  let E = M + e * Math.sin(M);
+  for (let k = 0; k < 6; k++) {
+    E -= (E - e * Math.sin(E) - M) / (1 - e * Math.cos(E));
+  }
+
+  const cw = Math.cos(w), sw = Math.sin(w);
+  const cO = Math.cos(O), sO = Math.sin(O);
+  const cI = Math.cos(I), sI = Math.sin(I);
+
+  // Basisvektoren der Bahnellipse (Perihelrichtung und dazu senkrecht)
+  out.px.set(cw * cO - sw * sO * cI, sw * sI, -(cw * sO + sw * cO * cI));
+  out.py.set(-sw * cO - cw * sO * cI, cw * sI, -(-sw * sO + cw * cO * cI));
+  out.a = a;
+  out.e = e;
+  out.E = E;
+  out.b = a * Math.sqrt(1 - e * e);
+  return out;
+}
+
+const _orbitVec = new THREE.Vector3();
+
+/** Punkt der Bahnellipse zur exzentrischen Anomalie E – in Astronomischen Einheiten */
+function orbitPoint(state, E, target) {
+  return target
+    .copy(state.px).multiplyScalar(state.a * (Math.cos(E) - state.e))
+    .addScaledVector(state.py, state.b * Math.sin(E));
+}
+
+/* ---- Bahnlinien ---------------------------------------------------------- */
+
+const ORBIT_SEGMENTS = 320;
+
+/** Bahnlinie mit vorbelegtem Puffer – die Punkte werden laufend neu berechnet */
+function createOrbitLine(color = 0x6688bb, opacity = 0.22, segments = ORBIT_SEGMENTS) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((segments + 1) * 3), 3));
+  const line = new THREE.Line(geo, new THREE.LineBasicMaterial({
+    color, transparent: true, opacity, depthWrite: false
+  }));
+  line.frustumCulled = false;
+  return line;
+}
+
+/** Einfacher Kreis – für die Mondbahnen um ihren Planeten */
+function createCircleLine(radius, color = 0x8899bb, opacity = 0.10) {
+  const segments = 128;
+  const pts = new Float32Array((segments + 1) * 3);
+  for (let i = 0; i <= segments; i++) {
+    const a = (i / segments) * TAU;
+    pts[i * 3] = Math.cos(a) * radius;
+    pts[i * 3 + 2] = Math.sin(a) * radius;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pts, 3));
+  return new THREE.Line(geo, new THREE.LineBasicMaterial({
+    color, transparent: true, opacity, depthWrite: false
+  }));
+}
+
+/** Ringsystem mit radial korrigierten UV-Koordinaten */
+function createRing(cfg) {
+  const geo = new THREE.RingGeometry(cfg.inner, cfg.outer, 160, 1);
+  const pos = geo.attributes.position;
+  const uv = geo.attributes.uv;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    const r = v.length();
+    uv.setXY(i, (r - cfg.inner) / (cfg.outer - cfg.inner), 0.5);
+  }
+  uv.needsUpdate = true;
+
+  const mat = new THREE.MeshStandardMaterial({
+    map: createRingTexture(cfg.stops, 5),
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: cfg.opacity,
+    roughness: 1.0,
+    metalness: 0.0,
+    depthWrite: false
+  });
+  const ring = new THREE.Mesh(geo, mat);
+  ring.rotation.x = -Math.PI / 2;   // in die Äquatorebene legen
+  ring.receiveShadow = true;
+  return ring;
+}
+
+/* ---- Planeten aufbauen (verschachtelte Gruppen) --------------------------
+   pivot      (Position auf der echten Bahn, wird pro Bild neu gesetzt)
+     ├─ tiltGroup (Achsneigung) → mesh (Eigendrehung) → clouds
+     ├─ ringHolder (Achsneigung) → ring
+     └─ moonOrbit → moonMesh
+--------------------------------------------------------------------------- */
+
+for (const data of PLANETS) {
+  const pivot = new THREE.Group();
+  scene.add(pivot);
+
+  const material = new THREE.MeshStandardMaterial({
+    map: createPlanetTexture({
+      stops: data.stops, seed: data.seed, bands: data.bands,
+      turbulence: data.turbulence, poles: data.poles, octaves: 4
+    }),
+    roughness: data.roughness,
+    metalness: 0.02
+  });
+
+  // Eigene Gruppe für die Achsneigung: nur so dreht sich der Planet um seine
+  // geneigte Achse statt um die Weltachse (bei Uranus mit 97,8° sonst deutlich
+  // als Taumeln sichtbar).
+  const tiltGroup = new THREE.Group();
+  tiltGroup.rotation.z = data.tilt * DEG;
+  pivot.add(tiltGroup);
+
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(data.radius, 64, 32), material);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData.body = data;
+  tiltGroup.add(mesh);
+  selectable.push(mesh);
+
+  // Echte Oberflächenkarte und Reliefdaten nachladen
+  if (data.map) loadTextureInto(material, 'map', data.map, true);
+  if (data.bump) {
+    material.bumpScale = data.bumpScale ?? 0.02;
+    loadTextureInto(material, 'bumpMap', data.bump);
+  }
+  if (data.normal) {
+    material.normalScale = new THREE.Vector2(0.8, 0.8);
+    loadTextureInto(material, 'normalMap', data.normal);
+  }
+
+  // Wolkenschicht (nur Erde)
+  let clouds = null;
+  if (data.clouds) {
+    clouds = new THREE.Mesh(
+      new THREE.SphereGeometry(data.radius * 1.015, 48, 24),
+      new THREE.MeshStandardMaterial({
+        map: createCloudTexture(data.seed + 5),
+        transparent: true, opacity: 0.55, roughness: 1, depthWrite: false
+      })
+    );
+    clouds.castShadow = false;
+    if (data.cloudMap) loadTextureInto(clouds.material, 'map', data.cloudMap, true);
+    mesh.add(clouds);
+  }
+
+  // Ringe (Saturn deutlich, Uranus dezent und senkrecht stehend)
+  let ringHolder = null;
+  if (data.ring) {
+    const ring = createRing(data.ring);
+    if (data.ring.colorUrl) loadRingTextures(ring.material, data.ring.colorUrl);
+    // Ring folgt der Achsneigung des Planeten (bei Uranus daher fast senkrecht)
+    ringHolder = new THREE.Group();
+    ringHolder.rotation.z = data.tilt * DEG;
+    ringHolder.add(ring);
+    pivot.add(ringHolder);
+  }
+
+  // Beschriftung
+  const label = createLabel(data.name);
+  label.position.y = data.radius + 0.9;
+  label.userData.baseY = data.radius + 0.9;
+  labelGroup.add(label);
+
+  // Monde
+  const moons = [];
+  for (const m of (data.moons ?? [])) {
+    const moonOrbit = new THREE.Group();
+    moonOrbit.rotation.x = (Math.random() * 12 - 6) * DEG;
+    pivot.add(moonOrbit);
+
+    const moonMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(m.radius, 24, 12),
+      new THREE.MeshStandardMaterial({
+        map: createPlanetTexture({
+          seed: m.seed, octaves: 3,
+          stops: [[0, '#4a443e'], [0.5, m.color], [1, '#f0ece6']]
+        }),
+        roughness: 0.95
+      })
+    );
+    moonMesh.position.x = data.radius + m.distance;
+    moonMesh.castShadow = true;
+    moonMesh.receiveShadow = true;
+    if (m.map) loadTextureInto(moonMesh.material, 'map', m.map, true);
+    moonOrbit.add(moonMesh);
+
+    const trail = createCircleLine(data.radius + m.distance);
+    moonOrbit.add(trail);
+    orbitLines.userData.extra = orbitLines.userData.extra || [];
+    orbitLines.userData.extra.push(trail);
+
+    moons.push({ orbit: moonOrbit, mesh: moonMesh, days: m.days });
+  }
+
+  // Bahnlinie – Form und Lage ergeben sich aus den Bahnelementen
+  const line = createOrbitLine();
+  orbitLines.add(line);
+
+  bodies.push({
+    data, pivot, tiltGroup, mesh, clouds, label, moons, ringHolder, line,
+    state: { px: new THREE.Vector3(), py: new THREE.Vector3(), a: 0, e: 0, b: 0, E: 0 },
+    currentRadius: data.radius
+  });
+}
+
+/* ============================================================================
+   8. ASTEROIDENGÜRTEL
+
+   Verteilung nach echten Daten: Dichtemaximum bei rund 2,7 AE, Abfall zu den
+   Rändern und ausgeräumte Kirkwood-Lücken an den Bahnresonanzen mit Jupiter.
+   Die Brocken bekommen drei verschiedene, unregelmäßig verformte Grundkörper
+   und Farben nach den häufigsten Asteroidenklassen – gerendert in nur drei
+   Draw-Calls über InstancedMesh.
+   ========================================================================== */
+
+const BELT_INNER_AU = 2.06;
+const BELT_OUTER_AU = 3.40;
+const BELT_AU       = 2.70;      // Bezugsradius für die Größenskalierung
+const BELT_COUNT    = 100000;
+
+// Kirkwood-Lücken: Bahnresonanzen mit Jupiter halten diese Radien nahezu leer
+const KIRKWOOD_GAPS = [
+  { au: 2.502, width: 0.030 },   // 3:1
+  { au: 2.825, width: 0.024 },   // 5:2
+  { au: 2.958, width: 0.016 },   // 7:3
+  { au: 3.279, width: 0.032 }    // 2:1
+];
+
+// Häufigkeit und Farbe der wichtigsten Asteroidenklassen
+const BELT_TAXA = [
+  { share: 0.75, color: 0x4b4239 },   // C-Typ: kohlenstoffreich, sehr dunkel
+  { share: 0.17, color: 0x968064 },   // S-Typ: silikatisch, heller
+  { share: 0.08, color: 0x9a978f }    // M-Typ: metallisch
+];
+
+const MARS_REF = PLANETS[3];
+const JUPITER_REF = PLANETS[4];
+
+// Stützstellen für die radiale Abbildung. Die Abbildung ist glatt und streng
+// monoton, 256 linear interpolierte Werte liegen daher weit unter Brockengröße.
+const BELT_LUT_N = 256;
+const beltLut = new Float64Array(BELT_LUT_N);
+
+/**
+ * Künstlerischer Radius eines Gürtelobjekts: logarithmisch zwischen Mars- und
+ * Jupiterbahn interpoliert. Nur so bleibt der Gürtel in der komprimierten
+ * Ansicht sauber zwischen beiden Bahnen, statt sie zu überlappen.
+ */
+function beltArtisticRadius(rAU) {
+  const k = Math.log(rAU / MARS_REF.au) / Math.log(JUPITER_REF.au / MARS_REF.au);
+  return MARS_REF.distance * Math.pow(JUPITER_REF.distance / MARS_REF.distance, k);
+}
+
+/** Unregelmäßig verformter Grundkörper – jede Variante sieht anders aus */
+function createRockGeometry(seed) {
+  const geo = new THREE.IcosahedronGeometry(1, 0);
+  const pos = geo.attributes.position;
+  const perm = makePerm(seed);
+  const v = new THREE.Vector3();
+  for (let i = 0; i < pos.count; i++) {
+    v.fromBufferAttribute(pos, i);
+    // Verformung nur aus der Position abgeleitet: doppelte Eckpunkte der
+    // nicht indizierten Geometrie werden dadurch identisch verschoben
+    const n = fbm(Math.atan2(v.z, v.x) / TAU + 0.5, v.y * 0.5 + 0.5, perm, 3, 4);
+    v.multiplyScalar(0.6 + n * 0.85);
+    pos.setXYZ(i, v.x, v.y, v.z);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const beltGroup = new THREE.Group();
+scene.add(beltGroup);
+
+const beltVariants = [];       // { mesh, count, dir, quat, size, lutIndex }
+
+{
+  const rnd = makeRandom(20260726);
+
+  /** Dichteabsenkung in den Resonanzlücken */
+  const gapFactor = (rAU) => {
+    let f = 1;
+    for (const g of KIRKWOOD_GAPS) {
+      const d = (rAU - g.au) / g.width;
+      f *= 1 - 0.93 * Math.exp(-d * d);
+    }
+    return f;
+  };
+
+  const buckets = [[], [], []];
+  let guard = 0;
+  while (buckets[0].length + buckets[1].length + buckets[2].length < BELT_COUNT && guard++ < BELT_COUNT * 40) {
+    const rAU = BELT_INNER_AU + rnd() * (BELT_OUTER_AU - BELT_INNER_AU);
+    // Radiales Dichteprofil mal Lückenfaktor als Annahmewahrscheinlichkeit
+    const density = Math.exp(-Math.pow((rAU - 2.72) / 0.42, 2)) * gapFactor(rAU);
+    if (rnd() > density) continue;
+
+    // Bahnneigung: stark zur Ebene konzentriert, einzelne Ausreißer bis ~20°
+    const incAbs = Math.min(0.38, Math.abs(rnd() + rnd() + rnd() - 1.5) * 0.14);
+    const inc = rnd() < 0.5 ? incAbs : -incAbs;
+    const theta = rnd() * TAU;
+    const cosI = Math.cos(inc);
+    // Größe: sehr viele feine Brocken, nur vereinzelt größere
+    const s = 0.0045 + Math.pow(rnd(), 4.5) * 0.095;
+
+    buckets[Math.floor(rnd() * 3)].push({
+      rAU,
+      dx: Math.cos(theta) * cosI, dy: Math.sin(inc), dz: Math.sin(theta) * cosI,
+      rx: rnd() * TAU, ry: rnd() * TAU, rz: rnd() * TAU,
+      sx: s, sy: s * (0.55 + rnd() * 0.7), sz: s * (0.7 + rnd() * 0.55)
+    });
+  }
+
+  /* Für die Neuberechnung beim Maßstabswechsel liegen alle Kennwerte in flachen
+     Typed Arrays. Die Eigenrotation wird einmalig in ein Quaternion überführt –
+     der Weg über Euler-Winkel kostete sonst pro Brocken und Durchlauf sechs
+     Winkelfunktionen. */
+  const color = new THREE.Color();
+  const euler = new THREE.Euler();
+  const quat = new THREE.Quaternion();
+
+  for (let v = 0; v < 3; v++) {
+    const rocks = buckets[v];
+    const n = rocks.length;
+    const mesh = new THREE.InstancedMesh(
+      createRockGeometry(1301 + v * 977),
+      new THREE.MeshStandardMaterial({ roughness: 1, metalness: 0.05, flatShading: true }),
+      n
+    );
+    // Eigene Schatten wären bei dieser Größe ohnehin unsichtbar, kosten in der
+    // Cube-Shadowmap der Sonne aber sechs zusätzliche Durchgänge
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+
+    const dir = new Float32Array(n * 3);
+    const q = new Float32Array(n * 4);
+    const size = new Float32Array(n * 3);
+    const lutIndex = new Float32Array(n);
+
+    for (let i = 0; i < n; i++) {
+      const a = rocks[i];
+      dir[i * 3] = a.dx; dir[i * 3 + 1] = a.dy; dir[i * 3 + 2] = a.dz;
+      size[i * 3] = a.sx; size[i * 3 + 1] = a.sy; size[i * 3 + 2] = a.sz;
+      quat.setFromEuler(euler.set(a.rx, a.ry, a.rz));
+      q[i * 4] = quat.x; q[i * 4 + 1] = quat.y; q[i * 4 + 2] = quat.z; q[i * 4 + 3] = quat.w;
+      lutIndex[i] = (a.rAU - BELT_INNER_AU) / (BELT_OUTER_AU - BELT_INNER_AU) * (BELT_LUT_N - 1);
+
+      let pick = rnd(), taxon = BELT_TAXA[0];
+      for (const t of BELT_TAXA) { if ((pick -= t.share) <= 0) { taxon = t; break; } }
+      color.setHex(taxon.color).multiplyScalar(0.75 + rnd() * 0.5);
+      mesh.setColorAt(i, color);
+    }
+    mesh.instanceColor.needsUpdate = true;
+
+    beltGroup.add(mesh);
+    beltVariants.push({ mesh, count: n, dir, quat: q, size, lutIndex });
+  }
+}
+
+/**
+ * Setzt alle Brocken auf ihre Position im aktuellen Maßstab.
+ *
+ * Läuft nur beim Verstellen des Maßstabsreglers, muss dabei aber innerhalb
+ * eines Bildes durch. Deshalb ohne Object3D-Umweg: die radiale Abbildung
+ * kommt aus einer interpolierten Tabelle statt aus Potenzfunktionen, und die
+ * Instanzmatrix wird direkt in den Puffer geschrieben.
+ */
+function layoutBelt() {
+  const sizeScale = beltRadius(BELT_AU) / beltArtisticRadius(BELT_AU);
+
+  /* Die radiale Abbildung ist ein Potenzgesetz r' = K·r^Q. Der Exponent Q ist
+     zugleich der lokale Stauchungsfaktor der Abbildung – die Höhe über der
+     Ekliptik muss mit demselben Faktor mitgestaucht werden. Sonst bliebe die
+     Dicke des Gürtels unverändert, während seine Breite zusammengezogen wird,
+     und er würde im künstlerischen Maßstab dicker als breit erscheinen.
+     Bei 100 % ist Q = 1, dort bleibt die Neigungsverteilung also unangetastet. */
+  const compression = Math.log(JUPITER_REF.distance / MARS_REF.distance) /
+                      Math.log(JUPITER_REF.au / MARS_REF.au);
+  const flatten = (1 - scaleT) * compression + scaleT;
+
+  // Radiustabelle einmal je Durchlauf füllen
+  for (let k = 0; k < BELT_LUT_N; k++) {
+    const rAU = BELT_INNER_AU + (BELT_OUTER_AU - BELT_INNER_AU) * (k / (BELT_LUT_N - 1));
+    beltLut[k] = beltRadius(rAU);
+  }
+
+  for (const { mesh, count, dir, quat, size, lutIndex } of beltVariants) {
+    const arr = mesh.instanceMatrix.array;
+    for (let i = 0; i < count; i++) {
+      const fi = lutIndex[i];
+      const k = fi | 0;
+      const r = beltLut[k] + (beltLut[k + 1] - beltLut[k]) * (fi - k);
+
+      const i3 = i * 3, i4 = i * 4, o = i * 16;
+      const sx = size[i3] * sizeScale, sy = size[i3 + 1] * sizeScale, sz = size[i3 + 2] * sizeScale;
+      const x = quat[i4], y = quat[i4 + 1], z = quat[i4 + 2], w = quat[i4 + 3];
+      const x2 = x + x, y2 = y + y, z2 = z + z;
+      const xx = x * x2, xy = x * y2, xz = x * z2;
+      const yy = y * y2, yz = y * z2, zz = z * z2;
+      const wx = w * x2, wy = w * y2, wz = w * z2;
+
+      arr[o]      = (1 - (yy + zz)) * sx;
+      arr[o + 1]  = (xy + wz) * sx;
+      arr[o + 2]  = (xz - wy) * sx;
+      arr[o + 3]  = 0;
+      arr[o + 4]  = (xy - wz) * sy;
+      arr[o + 5]  = (1 - (xx + zz)) * sy;
+      arr[o + 6]  = (yz + wx) * sy;
+      arr[o + 7]  = 0;
+      arr[o + 8]  = (xz + wy) * sz;
+      arr[o + 9]  = (yz - wx) * sz;
+      arr[o + 10] = (1 - (xx + yy)) * sz;
+      arr[o + 11] = 0;
+      arr[o + 12] = dir[i3] * r;
+      arr[o + 13] = dir[i3 + 1] * r * flatten;
+      arr[o + 14] = dir[i3 + 2] * r;
+      arr[o + 15] = 1;
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+}
+
+/* ============================================================================
+   9. INTERAKTION: Planet anklicken → Kamera fokussiert
+   ========================================================================== */
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const pointerDown = new THREE.Vector2();
+
+let focused = null;                       // aktuell fokussiertes Body-Objekt
+let globalMinDistance = 6;                // Mindestabstand ohne Fokus (hält die Sonne frei)
+let flight = null;                        // laufender Kameraflug
+let tourIndex = -1;                       // Position in der Planetenreihenfolge
+const focusOffset = new THREE.Vector3();  // Kameraposition relativ zum Ziel
+const OVERVIEW = new THREE.Vector3(0, 0, 0);
+
+const infoEl = document.getElementById('info');
+const infoName = document.getElementById('infoName');
+const infoData = document.getElementById('infoData');
+
+function showInfo(data) {
+  infoName.textContent = data.name;
+  infoData.innerHTML = Object.entries(data.facts)
+    .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+  infoEl.classList.add('visible');
+}
+
+/** Zoomgrenzen an den Fokus anpassen – am Planeten darf man dicht heran */
+function updateControlLimits() {
+  controls.minDistance = focused
+    ? Math.max(0.02, focused.currentRadius * 1.15)
+    : globalMinDistance;
+  controls.maxDistance = outerDistance * 8;
+  // Verschieben würde den Drehpunkt vom Planeten lösen
+  controls.enablePan = !focused;
+}
+
+/* ---- Geführter Kameraflug -----------------------------------------------
+   Wird sowohl vom Klick auf einen Planeten als auch von der Tour genutzt.
+   Das Ziel bleibt eine lebende Referenz auf die Planetenposition, damit der
+   Körper während des Flugs weiterziehen darf – auch im Zeitraffer.
+   body = null bedeutet: zurück in die Gesamtübersicht.
+-------------------------------------------------------------------------- */
+
+function startFlight(body) {
+  if (body) {
+    const f = body.currentRadius / body.data.radius;
+    const dist = (body.data.radius * 7 + 4) * f;
+    focusOffset.set(dist * 0.6, dist * 0.45, dist * 0.8);
+    tourIndex = bodies.indexOf(body);      // Tour setzt beim Angeflogenen fort
+    showInfo(body.data);
+  } else {
+    focusOffset.copy(HOME_CAM).multiplyScalar(outerDistance / BASE_OUTER);
+    tourIndex = -1;
+    infoEl.classList.remove('visible');
+  }
+
+  const target = body ? body.pivot.position : OVERVIEW;
+  const travel = camera.position.distanceTo(target);
+
+  flight = {
+    target,
+    fromPos: camera.position.clone(),
+    fromTarget: controls.target.clone(),
+    elapsed: 0,
+    // Längere Sprünge dürfen etwas mehr Zeit bekommen
+    duration: Math.min(4, 1.7 + (travel / outerDistance) * 2.2),
+    // Leichter Bogen nach oben, damit der Weg nicht durch die Sonne führt
+    arcHeight: travel * 0.16
+  };
+
+  focused = body;
+  updateControlLimits();
+}
+
+function focusBody(body) {
+  // Erneuter Klick auf den bereits fokussierten Planeten setzt den selbst
+  // gewählten Zoom nicht zurück
+  if (focused === body && !flight) { showInfo(body.data); return; }
+  startFlight(body);
+}
+
+function clearFocus() {
+  focused = null;
+  flight = null;
+  tourIndex = -1;
+  updateControlLimits();
+  infoEl.classList.remove('visible');
+}
+
+/** Einen Schritt in der Tour weiter (dir = +1 vorwärts, −1 zurück) */
+function tourStep(dir) {
+  tourIndex = tourIndex < 0
+    ? PLANETS.findIndex(p => p.name === 'Erde')     // Tour beginnt bei der Erde
+    : (tourIndex + dir + bodies.length) % bodies.length;
+  startFlight(bodies[tourIndex]);
+}
+
+// Sobald der Nutzer selbst dreht oder zoomt, endet der laufende Flug
+controls.addEventListener('start', () => { flight = null; });
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  pointerDown.set(e.clientX, e.clientY);
+});
+
+renderer.domElement.addEventListener('pointerup', (e) => {
+  // Nur als Klick werten, wenn kaum gezogen wurde (sonst war es Kamerasteuerung)
+  if (pointerDown.distanceTo(new THREE.Vector2(e.clientX, e.clientY)) > 5) return;
+
+  pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+  pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+
+  const hits = raycaster.intersectObjects([...selectable, sunMesh], false);
+  if (hits.length === 0) { clearFocus(); return; }
+
+  const obj = hits[0].object;
+  if (obj === sunMesh) {
+    startFlight(null);          // zurück in die Gesamtübersicht
+    return;
+  }
+  const body = bodies.find(b => b.mesh === obj);
+  if (body) focusBody(body);
+});
+
+document.getElementById('infoClose').addEventListener('click', clearFocus);
+
+/* ============================================================================
+   10. MASSSTAB: KÜNSTLERISCH ↔ ECHTE VERHÄLTNISSE
+
+   Ankerpunkt ist die Sonne: Ihr Radius bleibt konstant 5 Einheiten. Daraus
+   ergibt sich der Umrechnungsfaktor, mit dem bei 100 % alle Radien und
+   Bahnhalbachsen exakt im realen Verhältnis zueinander stehen.
+   Interpoliert wird geometrisch (multiplikativ), weil die Werte um mehrere
+   Zehnerpotenzen auseinanderliegen – linear würde fast der ganze Reglerweg
+   im Bereich „schon fast real" verpuffen.
+   ========================================================================== */
+
+const SUN_RADIUS_KM = 696000;
+const KM_PER_UNIT   = SUN_RADIUS_KM / SUN_RADIUS;        // 139.200 km je Einheit
+const AU_KM         = 149597870.7;
+const AU_UNITS      = AU_KM / KM_PER_UNIT;               // 1 AE ≈ 1074,7 Einheiten
+
+const SUN_INTENSITY = sunLight.intensity;
+const SUN_DECAY     = sunLight.decay;
+const BASE_OUTER    = PLANETS[PLANETS.length - 1].distance;
+
+let outerDistance = BASE_OUTER;
+let scaleT = 0;
+
+/** Geometrische Interpolation: t = 0 → a, t = 1 → b */
+const geoLerp = (a, b, t) => a * Math.pow(b / a, t);
+
+/**
+ * Bildet einen echten Sonnenabstand (in AE) auf den aktuellen Maßstab ab.
+ * Bei t = 0 wird die große Halbachse auf den künstlerischen Wert gestaucht,
+ * die Exzentrizität der Bahn bleibt dabei als Verhältnis erhalten.
+ */
+function mapDistance(data, rAU) {
+  return geoLerp(data.distance * (rAU / data.au), rAU * AU_UNITS, scaleT);
+}
+
+/** Dasselbe für ein Gürtelobjekt, dessen künstlerischer Radius interpoliert wird */
+function beltRadius(rAU) {
+  return geoLerp(beltArtisticRadius(rAU), rAU * AU_UNITS, scaleT);
+}
+
+/** Setzt den Planeten auf seine echte Bahnposition zum Zeitpunkt T */
+function updateBodyPosition(b, T) {
+  const s = orbitState(b.data.el, T, b.state);
+  orbitPoint(s, s.E, _orbitVec);
+  const rAU = _orbitVec.length();
+  b.rAU = rAU;
+  b.pivot.position.copy(_orbitVec).multiplyScalar(mapDistance(b.data, rAU) / rAU);
+}
+
+/** Zeichnet die Bahnellipse im aktuellen Maßstab nach */
+function updateOrbitLine(b, T) {
+  const s = orbitState(b.data.el, T, b.state);
+  const arr = b.line.geometry.attributes.position.array;
+  for (let i = 0; i <= ORBIT_SEGMENTS; i++) {
+    orbitPoint(s, (i / ORBIT_SEGMENTS) * TAU, _orbitVec);
+    const rAU = _orbitVec.length();
+    _orbitVec.multiplyScalar(mapDistance(b.data, rAU) / rAU);
+    arr[i * 3]     = _orbitVec.x;
+    arr[i * 3 + 1] = _orbitVec.y;
+    arr[i * 3 + 2] = _orbitVec.z;
+  }
+  b.line.geometry.attributes.position.needsUpdate = true;
+}
+
+function applyScale(t) {
+  scaleT = t;
+  let earthSizeFactor = 1;
+  const focusRadiusBefore = focused?.currentRadius;
+
+  for (const b of bodies) {
+    const d = b.data;
+    const radius = geoLerp(d.radius, d.km / KM_PER_UNIT, t);
+    const sizeFactor = radius / d.radius;
+
+    b.currentRadius = radius;
+    b.mesh.scale.setScalar(sizeFactor);
+    b.ringHolder?.scale.setScalar(sizeFactor);
+    for (const m of b.moons) m.orbit.scale.setScalar(sizeFactor);
+    b.label.userData.baseY = radius + 0.9 * sizeFactor;
+
+    if (d.name === 'Erde') earthSizeFactor = sizeFactor;
+  }
+
+  outerDistance = geoLerp(BASE_OUTER, PLANETS[PLANETS.length - 1].au * AU_UNITS, t);
+
+  // Asteroidengürtel: Die Bahnradien folgen exakt dem gewählten Maßstab. Die
+  // Brocken selbst behalten ihre relative Größe zum Gürtel – echte Asteroiden
+  // sind nur wenige Kilometer groß und lägen bei jedem Maßstab weit unter
+  // Pixelgröße. Der Gürtel würde dann verschwinden statt sich anzupassen.
+  layoutBelt();
+
+  // Beleuchtung: Die Bestrahlungsstärke fällt mit distance^decay ab, daher muss
+  // die Intensität mitwachsen, damit die Planeten gleich hell bleiben.
+  const distFactor = geoLerp(1, AU_UNITS / PLANETS[2].distance, t);
+  sunLight.intensity = SUN_INTENSITY * Math.pow(distFactor, SUN_DECAY);
+
+  // Schatten nur im kompakten Bereich: darüber sind die Planeten ohnehin
+  // kleiner als ein Pixel, die Shadowmap würde nur noch Artefakte liefern.
+  sunLight.castShadow = t < 0.3;
+  sunLight.shadow.camera.far = Math.max(260, outerDistance * 1.15);
+  sunLight.shadow.camera.updateProjectionMatrix();
+
+  globalMinDistance = Math.max(0.03, 6 * earthSizeFactor);
+
+  // Beim Maßstabswechsel den selbst gewählten Blickwinkel beibehalten und nur
+  // den Abstand proportional zur neuen Planetengröße mitziehen
+  if (focused && focusRadiusBefore) {
+    focusOffset.multiplyScalar(focused.currentRadius / focusRadiusBefore);
+  }
+  updateControlLimits();
+}
+
+const scaleInput = document.getElementById('scale');
+const scaleVal = document.getElementById('scaleVal');
+const scaleNote = document.getElementById('scaleNote');
+
+function describeScale(t) {
+  if (t === 0) return ['künstlerisch', 'Größen und Abstände harmonisch komprimiert'];
+  if (t === 1) return ['echt 1:1', 'Reale Verhältnisse – die Erde misst hier 1/109 des Sonnendurchmessers und ist 215 Sonnenradien entfernt'];
+  const earth = PLANETS[2];
+  const orbit = geoLerp(earth.distance, earth.au * AU_UNITS, t);
+  const radius = geoLerp(earth.radius, earth.km / KM_PER_UNIT, t);
+  return [
+    Math.round(t * 100) + ' %',
+    `Erdbahn ${Math.round(orbit)} Einheiten, Erdradius ${radius.toFixed(3)}`
+  ];
+}
+
+function setScale(t) {
+  const previousOuter = outerDistance;
+  applyScale(t);
+  const growth = outerDistance / previousOuter;
+
+  // Positionen und Bahnlinien sofort neu berechnen, damit der Fokus stimmt
+  const T = centuriesSince(simTime);
+  for (const b of bodies) { updateBodyPosition(b, T); updateOrbitLine(b, T); }
+
+  if (focused) {
+    // Beim Fokus direkt umsetzen – ein Lerp über tausende Einheiten würde ewig dauern
+    controls.target.copy(focused.pivot.position);
+    camera.position.copy(focused.pivot.position).add(focusOffset);
+  } else {
+    // Bildausschnitt beibehalten: Kamera und Zielpunkt mitwachsen lassen
+    camera.position.multiplyScalar(growth);
+    controls.target.multiplyScalar(growth);
+  }
+
+  const [label, note] = describeScale(t);
+  scaleVal.textContent = label;
+  scaleNote.textContent = note;
+}
+
+scaleInput.addEventListener('input', () => setScale(parseFloat(scaleInput.value)));
+
+// Startmaßstab aus der Reglerstellung übernehmen – der Regler ist die einzige
+// Quelle dafür, damit HTML und Szene nicht auseinanderlaufen können.
+setScale(parseFloat(scaleInput.value));
+
+/* ============================================================================
+   11. UI-STEUERUNG
+   ========================================================================== */
+
+let paused = false;
+let timeFactor = 1;        // simulierte Sekunden je realer Sekunde
+let reverse = false;
+
+const speedInput = document.getElementById('speed');
+const speedVal = document.getElementById('speedVal');
+const simDateEl = document.getElementById('simDate');
+const simClockEl = document.getElementById('simClock');
+
+const dateFmt = new Intl.DateTimeFormat('de-DE',
+  { day: '2-digit', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const clockFmt = new Intl.DateTimeFormat('de-DE',
+  { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+
+function updateClock() {
+  simDateEl.textContent = dateFmt.format(simTime);
+  simClockEl.textContent = clockFmt.format(simTime) + ' UTC';
+}
+
+/** Zeitraffer in eine lesbare Rate übersetzen */
+function formatRate(f) {
+  if (f < 1.5) return 'Echtzeit';
+  if (f < 90) return Math.round(f) + '× Echtzeit';
+  if (f < 5400) return Math.round(f / 60) + ' Min./s';
+  if (f < 129600) return (f / 3600).toFixed(1) + ' Std./s';
+  if (f < 3944700) return (f / 86400).toFixed(1) + ' Tage/s';
+  if (f < 47335400) return (f / 2629800).toFixed(1) + ' Monate/s';
+  return (f / 31557600).toFixed(1) + ' Jahre/s';
+}
+
+function updateSpeedLabel() {
+  const prefix = reverse && timeFactor >= 1.5 ? '− ' : '';
+  speedVal.textContent = prefix + formatRate(timeFactor);
+}
+
+// Logarithmischer Regler: 10⁰ = Echtzeit bis 10⁹ ≈ 32 Jahre je Sekunde
+speedInput.addEventListener('input', () => {
+  timeFactor = Math.pow(10, parseFloat(speedInput.value));
+  updateSpeedLabel();
+});
+
+document.getElementById('reverse').addEventListener('change', (e) => {
+  reverse = e.target.checked;
+  updateSpeedLabel();
+});
+
+document.getElementById('today').addEventListener('click', () => {
+  simTime = Date.now();
+  updateClock();
+});
+
+const pauseBtn = document.getElementById('pause');
+pauseBtn.addEventListener('click', () => {
+  paused = !paused;
+  pauseBtn.textContent = paused ? 'Weiter' : 'Pause';
+});
+
+document.getElementById('reset').addEventListener('click', () => startFlight(null));
+
+document.getElementById('orbits').addEventListener('change', (e) => {
+  orbitLines.visible = e.target.checked;
+  (orbitLines.userData.extra ?? []).forEach(l => (l.visible = e.target.checked));
+});
+document.getElementById('labels').addEventListener('change', (e) => { labelGroup.visible = e.target.checked; });
+document.getElementById('stars').addEventListener('change', (e) => { starfield.visible = e.target.checked; });
+document.getElementById('galaxy').addEventListener('change', (e) => { milkyWay.visible = e.target.checked; });
+document.getElementById('gbright').addEventListener('input', (e) => {
+  milkyWayMaterial.color.setScalar(parseFloat(e.target.value));
+});
+
+document.getElementById('tour').addEventListener('click', () => tourStep(1));
+
+// Tastenkürzel: Pfeiltasten = Planeten-Tour, Leertaste = Pause, Escape = Fokus lösen
+window.addEventListener('keydown', (e) => {
+  // Regler und Schalter behalten ihre eigene Tastensteuerung
+  if (e.target instanceof HTMLInputElement) return;
+
+  if (e.code === 'Space') { e.preventDefault(); pauseBtn.click(); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); tourStep(1); }
+  else if (e.code === 'ArrowLeft') { e.preventDefault(); tourStep(-1); }
+  else if (e.code === 'Escape') clearFocus();
+});
+
+/* ============================================================================
+   12. RESPONSIVES VERHALTEN
+   ========================================================================== */
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+});
+
+/* ============================================================================
+   13. ANIMATIONSSCHLEIFE
+   ========================================================================== */
+
+const clock = new THREE.Clock();
+const camTargetPos = new THREE.Vector3();
+let clockUiTimer = 0;
+
+function animate() {
+  const delta = Math.min(clock.getDelta(), 0.1);   // Ausreißer nach Tab-Wechsel abfangen
+  const elapsed = clock.elapsedTime;
+
+  // --- Simulationszeit fortschreiben ---
+  if (!paused) simTime += delta * timeFactor * (reverse ? -1 : 1) * 1000;
+
+  const T = centuriesSince(simTime);
+  const simDays = daysSince(simTime);
+
+  // --- Sonne (siderische Rotation rund 25,4 Tage) ---
+  sunMesh.rotation.y = ((simDays / 25.38) % 1) * TAU;
+  sunShell.rotation.y = -((simDays / 31.5) % 1) * TAU;
+  sunShell.rotation.x = Math.sin(elapsed * 0.1) * 0.05;
+  sunGlow.scale.setScalar(SUN_RADIUS * (6.9 + Math.sin(elapsed * 0.8) * 0.12));
+
+  // --- Planeten auf ihre echten Bahnpositionen setzen ---
+  for (const b of bodies) {
+    updateBodyPosition(b, T);
+
+    // Eigendrehung mit echter siderischer Periode (negativ = rückläufig)
+    b.mesh.rotation.y = ((simDays / (b.data.rotHours / 24)) % 1) * TAU;
+    if (b.clouds) b.clouds.rotation.y = ((simDays / 30) % 1) * TAU;
+
+    for (const m of b.moons) m.orbit.rotation.y = ((simDays / m.days) % 1) * TAU;
+
+    // Beschriftung an die Position des Planeten heften
+    b.label.position.copy(b.pivot.position);
+    b.label.position.y += b.label.userData.baseY;
+  }
+
+  // Bahnellipsen nachziehen (die Elemente wandern über die Jahrhunderte)
+  if (orbitLines.visible) {
+    for (const b of bodies) updateOrbitLine(b, T);
+  }
+
+  // --- Asteroidengürtel: rund 4,4 Jahre Umlaufzeit bei 2,7 AE ---
+  beltGroup.rotation.y = ((simDays / (4.44 * 365.25)) % 1) * TAU;
+
+  // --- Kamera am Ziel verankern ---
+  if (flight) {
+    // Geführter Flug: weiches Ein- und Ausschwingen über Smoothstep
+    flight.elapsed += delta;
+    const k = Math.min(1, flight.elapsed / flight.duration);
+    const e = k * k * (3 - 2 * k);
+
+    camTargetPos.copy(flight.target).add(focusOffset);
+    camera.position.lerpVectors(flight.fromPos, camTargetPos, e);
+    controls.target.lerpVectors(flight.fromTarget, flight.target, e);
+    camera.position.y += Math.sin(k * Math.PI) * flight.arcHeight;
+
+    if (k >= 1) flight = null;
+  } else if (focused) {
+    // Der Drehpunkt bleibt fest am Planeten: Zoomen und Drehen beziehen sich
+    // immer auf ihn, während der vom Nutzer gewählte Blickwinkel und Abstand
+    // erhalten bleiben – auch während der Planet weiterzieht.
+    const target = focused.pivot.position;
+    focusOffset.subVectors(camera.position, controls.target);
+    controls.target.copy(target);
+    camera.position.copy(target).add(focusOffset);
+  }
+
+  // Sternenhimmel und Milchstraße bilden den galaktischen Bezugsrahmen. Sie
+  // werden an die Kamera geheftet, damit sie – wie unendlich weit entfernte
+  // Objekte – bei jedem Maßstab die Szene umschließen.
+  skyGroup.position.copy(camera.position);
+
+  // Datumsanzeige zehnmal je Sekunde aktualisieren, nicht pro Bild
+  clockUiTimer += delta;
+  if (clockUiTimer > 0.1) { clockUiTimer = 0; updateClock(); }
+
+  controls.update();
+  renderer.render(scene, camera);
+}
+
+renderer.setAnimationLoop(animate);
+
+// Ladebildschirm ausblenden, sobald das erste Bild gerendert wurde
+// (Sicherheitsnetz: auch dann, wenn der Tab im Hintergrund liegt und
+//  requestAnimationFrame gedrosselt wird)
+let loaderHidden = false;
+function hideLoader() {
+  if (loaderHidden) return;
+  loaderHidden = true;
+  const l = document.getElementById('loader');
+  if (!l) return;
+  l.classList.add('hidden');
+  setTimeout(() => l.remove(), 900);
+}
+requestAnimationFrame(() => requestAnimationFrame(hideLoader));
+setTimeout(hideLoader, 4000);
+</script>
+</body>
+</html>

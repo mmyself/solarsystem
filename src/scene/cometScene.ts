@@ -1,0 +1,345 @@
+import * as THREE from 'three';
+import { DAY_MS, type Vec3D, vec3d } from '../core/coordinates.ts';
+import type { ScaleSystem } from '../core/scaleSystem.ts';
+import { makeRandom } from './proceduralTextures.ts';
+
+export const COMET_INFO = {
+  id: 'comet',
+  name: 'Komet 67P / Halley-Klasse',
+  subtitle: 'Aktiver Komet · Ionen- & Staubschweif',
+  description:
+    'Zweilappiger Eiskern aus Wassereis und dunklem Kohlenstoffstaub. Im Sonnenwind verdampfen Gase zu einem geraden blauen Ionenschweif exakt von der Sonne weg, während schwerere Staubkörner einen gekrümmten goldenen Schweif formen.',
+  au: 2.38,
+  orbitalDays: 2350,
+  inclinationDeg: 18.4,
+  facts: {
+    Kern: '~4,3 × 2,6 km (zweilappig)',
+    Sonnenabstand: '~2,38 AE (elliptische Bahn)',
+    Ionenschweif: 'Gerade (CO⁺-Plasma, bläulich)',
+    Staubschweif: 'Leicht gekrümmt (Reflektierter Staub)',
+  },
+} as const;
+
+function createComaGlowTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0.0, 'rgba(235, 252, 255, 1.0)');
+  g.addColorStop(0.22, 'rgba(130, 225, 255, 0.72)');
+  g.addColorStop(0.58, 'rgba(70, 155, 235, 0.20)');
+  g.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildIcyNucleusBump(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const rnd = makeRandom(676701);
+  ctx.fillStyle = '#808080';
+  ctx.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 42; i++) {
+    const x = rnd() * 128;
+    const y = rnd() * 128;
+    const r = 3 + rnd() * 12;
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, 'rgba(30,30,30,0.7)');
+    g.addColorStop(0.75, 'rgba(185,185,185,0.4)');
+    g.addColorStop(1, 'rgba(128,128,128,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createTailShader(colA: THREE.Color, colB: THREE.Color, opacity: number): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uOpacity: { value: opacity },
+      uColA: { value: colA },
+      uColB: { value: colB },
+    },
+    vertexShader: /* glsl */ `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - wp.xyz);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+        #include <logdepthbuf_vertex>
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      #include <logdepthbuf_pars_fragment>
+      uniform float uTime;
+      uniform float uOpacity;
+      uniform vec3 uColA;
+      uniform vec3 uColB;
+      varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      varying vec3 vViewDir;
+      void main() {
+        #include <logdepthbuf_fragment>
+        // ConeGeometry UV.y = 1.0 at nucleus apex -> 0.0 at far mouth
+        float fromHead = smoothstep(0.0, 0.88, vUv.y) * (1.0 - smoothstep(0.92, 1.0, vUv.y));
+        float rimSoft = pow(abs(dot(normalize(vWorldNormal), normalize(vViewDir))), 1.25);
+        float filaments = 0.65 + 0.35 * sin(vUv.x * 24.0 + vUv.y * 8.0 - uTime * 1.4);
+        float alpha = fromHead * rimSoft * filaments * uOpacity;
+        if (alpha < 0.004) discard;
+        vec3 col = mix(uColA, uColB, 1.0 - vUv.y);
+        gl_FragColor = vec4(col * alpha * 1.3, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+}
+
+export class CometScene {
+  public readonly pivot = new THREE.Group();
+  public readonly hitMesh: THREE.Mesh;
+  public readonly worldPos: Vec3D = vec3d(0, 0, 0);
+
+  private initialized = false;
+  private detailGroup = new THREE.Group();
+  private nucleusGroup = new THREE.Group();
+  private comaSprite: THREE.Sprite;
+  private ionTailPivot = new THREE.Group();
+  private dustTailPivot = new THREE.Group();
+  private ionTailMat!: THREE.ShaderMaterial;
+  private dustTailMat!: THREE.ShaderMaterial;
+  private dustGrainMat!: THREE.ShaderMaterial;
+
+  private readonly tmpVelDir = new THREE.Vector3();
+  private readonly tmpAntiSun = new THREE.Vector3();
+  private readonly tmpCometPos = new THREE.Vector3();
+  private readonly tmpCurvedDir = new THREE.Vector3();
+
+  constructor() {
+    this.pivot.name = 'Comet_67P';
+
+    this.hitMesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.42, 12, 10),
+      new THREE.MeshBasicMaterial({ visible: false })
+    );
+    this.hitMesh.userData.bodyId = 'comet';
+    this.pivot.add(this.hitMesh);
+
+    const comaTex = createComaGlowTexture();
+    this.comaSprite = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: comaTex,
+        transparent: true,
+        opacity: 0.82,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      })
+    );
+    this.comaSprite.scale.setScalar(0.62);
+    this.pivot.add(this.comaSprite);
+
+    this.detailGroup.visible = false;
+    this.pivot.add(this.detailGroup);
+  }
+
+  public ensureInitialized(): void {
+    if (this.initialized) return;
+    this.initialized = true;
+
+    const nucleusMat = new THREE.MeshStandardMaterial({
+      color: 0x3b404c,
+      bumpMap: buildIcyNucleusBump(),
+      bumpScale: 0.018,
+      roughness: 0.92,
+      metalness: 0.08,
+    });
+
+    // Bilobed "rubber-duck" comet nucleus
+    const bigLobe = new THREE.Mesh(new THREE.IcosahedronGeometry(0.085, 2), nucleusMat);
+    bigLobe.scale.set(1.22, 0.92, 0.88);
+    bigLobe.position.set(-0.042, 0, 0);
+
+    const smallLobe = new THREE.Mesh(new THREE.IcosahedronGeometry(0.056, 2), nucleusMat);
+    smallLobe.scale.set(1.08, 0.92, 0.85);
+    smallLobe.position.set(0.062, 0.018, 0.01);
+    this.nucleusGroup.add(bigLobe, smallLobe);
+    this.detailGroup.add(this.nucleusGroup);
+
+    // 1. Straight glowing blue CO+ Ion Tail
+    const ionGeo = new THREE.ConeGeometry(0.14, 3.8, 22, 1, true);
+    ionGeo.translate(0, 1.9, 0);
+    ionGeo.rotateX(Math.PI / 2);
+    this.ionTailMat = createTailShader(
+      new THREE.Color(0x7be0ff),
+      new THREE.Color(0x2866ff),
+      0.56
+    );
+    const ionMesh = new THREE.Mesh(ionGeo, this.ionTailMat);
+    this.ionTailPivot.add(ionMesh);
+    this.detailGroup.add(this.ionTailPivot);
+
+    // 2. Broader slightly curved warm-gold Dust Tail + sparkling particles
+    const dustGeo = new THREE.ConeGeometry(0.28, 3.0, 22, 1, true);
+    dustGeo.translate(0, 1.5, 0);
+    dustGeo.rotateX(Math.PI / 2);
+    this.dustTailMat = createTailShader(
+      new THREE.Color(0xffe9ba),
+      new THREE.Color(0xd1954d),
+      0.42
+    );
+    const dustMesh = new THREE.Mesh(dustGeo, this.dustTailMat);
+    this.dustTailPivot.add(dustMesh);
+
+    const PCOUNT = 360;
+    const pPos = new Float32Array(PCOUNT * 3);
+    const pPhase = new Float32Array(PCOUNT);
+    const pSize = new Float32Array(PCOUNT);
+    const rnd = makeRandom(67991);
+    for (let i = 0; i < PCOUNT; i++) {
+      const a = rnd() * Math.PI * 2;
+      const spread = 0.018 + rnd() * 0.08;
+      pPos[i * 3] = Math.cos(a) * spread;
+      pPos[i * 3 + 1] = Math.sin(a) * spread;
+      pPos[i * 3 + 2] = 0.04 + rnd() * 3.0;
+      pPhase[i] = rnd();
+      pSize[i] = 1.6 + rnd() * 3.0;
+    }
+    const gGeo = new THREE.BufferGeometry();
+    gGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
+    gGeo.setAttribute('aPhase', new THREE.BufferAttribute(pPhase, 1));
+    gGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
+    this.dustGrainMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: { value: 0 }, uOpacity: { value: 0.9 } },
+      vertexShader: /* glsl */ `
+        #include <common>
+        #include <logdepthbuf_pars_vertex>
+        attribute float aPhase;
+        attribute float aSize;
+        uniform float uTime;
+        varying float vAlpha;
+        void main() {
+          float flow = fract(aPhase + uTime * 0.16);
+          vec3 p = vec3(
+            position.x * (0.4 + flow * 3.2) + flow * flow * 0.24,
+            position.y * (0.4 + flow * 2.8),
+            0.04 + flow * 3.1
+          );
+          vAlpha = smoothstep(0.0, 0.10, flow) * (1.0 - smoothstep(0.45, 1.0, flow));
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+          gl_PointSize = clamp(aSize * (1.2 - flow * 0.5), 1.0, 4.5);
+          #include <logdepthbuf_vertex>
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        #include <logdepthbuf_pars_fragment>
+        uniform float uOpacity;
+        varying float vAlpha;
+        void main() {
+          #include <logdepthbuf_fragment>
+          vec2 c = gl_PointCoord - vec2(0.5);
+          float r = length(c) * 2.0;
+          if (r > 1.0) discard;
+          float spark = (1.0 - smoothstep(0.1, 1.0, r)) * vAlpha * uOpacity;
+          if (spark < 0.005) discard;
+          gl_FragColor = vec4(vec3(0.96, 0.92, 0.80) * spark, spark);
+        }
+      `,
+      transparent: true,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.dustTailPivot.add(new THREE.Points(gGeo, this.dustGrainMat));
+    this.detailGroup.add(this.dustTailPivot);
+  }
+
+  public computeWorldPos(simDate: Date, scaleSystem: ScaleSystem, out = this.worldPos): Vec3D {
+    const days = (simDate.getTime() - Date.UTC(2000, 0, 1, 12, 0, 0)) / DAY_MS;
+    const angle = -0.72 + days * ((Math.PI * 2) / COMET_INFO.orbitalDays);
+    const inc = THREE.MathUtils.degToRad(COMET_INFO.inclinationDeg);
+    const r = scaleSystem.mapBeltRadius(COMET_INFO.au) * (0.86 + 0.22 * Math.cos(angle));
+    const yTilt = Math.sin(angle) * Math.sin(inc) * r;
+    const planarR = r * Math.cos(inc * 0.35);
+
+    out.x = Math.cos(angle) * planarR;
+    out.y = yTilt;
+    out.z = Math.sin(angle) * planarR;
+
+    this.tmpVelDir.set(-Math.sin(angle), Math.cos(angle) * Math.sin(inc), Math.cos(angle)).normalize();
+    return out;
+  }
+
+  public update(
+    simDate: Date,
+    elapsedSec: number,
+    scaleSystem: ScaleSystem,
+    originWorldPos: Vec3D,
+    cameraWorldPos: THREE.Vector3,
+    sunWorldPos: THREE.Vector3
+  ): void {
+    this.computeWorldPos(simDate, scaleSystem, this.worldPos);
+    if (scaleSystem.lineupMix > 0.25) {
+      this.pivot.visible = false;
+      return;
+    }
+    this.pivot.visible = true;
+    this.pivot.position.set(
+      this.worldPos.x - originWorldPos.x,
+      this.worldPos.y - originWorldPos.y,
+      this.worldPos.z - originWorldPos.z
+    );
+
+    const distCam = cameraWorldPos.distanceTo(this.pivot.position);
+    const showDetail = distCam < 38.0;
+    this.comaSprite.scale.setScalar(distCam < 6.0 ? 0.42 : 0.72);
+
+    if (showDetail) {
+      if (!this.initialized) this.ensureInitialized();
+      this.detailGroup.visible = true;
+      this.nucleusGroup.rotation.y = elapsedSec * 0.22;
+      this.nucleusGroup.rotation.x = elapsedSec * 0.08;
+
+      this.tmpCometPos.copy(this.pivot.position);
+      this.tmpAntiSun.subVectors(this.tmpCometPos, sunWorldPos).normalize();
+      this.ionTailPivot.lookAt(
+        this.tmpCometPos.x + this.tmpAntiSun.x,
+        this.tmpCometPos.y + this.tmpAntiSun.y,
+        this.tmpCometPos.z + this.tmpAntiSun.z
+      );
+
+      // Dust tail sweeps ~15 deg behind anti-sun vector along trailing orbital direction
+      this.tmpCurvedDir.copy(this.tmpAntiSun).addScaledVector(this.tmpVelDir, -0.28).normalize();
+      this.dustTailPivot.lookAt(
+        this.tmpCometPos.x + this.tmpCurvedDir.x,
+        this.tmpCometPos.y + this.tmpCurvedDir.y,
+        this.tmpCometPos.z + this.tmpCurvedDir.z
+      );
+
+      this.ionTailMat.uniforms.uTime.value = elapsedSec;
+      this.dustTailMat.uniforms.uTime.value = elapsedSec;
+      this.dustGrainMat.uniforms.uTime.value = elapsedSec;
+    } else if (this.initialized) {
+      this.detailGroup.visible = false;
+    }
+  }
+}

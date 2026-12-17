@@ -1,0 +1,868 @@
+import * as THREE from 'three';
+
+export interface CampgroundRoadSegment {
+  id: string;
+  label: string;
+  surface: 'asphalt' | 'gravel' | 'spur';
+  u0: number;
+  z0: number;
+  u1: number;
+  z1: number;
+  widthM: number;
+}
+
+export interface CampgroundZoneSpec {
+  id: string;
+  label: string;
+  kind: 'wiese' | 'dauerstellplatz' | 'sportfeld';
+  minU: number;
+  maxU: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface DauerstellplatzPitch {
+  id: string;
+  zoneId: string;
+  u: number;
+  z: number;
+  yawRad: number;
+  vorzeltTone: 'cream' | 'slate-blue' | 'warm-grey';
+  isUserPitch?: boolean;
+}
+
+export interface CampgroundGrabenSegment {
+  id: string;
+  label: string;
+  u0: number;
+  z0: number;
+  u1: number;
+  z1: number;
+  widthM: number;
+}
+
+export interface CampgroundGrabenBridge {
+  id: string;
+  label: string;
+  u: number;
+  z: number;
+  widthM: number;
+  lengthM: number;
+  yawRad: number;
+}
+
+/** Water surface height of the perimeter Graben (above terrain undulations with earth berms framing the channel). */
+export const CAMPGROUND_GRABEN_WATER_Y = -3.425;
+
+/**
+ * Complete 3-sided perimeter drainage ditch ("Graben") wrapping Campingplatz Ostseesonne
+ * from the NW Schöpfwerk dike toe, behind all SW/SE Dauerstellplätze back to the SE dike toe,
+ * plus the NW canal separating Sportfeld (F) from Wertstoffhof (O) & Parkplatz (P).
+ */
+export const CAMPGROUND_GRABEN_SEGMENTS: readonly CampgroundGrabenSegment[] = [
+  { id: 'graben-nw-schoepfwerk', label: 'Nordwest-Graben (Schöpfwerk → SW-Ecke)', u0: -64.0, z0: 14.0, u1: -64.0, z1: 152.5, widthM: 3.0 },
+  { id: 'graben-sw-haupt', label: 'Südwest-Graben (hinter 147–131 & Platz 162)', u0: -64.0, z0: 152.5, u1: 52.0, z1: 152.5, widthM: 3.2 },
+  { id: 'graben-se-knick-nord', label: 'Graben-Knick an der Wilden Wiese (131a)', u0: 52.0, z0: 152.5, u1: 54.0, z1: 134.0, widthM: 2.8 },
+  { id: 'graben-se-sued', label: 'Südost-Graben Südseite (38–29)', u0: 54.0, z0: 134.0, u1: 119.0, z1: 134.0, widthM: 3.0 },
+  { id: 'graben-se-flanke', label: 'Südost-Graben Flanke zum Deich (28–16)', u0: 119.0, z0: 134.0, u1: 122.0, z1: 15.0, widthM: 2.8 },
+  { id: 'graben-sportfeld-kanal', label: 'Sportfeld-Trenn-Graben (Sportfeld F / Parkplatz P)', u0: -64.0, z0: 48.5, u1: -88.0, z1: 50.5, widthM: 2.0 },
+];
+
+export const CAMPGROUND_GRABEN_BRIDGES: readonly CampgroundGrabenBridge[] = [
+  { id: 'bridge-wertstoffhof', label: 'Zufahrt Wertstoffhof (O) & Parkplatz (P)', u: -64.0, z: 57.0, widthM: 4.2, lengthM: 5.2, yawRad: 0.48 },
+  { id: 'bridge-wilde-wiese', label: 'Übergang Wilde Wiese (bei Platz 131)', u: 49.5, z: 152.5, widthM: 3.6, lengthM: 5.4, yawRad: Math.PI * 0.5 },
+];
+
+/**
+ * Jan's permanent pitch ("Platz 162") at Campingplatz Ostseesonne (2026 Lageplan),
+ * located at the NW-SW corner of the 161-172 Dauerstellplatz block at Querweg 2 x Äußerer Randweg.
+ */
+export const OSTSEESONNE_PLATZ_162_LOCAL = {
+  u: 2.0,
+  z: 126.0,
+  standU: -4.8,
+  standZ: 133.5,
+  standAzDeg: 88,
+  standElDeg: -4,
+} as const;
+
+export const SANITAER_2_LOCAL = {
+  u: 55.0,
+  z: 58.0,
+  widthM: 12.6,
+  depthM: 7.0,
+} as const;
+
+/**
+ * Campground path and lane network modeled after Camping_Ostseesonne_Lageplan_2026_web.pdf
+ * and Esri World Imagery. Coordinates are in GeltingDikeScene.coastGroup meters.
+ */
+export const CAMPGROUND_ROADS: readonly CampgroundRoadSegment[] = [
+  { id: 'hauptweg-asphalt', label: 'Zufahrt & Hauptweg (Schranke → Sanitär II)', surface: 'asphalt', u0: -36.5, z0: 39.0, u1: 49.0, z1: 42.0, widthM: 4.6 },
+  { id: 'querweg-1-nw', label: 'Querweg West (Plätze 105–147)', surface: 'gravel', u0: -39.0, z0: 39.0, u1: -39.0, z1: 136.0, widthM: 3.4 },
+  { id: 'querweg-2-mitte', label: 'Querweg Mitte (an Platz 162 vorbei)', surface: 'gravel', u0: -4.0, z0: 40.5, u1: -4.0, z1: 136.0, widthM: 3.4 },
+  { id: 'querweg-3-sanitaer', label: 'Querweg Ost (Sanitär II → 121–170)', surface: 'gravel', u0: 48.5, z0: 42.0, u1: 48.5, z1: 136.0, widthM: 3.4 },
+  { id: 'innerer-laengsweg', label: 'Mittlerer Längsweg (111–161)', surface: 'gravel', u0: -39.0, z0: 96.0, u1: 48.5, z1: 96.0, widthM: 3.4 },
+  { id: 'aeusserer-randweg', label: 'Äußerer Randweg am Graben (131–172)', surface: 'gravel', u0: -41.0, z0: 136.0, u1: 50.0, z1: 136.0, widthM: 3.5 },
+  { id: 'se-ring-nord', label: 'Ostsee-Seitenweg Südost (16–26)', surface: 'gravel', u0: 49.0, z0: 42.0, u1: 116.0, z1: 36.0, widthM: 3.2 },
+  { id: 'se-ring-ost', label: 'Südost-Schleife Außen (21–31)', surface: 'gravel', u0: 116.0, z0: 36.0, u1: 116.0, z1: 74.0, widthM: 3.2 },
+  { id: 'se-ring-sued', label: 'Südost-Querweg (Bootslager R → Sanitär II)', surface: 'gravel', u0: 116.0, z0: 74.0, u1: 48.5, z1: 76.0, widthM: 3.2 },
+  { id: 'nw-wertstoff-weg', label: 'Zufahrt Wertstoffhof (O) & Parkplatz (P)', surface: 'gravel', u0: -39.0, z0: 44.0, u1: -66.0, z1: 58.0, widthM: 3.0 },
+
+  // Gras- und Schotter-Stichwege in die Wiesen & Buchten
+  { id: 'deich-stich-1', label: 'Deichwiese Stichweg West', surface: 'spur', u0: -10.0, z0: 39.8, u1: -10.0, z1: 24.0, widthM: 2.6 },
+  { id: 'deich-stich-2', label: 'Deichwiese Stichweg Mitte', surface: 'spur', u0: 20.0, z0: 40.8, u1: 20.0, z1: 24.0, widthM: 2.6 },
+  { id: 'deich-stich-3', label: 'Deichwiese Stichweg Ost', surface: 'spur', u0: 42.0, z0: 41.6, u1: 42.0, z1: 24.0, widthM: 2.6 },
+  { id: 'wiese-stich-nord', label: 'Mittelwiese Stichweg Nord (67–84)', surface: 'spur', u0: -4.0, z0: 56.0, u1: 41.0, z1: 56.0, widthM: 2.6 },
+  { id: 'wiese-stich-sued', label: 'Mittelwiese Stichweg Süd (52–74)', surface: 'spur', u0: -4.0, z0: 72.0, u1: 41.0, z1: 72.0, widthM: 2.6 },
+  { id: 'block162-stich-165a', label: 'Stichweg 165a / 166a', surface: 'spur', u0: 15.0, z0: 136.0, u1: 15.0, z1: 118.0, widthM: 2.6 },
+  { id: 'se-stich-sued-1', label: 'Südost Stichweg West (36–43)', surface: 'spur', u0: 66.0, z0: 75.5, u1: 66.0, z1: 102.0, widthM: 2.6 },
+  { id: 'se-stich-sued-2', label: 'Südost Stichweg Ost (44–51)', surface: 'spur', u0: 94.0, z0: 74.8, u1: 94.0, z1: 102.0, widthM: 2.6 },
+];
+
+/**
+ * Distinct functional areas of Campingplatz Ostseesonne: open summer motorhome meadows (Wiesen)
+ * versus hedged permanent-caravan sectors (Dauerstellplätze) and Sportfeld F.
+ */
+export const CAMPGROUND_ZONES: readonly CampgroundZoneSpec[] = [
+  { id: 'deich-wiese-vorn', label: 'Deichwiese vorn (Plätze 1a–15, Sommer-Womos)', kind: 'wiese', minU: -18, maxU: 54, minZ: 14, maxZ: 35 },
+  { id: 'wiese-nord-mitte', label: 'Wiese Nord-Mitte (Plätze 75–88a)', kind: 'wiese', minU: -36, maxU: -7, minZ: 43, maxZ: 80 },
+  { id: 'grosse-mittelwiese', label: 'Große Mittelwiese (Plätze 52–74)', kind: 'wiese', minU: 0, maxU: 45, minZ: 44, maxZ: 82 },
+  { id: 'west-wiese', label: 'West-Wiese (Plätze 153–160 ggü. Platz 162)', kind: 'wiese', minU: -36, maxU: -7, minZ: 99, maxZ: 133 },
+
+  { id: 'graben-reihe-sw', label: 'Dauerstellplätze SW-Graben (131–147)', kind: 'dauerstellplatz', minU: -44, maxU: 48, minZ: 139, maxZ: 152 },
+  { id: 'nw-hecken-reihe', label: 'Dauerstellplätze NW-Heckenreihe (94–110)', kind: 'dauerstellplatz', minU: -60, maxU: -42, minZ: 46, maxZ: 132 },
+  { id: 'mittlere-hecken-reihe', label: 'Dauerstellplätze Mittlere Heckenreihe (111–120)', kind: 'dauerstellplatz', minU: -36, maxU: 45, minZ: 82, maxZ: 93 },
+  { id: 'block-161-172', label: 'Dauerstellplätze Block 161–172 (mit Platz 162)', kind: 'dauerstellplatz', minU: -1, maxU: 45, minZ: 99, maxZ: 133 },
+  { id: 'se-dauerplaetze', label: 'Dauerstellplätze Südost (16–51 & 121–130)', kind: 'dauerstellplatz', minU: 52, maxU: 120, minZ: 18, maxZ: 132 },
+
+  { id: 'sportfeld-f', label: 'Sportfeld (F) & Tischtennis (E)', kind: 'sportfeld', minU: -76, maxU: -48, minZ: 18, maxZ: 46 },
+];
+
+/**
+ * 52 permanent Dauerstellplatz pitches across all 5 permanent sectors, anchored at Plaza 162.
+ * Each coordinate is verified clear of all road segments and open summer motorhome meadows.
+ */
+export const DAUERSTELLPLATZ_PITCHES: readonly DauerstellplatzPitch[] = [
+  // Block 161-172 (Jan's Platz 162 at the NW-SW corner)
+  { id: '162', zoneId: 'block-161-172', u: OSTSEESONNE_PLATZ_162_LOCAL.u, z: OSTSEESONNE_PLATZ_162_LOCAL.z, yawRad: Math.PI * 0.5, vorzeltTone: 'slate-blue', isUserPitch: true },
+  { id: '163', zoneId: 'block-161-172', u: 2.0, z: 115.0, yawRad: Math.PI * 0.5, vorzeltTone: 'cream' },
+  { id: '161', zoneId: 'block-161-172', u: 2.0, z: 104.0, yawRad: Math.PI * 0.5, vorzeltTone: 'warm-grey' },
+  { id: '164', zoneId: 'block-161-172', u: 15.0, z: 104.0, yawRad: Math.PI, vorzeltTone: 'slate-blue' },
+  { id: '166', zoneId: 'block-161-172', u: 9.0, z: 129.0, yawRad: 0, vorzeltTone: 'cream' },
+  { id: '165', zoneId: 'block-161-172', u: 24.0, z: 114.0, yawRad: -Math.PI * 0.5, vorzeltTone: 'warm-grey' },
+  { id: '168', zoneId: 'block-161-172', u: 32.0, z: 127.0, yawRad: 0, vorzeltTone: 'slate-blue' },
+  { id: '170', zoneId: 'block-161-172', u: 38.0, z: 105.0, yawRad: -Math.PI * 0.5, vorzeltTone: 'cream' },
+  { id: '167', zoneId: 'block-161-172', u: 41.0, z: 118.0, yawRad: -Math.PI * 0.5, vorzeltTone: 'warm-grey' },
+
+  // Graben-Reihe SW (131-147 along Äußerer Randweg & drainage ditch)
+  { id: '140', zoneId: 'graben-reihe-sw', u: -34.0, z: 144.5, yawRad: Math.PI, vorzeltTone: 'cream' },
+  { id: '139', zoneId: 'graben-reihe-sw', u: -22.0, z: 144.5, yawRad: Math.PI, vorzeltTone: 'warm-grey' },
+  { id: '138', zoneId: 'graben-reihe-sw', u: -10.0, z: 144.5, yawRad: Math.PI, vorzeltTone: 'slate-blue' },
+  { id: '136', zoneId: 'graben-reihe-sw', u: 2.0, z: 144.5, yawRad: Math.PI, vorzeltTone: 'cream' },
+  { id: '135', zoneId: 'graben-reihe-sw', u: 14.0, z: 144.5, yawRad: Math.PI, vorzeltTone: 'warm-grey' },
+  { id: '134', zoneId: 'graben-reihe-sw', u: 26.0, z: 144.5, yawRad: Math.PI, vorzeltTone: 'slate-blue' },
+  { id: '132', zoneId: 'graben-reihe-sw', u: 38.0, z: 144.5, yawRad: Math.PI, vorzeltTone: 'cream' },
+
+  // NW Heckenreihe (94-110 west of Querweg 1)
+  { id: '104', zoneId: 'nw-hecken-reihe', u: -50.0, z: 56.0, yawRad: Math.PI * 0.5, vorzeltTone: 'warm-grey' },
+  { id: '105', zoneId: 'nw-hecken-reihe', u: -50.0, z: 68.0, yawRad: Math.PI * 0.5, vorzeltTone: 'cream' },
+  { id: '108', zoneId: 'nw-hecken-reihe', u: -50.0, z: 80.0, yawRad: Math.PI * 0.5, vorzeltTone: 'slate-blue' },
+  { id: '148', zoneId: 'nw-hecken-reihe', u: -50.0, z: 92.0, yawRad: Math.PI * 0.5, vorzeltTone: 'cream' },
+  { id: '146', zoneId: 'nw-hecken-reihe', u: -50.0, z: 106.0, yawRad: Math.PI * 0.5, vorzeltTone: 'warm-grey' },
+  { id: '144', zoneId: 'nw-hecken-reihe', u: -50.0, z: 118.0, yawRad: Math.PI * 0.5, vorzeltTone: 'slate-blue' },
+  { id: '142', zoneId: 'nw-hecken-reihe', u: -50.0, z: 130.0, yawRad: Math.PI * 0.5, vorzeltTone: 'cream' },
+
+  // Mittlere Heckenreihe (111-120 north of Innerer Längsweg)
+  { id: '112', zoneId: 'mittlere-hecken-reihe', u: -30.0, z: 87.5, yawRad: 0, vorzeltTone: 'cream' },
+  { id: '114', zoneId: 'mittlere-hecken-reihe', u: -18.0, z: 87.5, yawRad: 0, vorzeltTone: 'slate-blue' },
+  { id: '115', zoneId: 'mittlere-hecken-reihe', u: -10.5, z: 87.5, yawRad: 0, vorzeltTone: 'warm-grey' },
+  { id: '117a', zoneId: 'mittlere-hecken-reihe', u: 6.0, z: 87.5, yawRad: 0, vorzeltTone: 'cream' },
+  { id: '117', zoneId: 'mittlere-hecken-reihe', u: 18.0, z: 87.5, yawRad: 0, vorzeltTone: 'warm-grey' },
+  { id: '118', zoneId: 'mittlere-hecken-reihe', u: 30.0, z: 87.5, yawRad: 0, vorzeltTone: 'slate-blue' },
+  { id: '120', zoneId: 'mittlere-hecken-reihe', u: 40.5, z: 87.5, yawRad: 0, vorzeltTone: 'cream' },
+
+  // SE Dauerstellplätze: Deichnahe Ost-Reihe (16-20a), Südost-Schleife & Innenblöcke (21-51 & 121-130)
+  { id: '16', zoneId: 'se-dauerplaetze', u: 66.0, z: 23.0, yawRad: Math.PI, vorzeltTone: 'cream' },
+  { id: '18', zoneId: 'se-dauerplaetze', u: 78.0, z: 23.0, yawRad: Math.PI, vorzeltTone: 'slate-blue' },
+  { id: '19', zoneId: 'se-dauerplaetze', u: 90.0, z: 23.0, yawRad: Math.PI, vorzeltTone: 'warm-grey' },
+  { id: '20', zoneId: 'se-dauerplaetze', u: 102.0, z: 23.0, yawRad: Math.PI, vorzeltTone: 'cream' },
+
+  { id: '21', zoneId: 'se-dauerplaetze', u: 68.0, z: 49.0, yawRad: Math.PI, vorzeltTone: 'warm-grey' },
+  { id: '22', zoneId: 'se-dauerplaetze', u: 80.0, z: 48.0, yawRad: Math.PI, vorzeltTone: 'cream' },
+  { id: '24', zoneId: 'se-dauerplaetze', u: 92.0, z: 47.0, yawRad: Math.PI, vorzeltTone: 'slate-blue' },
+  { id: '25a', zoneId: 'se-dauerplaetze', u: 104.0, z: 46.0, yawRad: Math.PI, vorzeltTone: 'warm-grey' },
+  { id: '43', zoneId: 'se-dauerplaetze', u: 74.0, z: 62.0, yawRad: 0, vorzeltTone: 'cream' },
+  { id: '45', zoneId: 'se-dauerplaetze', u: 102.0, z: 61.0, yawRad: 0, vorzeltTone: 'slate-blue' },
+
+  { id: '40', zoneId: 'se-dauerplaetze', u: 56.0, z: 86.0, yawRad: Math.PI * 0.5, vorzeltTone: 'warm-grey' },
+  { id: '37a', zoneId: 'se-dauerplaetze', u: 78.0, z: 86.0, yawRad: Math.PI * 0.5, vorzeltTone: 'cream' },
+  { id: '50', zoneId: 'se-dauerplaetze', u: 106.0, z: 86.0, yawRad: -Math.PI * 0.5, vorzeltTone: 'slate-blue' },
+
+  { id: '122', zoneId: 'se-dauerplaetze', u: 56.0, z: 106.0, yawRad: Math.PI * 0.5, vorzeltTone: 'cream' },
+  { id: '36', zoneId: 'se-dauerplaetze', u: 68.0, z: 106.0, yawRad: 0, vorzeltTone: 'slate-blue' },
+  { id: '34', zoneId: 'se-dauerplaetze', u: 80.0, z: 106.0, yawRad: 0, vorzeltTone: 'warm-grey' },
+  { id: '32', zoneId: 'se-dauerplaetze', u: 94.0, z: 106.0, yawRad: 0, vorzeltTone: 'cream' },
+  { id: '29', zoneId: 'se-dauerplaetze', u: 106.0, z: 106.0, yawRad: -Math.PI * 0.5, vorzeltTone: 'warm-grey' },
+
+  { id: '125', zoneId: 'se-dauerplaetze', u: 58.0, z: 122.0, yawRad: 0, vorzeltTone: 'slate-blue' },
+  { id: '127', zoneId: 'se-dauerplaetze', u: 72.0, z: 122.0, yawRad: 0, vorzeltTone: 'cream' },
+  { id: '129', zoneId: 'se-dauerplaetze', u: 86.0, z: 122.0, yawRad: 0, vorzeltTone: 'warm-grey' },
+  { id: '130', zoneId: 'se-dauerplaetze', u: 100.0, z: 122.0, yawRad: 0, vorzeltTone: 'slate-blue' },
+];
+
+export interface OstseesonneCampgroundBuildParams {
+  pathMat: THREE.Material;
+  vorhofMat: THREE.Material;
+  windowMat: THREE.Material;
+  solidMaterials: THREE.Material[];
+}
+
+function createVorzeltStripeTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const stripes = 14;
+  const sw = c.width / stripes;
+  for (let i = 0; i < stripes; i++) {
+    ctx.fillStyle =
+      i % 3 === 0 ? '#eef2f5' : i % 3 === 1 ? '#1e649c' : '#2e90b4';
+    ctx.fillRect(i * sw, 0, Math.ceil(sw + 1), c.height);
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createPitchSignTexture(pitchNumber: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 192;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#f5f7f9';
+  ctx.fillRect(0, 0, 256, 192);
+  ctx.strokeStyle = '#1b5086';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(7, 7, 242, 178);
+  ctx.fillStyle = '#1b5086';
+  ctx.fillRect(12, 12, 232, 42);
+  ctx.fillStyle = '#f5c438';
+  ctx.font = 'bold 24px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('OSTSEESONNE', 128, 42);
+  ctx.fillStyle = '#141a22';
+  ctx.font = 'bold 92px system-ui, sans-serif';
+  ctx.fillText(pitchNumber, 128, 152);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createSanitaerSignTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 384;
+  c.height = 96;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#1b5086';
+  ctx.fillRect(0, 0, 384, 96);
+  ctx.strokeStyle = '#f4f6f8';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, 376, 88);
+  ctx.fillStyle = '#f5f8fc';
+  ctx.font = 'bold 34px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('Sanitär II · Abwasch', 192, 60);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function addRoadSegmentMesh(
+  parent: THREE.Group,
+  seg: CampgroundRoadSegment,
+  mat: THREE.Material
+): void {
+  const du = seg.u1 - seg.u0;
+  const dz = seg.z1 - seg.z0;
+  const len = Math.hypot(du, dz);
+  if (len < 0.2) return;
+  const geo = new THREE.PlaneGeometry(len + seg.widthM * 0.55, seg.widthM);
+  geo.rotateX(-Math.PI / 2);
+  const mesh = new THREE.Mesh(geo, mat);
+  // Three.js rotation.y rotates +X -> (cos y, 0, -sin y); match (du, dz) with angle = -atan2(dz, du)
+  mesh.rotation.y = -Math.atan2(dz, du);
+  mesh.position.set(
+    (seg.u0 + seg.u1) * 0.5,
+    seg.surface === 'asphalt' ? -3.485 : seg.surface === 'gravel' ? -3.49 : -3.502,
+    (seg.z0 + seg.z1) * 0.5
+  );
+  mesh.receiveShadow = true;
+  mesh.renderOrder = 3;
+  parent.add(mesh);
+}
+
+/**
+ * Builds the detailed Campingplatz Ostseesonne ground layout: gravel/asphalt Wege,
+ * bright mowed summer Wiesen, hedged Dauerstellplatz rows with caravans/Vorzelte,
+ * Jan's custom Platz 162 corner plot, Sanitär II, Sportfeld, Wertstoffhof, Bootslager & Graben.
+ */
+export function buildOstseesonneCampground(
+  params: OstseesonneCampgroundBuildParams
+): THREE.Group {
+  const root = new THREE.Group();
+  const baseY = -3.55;
+
+  // 1. Materials (matching existing coastal & photo palette)
+  const wieseMat = new THREE.MeshStandardMaterial({
+    color: 0x6f9846,
+    roughness: 0.94,
+    metalness: 0.0,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const sportLawnMat = new THREE.MeshStandardMaterial({
+    color: 0x5c8c42,
+    roughness: 0.93,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const gravelLaneMat = new THREE.MeshStandardMaterial({
+    color: 0xcbbda0,
+    roughness: 0.96,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const grassSpurMat = new THREE.MeshStandardMaterial({
+    color: 0x8e9268,
+    roughness: 0.97,
+    polygonOffset: true,
+    polygonOffsetFactor: -1.5,
+    polygonOffsetUnits: -1.5,
+  });
+  const ditchWaterMat = new THREE.MeshStandardMaterial({
+    color: 0x3b7688,
+    roughness: 0.16,
+    metalness: 0.32,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const ditchBankMat = new THREE.MeshStandardMaterial({
+    color: 0x564f3b,
+    roughness: 0.96,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const ditchReedMat = new THREE.MeshStandardMaterial({ color: 0x456b32, roughness: 0.92 });
+  const caravanWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf4f5f6, roughness: 0.52, metalness: 0.06 });
+  const pitchDarkWinMat = new THREE.MeshStandardMaterial({ color: 0x1b242c, roughness: 0.16, metalness: 0.55 });
+  const vorzeltBaseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
+  const timberDeckMat = new THREE.MeshStandardMaterial({ color: 0x846c52, roughness: 0.90 });
+  const hedgeMat = new THREE.MeshStandardMaterial({ color: 0x2f5327, roughness: 0.94 });
+  const roofDarkMat = new THREE.MeshStandardMaterial({ color: 0x2a313a, roughness: 0.78, metalness: 0.12 });
+  const metalSilverMat = new THREE.MeshStandardMaterial({ color: 0xb4bcc4, roughness: 0.42, metalness: 0.65 });
+  const treeCanopyMat = new THREE.MeshStandardMaterial({ color: 0x355c2b, roughness: 0.92 });
+  const treeTrunkMat = new THREE.MeshStandardMaterial({ color: 0x4b3828, roughness: 0.95 });
+  const pipeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf0f4f7, roughness: 0.46 });
+  const pingPongBlueMat = new THREE.MeshStandardMaterial({ color: 0x2b5f92, roughness: 0.55 });
+  const firePostRedMat = new THREE.MeshStandardMaterial({ color: 0xc92622, roughness: 0.46 });
+  const utilityBlueMat = new THREE.MeshStandardMaterial({ color: 0x235284, roughness: 0.54 });
+  const hobbyStripeMat = new THREE.MeshStandardMaterial({ color: 0x22518c, roughness: 0.42, metalness: 0.35 });
+  const vorzelt162Mat = new THREE.MeshStandardMaterial({ map: createVorzeltStripeTexture(), roughness: 0.82 });
+  const pitch162SignMat = new THREE.MeshStandardMaterial({ map: createPitchSignTexture('162'), roughness: 0.45 });
+  const sanitaerSignMat = new THREE.MeshStandardMaterial({ map: createSanitaerSignTexture(), roughness: 0.5 });
+
+  params.solidMaterials.push(
+    wieseMat,
+    sportLawnMat,
+    gravelLaneMat,
+    grassSpurMat,
+    ditchWaterMat,
+    ditchBankMat,
+    ditchReedMat,
+    caravanWhiteMat,
+    pitchDarkWinMat,
+    vorzeltBaseMat,
+    timberDeckMat,
+    hedgeMat,
+    roofDarkMat,
+    metalSilverMat,
+    treeCanopyMat,
+    treeTrunkMat,
+    pipeWhiteMat,
+    pingPongBlueMat,
+    firePostRedMat,
+    utilityBlueMat,
+    hobbyStripeMat,
+    vorzelt162Mat,
+    pitch162SignMat,
+    sanitaerSignMat
+  );
+
+  // 2. Open sunlit summer Wiesen & Sportfeld pads (visually distinct from hedged Dauerstellplatz rows)
+  for (const zone of CAMPGROUND_ZONES) {
+    if (zone.kind === 'dauerstellplatz') continue;
+    const w = zone.maxU - zone.minU;
+    const d = zone.maxZ - zone.minZ;
+    const geo = new THREE.PlaneGeometry(w, d);
+    geo.rotateX(-Math.PI / 2);
+    const pad = new THREE.Mesh(geo, zone.kind === 'sportfeld' ? sportLawnMat : wieseMat);
+    pad.position.set((zone.minU + zone.maxU) * 0.5, -3.525, (zone.minZ + zone.maxZ) * 0.5);
+    pad.receiveShadow = true;
+    pad.renderOrder = 2;
+    root.add(pad);
+  }
+
+  // White Sportfeld touchline + two soccer goals + Tischtennis E
+  const pitchLine = new THREE.Mesh(new THREE.RingGeometry(4.2, 4.42, 24), pipeWhiteMat);
+  pitchLine.rotation.x = -Math.PI / 2;
+  pitchLine.position.set(-62, -3.515, 32);
+  root.add(pitchLine);
+
+  const buildGoal = (gu: number, gz: number, rotY: number) => {
+    const g = new THREE.Group();
+    const postGeo = new THREE.CylinderGeometry(0.055, 0.055, 2.0, 6);
+    for (const s of [-1.5, 1.5]) {
+      const post = new THREE.Mesh(postGeo, pipeWhiteMat);
+      post.position.set(0, 1.0, s);
+      g.add(post);
+    }
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 3.05, 6), pipeWhiteMat);
+    bar.rotation.x = Math.PI * 0.5;
+    bar.position.set(0, 2.0, 0);
+    g.add(bar);
+    g.position.set(gu, baseY, gz);
+    g.rotation.y = rotY;
+    root.add(g);
+  };
+  buildGoal(-73.5, 32.0, 0);
+  buildGoal(-50.5, 32.0, Math.PI);
+
+  const ttGroup = new THREE.Group();
+  const ttTop = new THREE.Mesh(new THREE.BoxGeometry(2.74, 0.06, 1.52), pingPongBlueMat);
+  ttTop.position.y = 0.76;
+  const ttNet = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.16, 1.56), pipeWhiteMat);
+  ttNet.position.y = 0.86;
+  const ttBase = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.73, 0.72), roofDarkMat);
+  ttBase.position.y = 0.365;
+  ttGroup.add(ttTop, ttNet, ttBase);
+  ttGroup.position.set(-54.0, baseY, 42.5);
+  root.add(ttGroup);
+
+  // 3. Road & path network (Asphalt Hauptweg, bright sandy gravel Wege, grass/gravel spurs)
+  for (const seg of CAMPGROUND_ROADS) {
+    const mat =
+      seg.surface === 'asphalt'
+        ? params.vorhofMat
+        : seg.surface === 'gravel'
+          ? gravelLaneMat
+          : grassSpurMat;
+    addRoadSegmentMesh(root, seg, mat);
+  }
+  // Gravel Parkplatz (P) pad near Wertstoffhof (O)
+  const parkPad = new THREE.Mesh(new THREE.PlaneGeometry(18, 13), gravelLaneMat);
+  parkPad.rotation.x = -Math.PI / 2;
+  parkPad.position.set(-74, -3.492, 62);
+  parkPad.receiveShadow = true;
+  root.add(parkPad);
+
+  // 4. Complete 3-sided perimeter Graben (drainage moat), moist earthen banks, reeds, culverts & Wilde Wiese
+  const reedCoords: Array<[number, number, number]> = [];
+  for (const g of CAMPGROUND_GRABEN_SEGMENTS) {
+    const du = g.u1 - g.u0;
+    const dz = g.z1 - g.z0;
+    const len = Math.hypot(du, dz);
+    if (len < 0.2) continue;
+    const midU = (g.u0 + g.u1) * 0.5;
+    const midZ = (g.z0 + g.z1) * 0.5;
+    const angle = -Math.atan2(dz, du);
+    // Unit normal perpendicular to segment
+    const nU = -dz / len;
+    const nZ = du / len;
+
+    // Dark-earth bank bed under water ribbon
+    const bedMesh = new THREE.Mesh(new THREE.PlaneGeometry(len + g.widthM * 0.6, g.widthM + 2.2), ditchBankMat);
+    bedMesh.rotation.order = 'YXZ';
+    bedMesh.rotation.y = angle;
+    bedMesh.rotation.x = -Math.PI / 2;
+    bedMesh.position.set(midU, CAMPGROUND_GRABEN_WATER_Y - 0.02, midZ);
+    bedMesh.receiveShadow = true;
+    bedMesh.renderOrder = 2;
+    root.add(bedMesh);
+
+    // Raised earthen shoulder berms along both ditch edges so the channel reads clearly above pasture grass
+    const bermGeo = new THREE.BoxGeometry(len + 1.2, 0.14, 0.9);
+    for (const side of [-1, 1] as const) {
+      const off = (g.widthM * 0.5 + 0.55) * side;
+      const berm = new THREE.Mesh(bermGeo, ditchBankMat);
+      berm.rotation.y = angle;
+      berm.position.set(midU + nU * off, CAMPGROUND_GRABEN_WATER_Y - 0.01, midZ + nZ * off);
+      berm.receiveShadow = true;
+      berm.renderOrder = 2;
+      root.add(berm);
+    }
+
+    // Reflective water channel
+    const waterMesh = new THREE.Mesh(new THREE.PlaneGeometry(len + g.widthM * 0.5, g.widthM), ditchWaterMat);
+    waterMesh.rotation.order = 'YXZ';
+    waterMesh.rotation.y = angle;
+    waterMesh.rotation.x = -Math.PI / 2;
+    waterMesh.position.set(midU, CAMPGROUND_GRABEN_WATER_Y, midZ);
+    waterMesh.renderOrder = 3;
+    root.add(waterMesh);
+
+    // Bankside reed / rush tuft sample positions along both edges
+    const step = 4.6;
+    const nReeds = Math.floor(len / step);
+    for (let k = 1; k < nReeds; k++) {
+      const f = k / nReeds;
+      const bu = g.u0 + du * f;
+      const bz = g.z0 + dz * f;
+      // Skip reeds directly on the two crossing decks
+      if (Math.hypot(bu - -64.0, bz - 57.0) < 3.6 || Math.hypot(bu - 49.5, bz - 152.5) < 3.4) continue;
+      const side = k % 2 === 0 ? 1 : -1;
+      const bankOff = (g.widthM * 0.5 + 0.35) * side;
+      reedCoords.push([bu + nU * bankOff, bz + nZ * bankOff, 0.8 + (k % 3) * 0.22]);
+    }
+  }
+
+  // Seamless corner joints at every Graben bend
+  for (const [cu, cz, r] of [
+    [-64.0, 152.5, 1.7],
+    [52.0, 152.5, 1.65],
+    [54.0, 134.0, 1.55],
+    [119.0, 134.0, 1.6],
+  ] as const) {
+    const cornerBank = new THREE.Mesh(new THREE.CircleGeometry(r + 1.0, 14), ditchBankMat);
+    cornerBank.rotation.x = -Math.PI / 2;
+    cornerBank.position.set(cu, CAMPGROUND_GRABEN_WATER_Y - 0.02, cz);
+    cornerBank.renderOrder = 2;
+    const cornerWater = new THREE.Mesh(new THREE.CircleGeometry(r, 14), ditchWaterMat);
+    cornerWater.rotation.x = -Math.PI / 2;
+    cornerWater.position.set(cu, CAMPGROUND_GRABEN_WATER_Y, cz);
+    cornerWater.renderOrder = 3;
+    root.add(cornerBank, cornerWater);
+  }
+
+  // Instanced shoreline reeds lining the entire Graben
+  if (reedCoords.length > 0) {
+    const reedGeo = new THREE.ConeGeometry(0.14, 0.78, 4);
+    const reedInst = new THREE.InstancedMesh(reedGeo, ditchReedMat, reedCoords.length);
+    const rDummy = new THREE.Object3D();
+    reedCoords.forEach(([ru, rz, sc], idx) => {
+      rDummy.position.set(ru, CAMPGROUND_GRABEN_WATER_Y + 0.35 * sc, rz);
+      rDummy.rotation.set(((idx % 3) - 1) * 0.08, idx * 1.1, (((idx + 1) % 3) - 1) * 0.08);
+      rDummy.scale.set(sc, sc, sc);
+      rDummy.updateMatrix();
+      reedInst.setMatrixAt(idx, rDummy.matrix);
+    });
+    reedInst.instanceMatrix.needsUpdate = true;
+    reedInst.renderOrder = 3;
+    root.add(reedInst);
+  }
+
+  // Two culvert bridges crossing the Graben + sunny "Wilde Wiese" meadow outside SW corner
+  for (const br of CAMPGROUND_GRABEN_BRIDGES) {
+    const bGrp = new THREE.Group();
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(br.widthM, 0.16, br.lengthM), gravelLaneMat);
+    deck.position.y = 0.08;
+    deck.receiveShadow = true;
+    bGrp.add(deck);
+    const bPostGeo = new THREE.CylinderGeometry(0.06, 0.065, 0.72, 6);
+    for (const px of [-br.widthM * 0.45, br.widthM * 0.45]) {
+      for (const pz of [-br.lengthM * 0.45, br.lengthM * 0.45]) {
+        const bp = new THREE.Mesh(bPostGeo, timberDeckMat);
+        bp.position.set(px, 0.42, pz);
+        bGrp.add(bp);
+      }
+    }
+    bGrp.position.set(br.u, CAMPGROUND_GRABEN_WATER_Y + 0.04, br.z);
+    bGrp.rotation.y = br.yawRad;
+    bGrp.renderOrder = 3;
+    root.add(bGrp);
+  }
+
+  // "Wilde Wiese" unmowed meadow patch outside SW Wilde-Wiese bridge (per 2026 Lageplan)
+  const wildeWiese = new THREE.Mesh(new THREE.PlaneGeometry(22, 14), wieseMat);
+  wildeWiese.rotation.x = -Math.PI / 2;
+  wildeWiese.position.set(49.0, -3.515, 163.5);
+  wildeWiese.receiveShadow = true;
+  wildeWiese.renderOrder = 2;
+  root.add(wildeWiese);
+
+  // 5. Sanitärgebäude II + Abwaschhaus (H, I, M, N, S) & Wertstoffhof (O) & Bootslager (R)
+  const san2 = new THREE.Group();
+  const sWalls = new THREE.Mesh(
+    new THREE.BoxGeometry(SANITAER_2_LOCAL.widthM, 3.0, SANITAER_2_LOCAL.depthM),
+    caravanWhiteMat
+  );
+  sWalls.position.y = 1.5;
+  sWalls.castShadow = true;
+  sWalls.receiveShadow = true;
+  const sClad = new THREE.Mesh(
+    new THREE.BoxGeometry(SANITAER_2_LOCAL.widthM + 0.14, 1.35, SANITAER_2_LOCAL.depthM + 0.14),
+    timberDeckMat
+  );
+  sClad.position.y = 0.68;
+  const sRoof = new THREE.Mesh(
+    new THREE.ConeGeometry(8.1, 1.65, 4),
+    roofDarkMat
+  );
+  sRoof.rotation.y = Math.PI * 0.25;
+  sRoof.scale.set(1.18, 1.0, 0.72);
+  sRoof.position.y = 3.78;
+  sRoof.castShadow = true;
+  const sSign = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 0.95), sanitaerSignMat);
+  sSign.position.set(-SANITAER_2_LOCAL.widthM * 0.5 - 0.09, 2.35, 0);
+  sSign.rotation.y = -Math.PI * 0.5;
+  for (const wz of [-2.0, 0.0, 2.0]) {
+    const win = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.58), params.windowMat);
+    win.position.set(-SANITAER_2_LOCAL.widthM * 0.5 - 0.09, 2.15, wz);
+    win.rotation.y = -Math.PI * 0.5;
+    san2.add(win);
+  }
+  const dumpApron = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.08, 4.4), gravelLaneMat);
+  dumpApron.position.set(-SANITAER_2_LOCAL.widthM * 0.5 - 1.5, 0.04, -1.0);
+  san2.add(sWalls, sClad, sRoof, sSign, dumpApron);
+  san2.position.set(SANITAER_2_LOCAL.u, baseY, SANITAER_2_LOCAL.z);
+  root.add(san2);
+
+  // Wertstoffhof (O)
+  const wert = new THREE.Group();
+  const wFence = new THREE.Mesh(new THREE.BoxGeometry(5.6, 1.6, 3.8), timberDeckMat);
+  wFence.position.y = 0.8;
+  const wRoof = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.12, 4.2), roofDarkMat);
+  wRoof.position.y = 1.66;
+  wert.add(wFence, wRoof);
+  wert.position.set(-62.5, baseY, 56.5);
+  root.add(wert);
+
+  // Bootslager (R): two small white trailered dinghies in SE bay
+  for (const [bu, bz] of [[84, 66], [90, 66]] as const) {
+    const boat = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.55, 4.4), caravanWhiteMat);
+    boat.position.set(bu, baseY + 0.55, bz);
+    boat.castShadow = true;
+    root.add(boat);
+  }
+
+  // 6. Instanced Dauerstellplatz pitches (all except user's bespoke Platz 162)
+  const instPitches = DAUERSTELLPLATZ_PITCHES.filter((p) => !p.isUserPitch);
+  const count = instPitches.length;
+
+  const hullInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.35, 2.25, 6.0), caravanWhiteMat, count);
+  const carRoofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.45, 0.14, 6.2), roofDarkMat, count);
+  const drawbarInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.45, 0.14, 1.15), metalSilverMat, count);
+  const carWinInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.39, 0.62, 3.2), pitchDarkWinMat, count);
+  const vorzeltInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.35, 2.05, 4.7), vorzeltBaseMat, count);
+  const vorRoofInst = new THREE.InstancedMesh(new THREE.BoxGeometry(2.58, 0.16, 4.9), roofDarkMat, count);
+  const deckInst = new THREE.InstancedMesh(new THREE.BoxGeometry(4.4, 0.12, 6.8), timberDeckMat, count);
+  const hedgeInst = new THREE.InstancedMesh(new THREE.BoxGeometry(0.75, 1.25, 8.6), hedgeMat, count);
+
+  const dummy = new THREE.Object3D();
+  const cTmp = new THREE.Color();
+  const localPos = new THREE.Vector3();
+  const rotYQuat = new THREE.Quaternion();
+  const yAxis = new THREE.Vector3(0, 1, 0);
+
+  const setInst = (
+    mesh: THREE.InstancedMesh,
+    idx: number,
+    px: number,
+    py: number,
+    pz: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    yawRad: number
+  ) => {
+    rotYQuat.setFromAxisAngle(yAxis, yawRad);
+    localPos.set(lx, ly, lz).applyQuaternion(rotYQuat);
+    dummy.position.set(px + localPos.x, py + localPos.y, pz + localPos.z);
+    dummy.rotation.set(0, yawRad, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    mesh.setMatrixAt(idx, dummy.matrix);
+  };
+
+  for (let i = 0; i < count; i++) {
+    const p = instPitches[i];
+    // Caravan hull parked left (-X_local), fixed Vorzelt annexed to right (+X_local), wooden deck underneath
+    setInst(hullInst, i, p.u, baseY, p.z, -1.15, 1.48, 0.0, p.yawRad);
+    setInst(carRoofInst, i, p.u, baseY, p.z, -1.15, 2.66, 0.0, p.yawRad);
+    setInst(drawbarInst, i, p.u, baseY, p.z, -1.15, 0.42, -3.45, p.yawRad);
+    setInst(carWinInst, i, p.u, baseY, p.z, -1.15, 1.78, 0.2, p.yawRad);
+    setInst(vorzeltInst, i, p.u, baseY, p.z, 1.18, 1.12, 0.15, p.yawRad);
+    setInst(vorRoofInst, i, p.u, baseY, p.z, 1.18, 2.20, 0.15, p.yawRad);
+    setInst(deckInst, i, p.u, baseY, p.z, 0.55, 0.06, 0.2, p.yawRad);
+    setInst(hedgeInst, i, p.u, baseY, p.z, -3.85, 0.625, 0.2, p.yawRad);
+
+    cTmp.setHex(
+      p.vorzeltTone === 'slate-blue'
+        ? 0x708498
+        : p.vorzeltTone === 'cream'
+          ? 0xdfd8c6
+          : 0xc2c8ce
+    );
+    vorzeltInst.setColorAt(i, cTmp);
+  }
+  for (const m of [hullInst, carRoofInst, drawbarInst, carWinInst, vorzeltInst, vorRoofInst, deckInst, hedgeInst]) {
+    m.instanceMatrix.needsUpdate = true;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    m.renderOrder = 2;
+    root.add(m);
+  }
+  if (vorzeltInst.instanceColor) vorzeltInst.instanceColor.needsUpdate = true;
+
+  // 7. Bespoke Hero Model for Jan's Pitch: Platz 162 (Corner of Querweg 2 x Äußerer Randweg)
+  const p162 = new THREE.Group();
+  p162.position.set(OSTSEESONNE_PLATZ_162_LOCAL.u, baseY, OSTSEESONNE_PLATZ_162_LOCAL.z);
+  // Orient -PI/2 so the caravan backs north toward #163, while striped Vorzelt & wooden terrace open south/west onto the corner
+  p162.rotation.y = -Math.PI * 0.5;
+
+  // Large weathered Holzdeck terrace
+  const p162Deck = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.14, 7.6), timberDeckMat);
+  p162Deck.position.set(0.35, 0.07, 0.25);
+  p162Deck.receiveShadow = true;
+  p162.add(p162Deck);
+
+  // Hobby-style white caravan with classic blue flank stripe, skylight & night glow
+  const p162Hull = new THREE.Mesh(new THREE.BoxGeometry(2.42, 2.28, 6.2), caravanWhiteMat);
+  p162Hull.position.set(-1.18, 1.50, 0.0);
+  p162Hull.castShadow = true;
+  const p162Stripe = new THREE.Mesh(new THREE.BoxGeometry(2.45, 0.22, 6.0), hobbyStripeMat);
+  p162Stripe.position.set(-1.18, 1.18, 0.0);
+  const p162Roof = new THREE.Mesh(new THREE.BoxGeometry(2.54, 0.14, 6.4), roofDarkMat);
+  p162Roof.position.set(-1.18, 2.70, 0.0);
+  const p162Drawbar = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 1.25), metalSilverMat);
+  p162Drawbar.position.set(-1.18, 0.44, -3.55);
+  const p162Win = new THREE.Mesh(new THREE.BoxGeometry(2.46, 0.64, 1.65), params.windowMat);
+  p162Win.position.set(-1.18, 1.82, 0.65);
+  p162.add(p162Hull, p162Stripe, p162Roof, p162Drawbar, p162Win);
+
+  // Iconic blue-and-white striped Ostseesonne fixed Vorzelt + protective roof (Schutzdach)
+  const p162Vorzelt = new THREE.Mesh(new THREE.BoxGeometry(2.50, 2.08, 4.9), vorzelt162Mat);
+  p162Vorzelt.position.set(1.22, 1.15, 0.15);
+  p162Vorzelt.castShadow = true;
+  const p162VorRoof = new THREE.Mesh(new THREE.BoxGeometry(2.85, 0.16, 5.2), roofDarkMat);
+  p162VorRoof.position.set(1.22, 2.24, 0.15);
+  p162VorRoof.rotation.z = -0.04;
+  const p162VorWinFrame = new THREE.Mesh(new THREE.PlaneGeometry(1.58, 0.96), pitchDarkWinMat);
+  p162VorWinFrame.position.set(2.48, 1.38, 0.15);
+  p162VorWinFrame.rotation.y = Math.PI * 0.5;
+  const p162VorWin = new THREE.Mesh(new THREE.PlaneGeometry(1.42, 0.80), params.windowMat);
+  p162VorWin.position.set(2.49, 1.38, 0.15);
+  p162VorWin.rotation.y = Math.PI * 0.5;
+  p162.add(p162Vorzelt, p162VorRoof, p162VorWinFrame, p162VorWin);
+
+  // Wooden corner terrace posts + round patio table & two chairs
+  for (const [tx, tz] of [[2.85, 3.85], [2.85, -3.35], [-1.95, 3.85]] as const) {
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.78, 6), timberDeckMat);
+    post.position.set(tx, 0.44, tz);
+    p162.add(post);
+  }
+  const patioTable = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.05, 12), metalSilverMat);
+  patioTable.position.set(2.0, 0.74, 3.2);
+  const patioLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.68, 6), roofDarkMat);
+  patioLeg.position.set(2.0, 0.38, 3.2);
+  p162.add(patioTable, patioLeg);
+
+  // Privet hedge along north border separating pitch 162 from pitch 163 (leaves corner intersection open)
+  const p162Hedge = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.25, 8.2), hedgeMat);
+  p162Hedge.position.set(-4.0, 0.625, 0.2);
+  p162Hedge.castShadow = true;
+  p162.add(p162Hedge);
+  root.add(p162);
+
+  // Also ensure instanced Dauerstellplatz 162 record yaw matches visual corner (-PI/2)
+  // Crisp double-sided Pitch 162 Corner Sign at Querweg 2 x Äußerer Randweg intersection (post ends cleanly under board)
+  const signGrp = new THREE.Group();
+  const sPost = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.06, 1.24, 8), timberDeckMat);
+  sPost.position.y = 0.62;
+  const sBoardFront = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.54, 0.05), pitch162SignMat);
+  sBoardFront.position.y = 1.48;
+  signGrp.add(sPost, sBoardFront);
+  signGrp.position.set(-1.8, baseY, 132.4);
+  // Rotate directly toward stand spot (-4.8, 133.5)
+  signGrp.rotation.y = Math.atan2(-4.8 - -1.8, 133.5 - 132.4);
+  root.add(signGrp);
+
+  // 8. Windbreak trees & hedges (strictly outside the Graben banks, plus inner spine at z = 83 & 91)
+  const treeCoords: Array<[number, number, number]> = [];
+  for (let u = -62; u <= 46; u += 10.5) {
+    treeCoords.push([u, 156.5, 1.15 + (Math.abs(u * 13) % 7) * 0.08]); // Outer bank of SW Graben
+  }
+  for (let u = 58; u <= 118; u += 11.0) {
+    treeCoords.push([u, 138.0, 1.15 + (Math.abs(u * 7) % 5) * 0.08]); // Outer bank of SE back Graben
+  }
+  for (let z = 62; z <= 148; z += 11.5) {
+    treeCoords.push([-68.0, z, 1.1 + (z % 5) * 0.1]); // Outer bank of NW Graben
+  }
+  for (let z = 22; z <= 130; z += 14.0) {
+    treeCoords.push([125.5, z, 1.1 + (z % 4) * 0.08]); // Outer bank of SE flank Graben
+  }
+  // Inner hedge/tree spine along the central meadow & 111-120 border
+  for (const [tu, tz, sc] of [
+    [-32, 92, 0.85], [-14, 92, 0.90], [10, 92, 0.85], [32, 92, 0.95],
+    [45, 78, 0.90], [60, 79, 0.95], [82, 79, 1.0], [108, 79, 1.05],
+    [-40, 44, 0.85], [-19, 34, 0.80], [34, 34, 0.85],
+    [54, 38, 0.95],
+  ] as const) {
+    treeCoords.push([tu, tz, sc]);
+  }
+  const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.26, 2.4, 6), treeTrunkMat, treeCoords.length);
+  const crownInst = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(2.15, 1), treeCanopyMat, treeCoords.length);
+  treeCoords.forEach(([tu, tz, sc], idx) => {
+    dummy.position.set(tu, baseY + 1.1 * sc, tz);
+    dummy.rotation.set(0, idx * 0.7, 0);
+    dummy.scale.set(sc, sc, sc);
+    dummy.updateMatrix();
+    trunkInst.setMatrixAt(idx, dummy.matrix);
+
+    dummy.position.set(tu, baseY + 3.2 * sc, tz);
+    dummy.scale.set(sc * 1.15, sc * 0.95, sc * 1.1);
+    dummy.updateMatrix();
+    crownInst.setMatrixAt(idx, dummy.matrix);
+  });
+  for (const m of [trunkInst, crownInst]) {
+    m.instanceMatrix.needsUpdate = true;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    m.renderOrder = 2;
+    root.add(m);
+  }
+
+  // 9. Small Lageplan landmarks: red Feuerlöscher (FL) posts & blue utility pedestals
+  const flGeo = new THREE.CylinderGeometry(0.11, 0.11, 1.05, 8);
+  for (const [fu, fz] of [
+    [-3.5, 134.8], // near 135/136/162 intersection
+    [-37.5, 108.0], // Querweg 1
+    [-3.0, 95.0], // Innerer Längsweg / Querweg 2
+    [47.5, 44.0], // Sanitär II junction
+  ] as const) {
+    const fl = new THREE.Mesh(flGeo, firePostRedMat);
+    fl.position.set(fu, baseY + 0.525, fz);
+    root.add(fl);
+  }
+
+  const pedGeo = new THREE.BoxGeometry(0.24, 0.95, 0.24);
+  for (const [pu, pz] of [
+    [-1.2, 121.0],
+    [14.5, 118.0],
+    [-2.5, 62.0],
+    [22.0, 60.0],
+  ] as const) {
+    const ped = new THREE.Mesh(pedGeo, utilityBlueMat);
+    ped.position.set(pu, baseY + 0.475, pz);
+    root.add(ped);
+  }
+
+  return root;
+}

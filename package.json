@@ -1,0 +1,26 @@
+{
+  "name": "solarsystem",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "fetch-assets": "node scripts/fetch-assets.mjs",
+    "fetch-cosmos": "node scripts/fetch-cosmos-data.mjs",
+    "dev": "vite --host",
+    "dev:quest": "VITE_HTTPS=true vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "test": "node --experimental-strip-types --test tests/astronomy.test.ts"
+  },
+  "dependencies": {
+    "astronomy-engine": "^2.1.19",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.2.0"
+  }
+}

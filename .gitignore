@@ -1,0 +1,9 @@
+node_modules
+dist
+.cache
+.DS_Store
+.env
+.env.local
+.env.*.local
+entities.json
+mempalace.yaml
