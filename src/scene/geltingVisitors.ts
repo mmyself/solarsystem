@@ -303,8 +303,6 @@ export function createGeltingVisitors(
     });
   }
 
-  person('walk', 0, 9);
-  person('walk', 1, 160);
   person('ride', 2, 19);
   person('ride', 3, 24);
   for (const i of [0, 2]) {

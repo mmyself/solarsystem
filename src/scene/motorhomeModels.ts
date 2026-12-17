@@ -16,7 +16,7 @@ export interface MotorhomePlacement {
 
 /**
  * Summer motorhome (Womo) placement on the open sunlit meadows ("Wiesen") of Campingplatz Ostseesonne:
- * - Row 1 (Deichwiese vorn, Plätze 1a–15, z = 17.6..19.0 m) facing the Ostsee (-Z)
+ * - Deichwiese vorn (Plätze 1a–15) facing the Ostsee (-Z), with open bays between campers
  * - Wiese Nord-Mitte (Plätze 75–88a) & Große Mittelwiese (Plätze 52–74)
  * - West-Wiese (Plätze 153–160) across Querweg 2 from Dauerstellplatz 162
  * All spots sit on open mowed grass cleanly separated from Dauerstellplatz hedges & Wege.
@@ -24,31 +24,21 @@ export interface MotorhomePlacement {
 export const OSTSEESONNE_MOTORHOMES: readonly MotorhomePlacement[] = [
   // Row 1 — Deichwiese vorn (Plätze 1a–15 right behind the dike slope)
   { u: -14, z: 18.4, variant: 'semi-integrated', yawRad: 0.05, bodyHex: 0xf2f4f7, accentHex: 0x2d5c8a, awningOut: true, lit: true },
-  { u: -2, z: 17.6, variant: 'campervan', yawRad: -0.04, bodyHex: 0xbac4ce, accentHex: 0x27313d, popTop: true, lit: false },
-  { u: 8.5, z: 18.2, variant: 'alcove', yawRad: 0.03, bodyHex: 0xf4f1e8, accentHex: 0xb03a32, awningOut: true, lit: true },
-  { u: 19, z: 17.8, variant: 'semi-integrated', yawRad: -0.06, bodyHex: 0xf5f6f8, accentHex: 0x8e7c58, lit: false },
-  { u: 29.5, z: 18.5, variant: 'campervan', yawRad: 0.04, bodyHex: 0x3b4d63, accentHex: 0xd8dee6, awningOut: true, lit: true },
-  { u: 39.5, z: 17.9, variant: 'alcove', yawRad: -0.03, bodyHex: 0xf2f4f6, accentHex: 0x2c6e78, lit: false },
+  { u: 5.5, z: 21.2, variant: 'alcove', yawRad: -0.12, bodyHex: 0xf4f1e8, accentHex: 0xb03a32, awningOut: true, lit: true },
+  { u: 29.5, z: 19.5, variant: 'campervan', yawRad: 0.09, bodyHex: 0x3b4d63, accentHex: 0xd8dee6, awningOut: true, lit: true },
   { u: 48.5, z: 18.6, variant: 'semi-integrated', yawRad: 0.05, bodyHex: 0xedf0f4, accentHex: 0x4b5866, lit: true },
 
   // Wiese Nord-Mitte (Plätze 75–88a, west of Querweg 2)
   { u: -29, z: 50.0, variant: 'semi-integrated', yawRad: 0.07, bodyHex: 0xf3f5f8, accentHex: 0x315f8a, awningOut: true, lit: true },
-  { u: -15, z: 52.0, variant: 'alcove', yawRad: -0.05, bodyHex: 0xf5f2ea, accentHex: 0x3a6d56, lit: false },
-  { u: -26, z: 68.0, variant: 'campervan', yawRad: 0.04, bodyHex: 0xe6eaef, accentHex: 0x3a434f, popTop: true, lit: true },
-  { u: -12, z: 69.0, variant: 'semi-integrated', yawRad: -0.04, bodyHex: 0xf2f4f6, accentHex: 0x8c4238, awningOut: true, lit: false },
+  { u: -15, z: 68.0, variant: 'campervan', yawRad: -0.13, bodyHex: 0xe6eaef, accentHex: 0x3a434f, popTop: true, lit: true },
 
   // Große Mittelwiese (Plätze 52–74 between Querweg 2 and Querweg 3, leaving open lawn in between)
   { u: 7, z: 49.0, variant: 'alcove', yawRad: 0.05, bodyHex: 0xf4f4f2, accentHex: 0x415b78, awningOut: true, lit: false },
-  { u: 23, z: 50.0, variant: 'semi-integrated', yawRad: -0.04, bodyHex: 0xf2f4f7, accentHex: 0x325a7a, lit: true },
-  { u: 38, z: 51.0, variant: 'campervan', yawRad: 0.05, bodyHex: 0x9aa4ae, accentHex: 0x222933, popTop: true, lit: true },
-  { u: 11, z: 66.0, variant: 'alcove', yawRad: -0.04, bodyHex: 0xf3f0e6, accentHex: 0xa23c34, lit: false },
   { u: 33, z: 64.0, variant: 'campervan', yawRad: 0.05, bodyHex: 0x4a5562, accentHex: 0xd0d7df, awningOut: true, lit: true },
 
   // West-Wiese (Plätze 153–160, across Querweg 2 from Dauerstellplatz 162)
   { u: -29, z: 106.0, variant: 'semi-integrated', yawRad: 0.04, bodyHex: 0xf3f4f6, accentHex: 0x2f5f8f, awningOut: true, lit: false },
-  { u: -13, z: 107.0, variant: 'campervan', yawRad: -0.05, bodyHex: 0xc2ccd6, accentHex: 0x2a333e, popTop: true, lit: true },
-  { u: -27, z: 124.0, variant: 'alcove', yawRad: 0.03, bodyHex: 0xf5f2e9, accentHex: 0x3e7058, lit: false },
-  { u: -12, z: 125.0, variant: 'semi-integrated', yawRad: -0.03, bodyHex: 0xf2f4f7, accentHex: 0x7c5c3e, awningOut: true, lit: true },
+  { u: -25, z: 125.0, variant: 'alcove', yawRad: -0.1, bodyHex: 0xf5f2e9, accentHex: 0x3e7058, lit: false },
 ];
 
 const Z_POS = new THREE.Vector3(0, 0, 1);

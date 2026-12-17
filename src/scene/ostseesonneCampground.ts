@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { createAwningPanel, createWindowGlass } from './coastalArchitecture.ts';
-import { createCoastalCrown } from './coastalVegetation.ts';
+import { applySeaBreeze, createCoastalCrown, createWillowSprays } from './coastalVegetation.ts';
+import type { CoastalUniforms } from '../shaders/geltingSky.ts';
 import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
@@ -144,6 +145,16 @@ export const CAMPGROUND_ZONES: readonly CampgroundZoneSpec[] = [
   { id: 'sportfeld-f', label: 'Sportfeld (F) & Tischtennis (E)', kind: 'sportfeld', minU: -76, maxU: -48, minZ: 18, maxZ: 46 },
 ];
 
+// The tree line crosses the meadow just seaward of pitches 111–120, with gaps at the access lanes.
+export const CAMPGROUND_TREE_ROW: readonly [u: number, z: number, height: number, species: 'alder' | 'willow'][] = [
+  [-44, 74, 9, 'alder'], [-34, 77, 11, 'alder'], [-27, 78, 9, 'willow'],
+  [-17, 79, 12, 'alder'], [-10, 78, 10, 'alder'], [2, 78, 9, 'willow'],
+  [11, 79, 12.5, 'alder'], [18, 78, 11, 'alder'], [27, 79, 9.5, 'willow'],
+  [36, 78, 11.5, 'alder'], [43, 78, 9, 'willow'], [54, 80, 11, 'alder'],
+  [61, 80, 10, 'alder'], [72, 80, 9, 'willow'], [82, 80, 12, 'alder'],
+  [89, 79, 10, 'alder'], [99, 79, 9, 'willow'], [109, 79, 11, 'alder'],
+];
+
 /**
  * 52 permanent Dauerstellplatz pitches across all 5 permanent sectors, anchored at Plaza 162.
  * Each coordinate is verified clear of all road segments and open summer motorhome meadows.
@@ -217,6 +228,8 @@ export const DAUERSTELLPLATZ_PITCHES: readonly DauerstellplatzPitch[] = [
 ];
 
 export interface OstseesonneCampgroundBuildParams {
+  weather: CoastalUniforms;
+  shrubCrowns: ReturnType<typeof createCoastalCrown>[];
   grassMap: THREE.Texture;
   pathMat: THREE.Material;
   vorhofMat: THREE.Material;
@@ -431,6 +444,7 @@ export function buildOstseesonneCampground(
     vertexColors: true,
   });
   const treeTrunkMat = new THREE.MeshStandardMaterial({ color: 0x4b3828, roughness: 0.95 });
+  applySeaBreeze(treeCanopyMat, params.weather);
   const pipeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf0f4f7, roughness: 0.46 });
   const pingPongBlueMat = new THREE.MeshStandardMaterial({ color: 0x2b5f92, roughness: 0.55 });
   const firePostRedMat = new THREE.MeshStandardMaterial({ color: 0xc92622, roughness: 0.46 });
@@ -982,7 +996,7 @@ export function buildOstseesonneCampground(
   signGrp.rotation.y = Math.atan2(-4.8 - -1.8, 133.5 - 132.4);
   root.add(signGrp);
 
-  // 8. Windbreak trees & hedges (strictly outside the Graben banks, plus inner spine at z = 83 & 91)
+  // 8. Windbreak trees outside the Graben banks and smaller trees among the pitches.
   const treeCoords: Array<[number, number, number]> = [];
   for (let u = -62; u <= 46; u += 10.5) {
     treeCoords.push([u, 156.5, 1.15 + (Math.abs(u * 13) % 7) * 0.08]); // Outer bank of SW Graben
@@ -996,21 +1010,27 @@ export function buildOstseesonneCampground(
   for (let z = 22; z <= 130; z += 14.0) {
     treeCoords.push([125.5, z, 1.1 + (z % 4) * 0.08]); // Outer bank of SE flank Graben
   }
-  // Inner hedge/tree spine along the central meadow & 111-120 border
   for (const [tu, tz, sc] of [
     [-32, 92, 0.85], [-14, 92, 0.90], [10, 92, 0.85], [32, 92, 0.95],
-    [45, 78, 0.90], [60, 79, 0.95], [82, 79, 1.0], [108, 79, 1.05],
     [-40, 44, 0.85], [-19, 34, 0.80], [34, 34, 0.85],
     [54, 38, 0.95],
-    [-33, 59, 1.25], [-21, 61, 1.18], [-9, 78, 1.15],
+    [-33, 59, 1.25], [-21, 61, 1.18],
     [3, 61, 1.14], [19, 63, 0.92], [42, 62, 1.22],
     [-33, 116, 1.25], [-21, 117, 1.35], [-9, 112, 1.05],
     [62, 93, 1.1], [88, 96, 1.24], [112, 112, 1.4],
   ] as const) {
     treeCoords.push([tu, tz, sc]);
   }
-  const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.26, 2.4, 6), treeTrunkMat, treeCoords.length);
-  const crownInst = new THREE.InstancedMesh(createCoastalCrown(2.15, 33).geometry, treeCanopyMat, treeCoords.length);
+  const crown = createCoastalCrown(2.15, 66);
+  const sprays = createWillowSprays();
+  params.shrubCrowns.push(crown, sprays);
+  const willowInst = new THREE.InstancedMesh(sprays.geometry, treeCanopyMat,
+    CAMPGROUND_TREE_ROW.filter(([, , , species]) => species === 'willow').length * 4);
+  let sprayIndex = 0;
+  const trunkInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.18, 0.26, 2.4, 7), treeTrunkMat,
+    treeCoords.length + CAMPGROUND_TREE_ROW.length * 5);
+  const crownInst = new THREE.InstancedMesh(crown.geometry, treeCanopyMat,
+    treeCoords.length + CAMPGROUND_TREE_ROW.length * 5);
   treeCoords.forEach(([tu, tz, sc], idx) => {
     dummy.position.set(tu, baseY + 1.1 * sc, tz);
     dummy.rotation.set(0, idx * 0.7, 0);
@@ -1024,12 +1044,74 @@ export function buildOstseesonneCampground(
     crownInst.setMatrixAt(idx, dummy.matrix);
     crownInst.setColorAt(idx, new THREE.Color().setRGB(1 + 0.26 * Math.sin(tu), 0.93 + 0.18 * Math.cos(tz), 0.96));
   });
-  for (const m of [trunkInst, crownInst]) {
+  const trees = makeRandom(782);
+  let treeIndex = treeCoords.length;
+  for (const [u, z, h, species] of CAMPGROUND_TREE_ROW) {
+    const willow = species === 'willow';
+    const fork = h * (willow ? 0.28 : 0.38);
+    const azimuth = trees() * Math.PI * 2;
+    const hue = willow ? 0.22 : 0.28;
+    for (let b = 0; b < 5; b++) {
+      const angle = azimuth + b * 1.55 + trees() * 0.3;
+      const spread = b === 0 ? 0 : h * (willow ? 0.29 : 0.155) * (0.86 + 0.26 * trees());
+      const dx = Math.sin(angle) * spread;
+      const dz = Math.cos(angle) * spread;
+      const y = b === 0 ? h * 0.71 : h * ((willow ? 0.56 : 0.48) + trees() * 0.13);
+      const from = b === 0 ? -0.1 : fork - 0.3;
+      const branch = new THREE.Vector3(dx, y - from, dz);
+      const thickness = b === 0 ? h * 0.13 : 0.52 + trees() * 0.25;
+      dummy.position.set(u + dx / 2, baseY + (from + y) / 2, z + dz / 2);
+      dummy.scale.set(thickness, branch.length() / 2.4, thickness);
+      dummy.quaternion.setFromUnitVectors(yAxis, branch.normalize());
+      dummy.updateMatrix();
+      trunkInst.setMatrixAt(treeIndex, dummy.matrix);
+
+      const radius = h * (willow ? 0.115 : 0.092);
+      dummy.position.set(u + dx, baseY + y, z + dz);
+      dummy.rotation.set(0, angle, 0);
+      dummy.scale.set(radius, h * (willow && b ? 0.105 : 0.136), radius * (0.85 + trees() * 0.25));
+      dummy.updateMatrix();
+      crownInst.setMatrixAt(treeIndex, dummy.matrix);
+      crownInst.setColorAt(treeIndex++, cTmp.setHSL(hue + trees() * 0.025, willow ? 0.24 : 0.37,
+        (willow ? 0.77 : 0.58) + 0.11 * trees()).multiplyScalar(willow ? 1.68 : 1.24));
+      if (willow && b > 0) {
+        dummy.rotation.set(Math.PI, angle, 0, 'YXZ');
+        dummy.scale.setScalar(h / 9);
+        dummy.updateMatrix();
+        willowInst.setMatrixAt(sprayIndex, dummy.matrix);
+        willowInst.setColorAt(sprayIndex++, cTmp.setRGB(1.64, 1.49, 1.62));
+      }
+    }
+  }
+  for (const m of [trunkInst, crownInst, willowInst]) {
     m.instanceMatrix.needsUpdate = true;
     m.castShadow = true;
     m.receiveShadow = true;
     m.renderOrder = 2;
     root.add(m);
+  }
+
+  // Picnic tables on the open grass, including the meadow opposite Platz 162.
+  const picnic = new THREE.Group();
+  const plank = (x: number, y: number, z: number, w: number, h: number, depth: number, tilt = 0) => {
+    const board = new THREE.Mesh(new THREE.BoxGeometry(w, h, depth), timberDeckMat);
+    board.position.set(x, y, z);
+    board.rotation.x = tilt;
+    picnic.add(board);
+  };
+  for (let i = -2; i <= 2; i++) plank(0, 0.75, i * 0.16, 1.85, 0.055, 0.15);
+  for (const side of [-1, 1]) {
+    plank(0, 0.45, side * 0.71, 1.85, 0.06, 0.32);
+    plank(side * 0.65, 0.37, 0, 0.08, 0.1, 1.7);
+    for (const end of [-1, 1]) plank(side * 0.65, 0.35, end * 0.35, 0.085, 0.87, 0.12, -end * 0.53);
+  }
+  const seating = [[-25, 73, 0.26], [15, 61, -0.5], [40, 68, 0.16], [-15, 121, -0.17], [26, 31, 0.62]];
+  for (const part of mergeStaticMeshesByMaterial(picnic).children) {
+    if (!(part instanceof THREE.Mesh)) continue;
+    const tables = new THREE.InstancedMesh(part.geometry, part.material, seating.length);
+    seating.forEach(([u, z, yaw], i) => setInst(tables, i, u, baseY + 0.055, z, 0, 0, 0, yaw));
+    tables.castShadow = tables.receiveShadow = true;
+    root.add(tables);
   }
 
   // 9. Small Lageplan landmarks: red Feuerlöscher (FL) posts & blue utility pedestals

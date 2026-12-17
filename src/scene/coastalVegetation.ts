@@ -108,3 +108,40 @@ export function createCoastalCrown(radius: number, sprays: number) {
   geo.computeVertexNormals();
   return { geometry: geo, liteCount: indices.length };
 }
+
+// Local +Y points down from a willow bough so the free ends catch more wind than the roots.
+export function createWillowSprays() {
+  const rnd = makeRandom(531);
+  const positions: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  const detail: number[] = [];
+  for (let i = 0; i < 76; i++) {
+    const angle = i * 2.39996;
+    const x = Math.sin(angle);
+    const z = Math.cos(angle);
+    const length = 1.6 + rnd() * 1.8;
+    const extent = 0.84 + rnd() * 0.78;
+    const tint = 0.74 + 0.38 * rnd();
+    const layer = i % 3 === 0 ? indices : detail;
+    for (let j = 0; j <= 7; j++) {
+      const t = j / 7;
+      const r = 0.5 + extent * Math.sin(1.78 * t);
+      const w = (0.06 + rnd() * 0.18) * (1 - t * t);
+      const light = tint * (1.1 - 0.4 * t);
+      const v = positions.length / 3;
+      for (const side of [-1, 1]) {
+        const across = side * w + 0.06 * Math.sin(j * 2 + angle);
+        positions.push(x * r + z * across, length * t ** 1.4, z * r - x * across);
+        colors.push(light, light, light * 0.84);
+      }
+      if (j > 0) layer.push(v - 2, v - 1, v, v, v - 1, v + 1);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.setIndex(indices.concat(detail));
+  geometry.computeVertexNormals();
+  return { geometry, liteCount: indices.length };
+}

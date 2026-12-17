@@ -88,6 +88,7 @@ import {
   CAMPGROUND_GRABEN_SEGMENTS,
   CAMPGROUND_GRABEN_WATER_Y,
   CAMPGROUND_ROADS,
+  CAMPGROUND_TREE_ROW,
   CAMPGROUND_ZONES,
   DAUERSTELLPLATZ_PITCHES,
   OSTSEESONNE_PLATZ_162_LOCAL,
@@ -1806,18 +1807,40 @@ test('Gelting northern landing corridor stays monotonic along coastline past Fal
   assert.ok(camUpIdx > 0 && geltingUpIdx > camUpIdx && solarVisIdx > camUpIdx, 'main.ts must step cameraCtrl before toggling solarRoot / updating geltingDikeScene');
 });
 
-test('Campingplatz Ostseesonne motorhomes include 3 variants in dike-front & deeper rows facing the Ostsee', () => {
-  assert.ok(OSTSEESONNE_MOTORHOMES.length >= 14);
+test('Campingplatz Ostseesonne leaves open bays on the dike and inland meadows', () => {
+  assert.ok(OSTSEESONNE_MOTORHOMES.length <= 12);
   const variants = new Set(OSTSEESONNE_MOTORHOMES.map((m) => m.variant));
   assert.deepEqual(variants, new Set(['semi-integrated', 'alcove', 'campervan']));
 
   const frontRow = OSTSEESONNE_MOTORHOMES.filter((m) => m.z >= 16 && m.z <= 22);
   const backRows = OSTSEESONNE_MOTORHOMES.filter((m) => m.z >= 30);
-  assert.ok(frontRow.length >= 6, `Expected >=6 front-row motorhomes behind dike, got ${frontRow.length}`);
-  assert.ok(backRows.length >= 6, `Expected >=6 deeper-row motorhomes, got ${backRows.length}`);
+  assert.ok(frontRow.length >= 2 && frontRow.length <= 4);
+  assert.ok(backRows.length >= 4);
 
   for (const m of OSTSEESONNE_MOTORHOMES) {
     assert.ok(Math.abs(m.yawRad) <= 0.15, `Motorhome windshield should face -Z Ostsee, got yawRad=${m.yawRad}`);
+  }
+});
+
+function distToSeg(px: number, pz: number, s: { u0: number; z0: number; u1: number; z1: number }) {
+  const du = s.u1 - s.u0;
+  const dz = s.z1 - s.z0;
+  const t = THREE.MathUtils.clamp(((px - s.u0) * du + (pz - s.z0) * dz) / (du * du + dz * dz), 0, 1);
+  return Math.hypot(px - (s.u0 + t * du), pz - (s.z0 + t * dz));
+}
+
+test('Campingplatz Ostseesonne: the alder and willow row crosses the meadows without blocking lanes or pitches', () => {
+  const row = CAMPGROUND_TREE_ROW;
+  assert.deepEqual(new Set(row.map(t => t[3])), new Set(['alder', 'willow']));
+  assert.ok(row[0][0] < -35 && row[row.length - 1][0] > 100);
+  for (const [i, [u, z]] of row.entries()) {
+    if (i) assert.ok(Math.hypot(u - row[i - 1][0], z - row[i - 1][1]) < 14);
+    for (const r of CAMPGROUND_ROADS) {
+      assert.ok(distToSeg(u, z, r) > r.widthM / 2 + 0.9, `${u},${z}: ${r.id}`);
+    }
+    for (const p of [...DAUERSTELLPLATZ_PITCHES, ...OSTSEESONNE_MOTORHOMES]) {
+      assert.ok(Math.hypot(u - p.u, z - p.z) > 5, `Tree at ${u},${z} crowds pitch at ${p.u},${p.z}`);
+    }
   }
 });
 
@@ -2132,6 +2155,8 @@ test('Gelting visitors animate locally, scale down on Quest and leave at night',
   assert.ok(batches.some((mesh, i) => mesh.instanceMatrix.array.some((v, j) => v !== initial[i][j])));
   visitors.update(2.2, -40, 0, true, 1);
   assert.ok(triangles() > 0 && triangles() < full);
+  visitors.update(60, 75, 0, false, 1);
+  assert.equal(triangles(), 0, 'The footpath east of the café should be free of walkers');
   visitors.update(2.2, 300, 0, false, 1);
   assert.equal(triangles(), 0);
   visitors.update(2.2, -40, 0, false, 0);
@@ -3209,11 +3234,7 @@ test('Campingplatz Ostseesonne structure: Wege, Wiesen vs Dauerstellplätze, San
   const mainRoads = CAMPGROUND_ROADS.filter((r) => r.surface !== 'spur');
   for (const pitch of DAUERSTELLPLATZ_PITCHES) {
     for (const seg of mainRoads) {
-      const du = seg.u1 - seg.u0;
-      const dz = seg.z1 - seg.z0;
-      const lenSq = du * du + dz * dz;
-      const t = Math.max(0, Math.min(1, ((pitch.u - seg.u0) * du + (pitch.z - seg.z0) * dz) / lenSq));
-      const d = Math.hypot(pitch.u - (seg.u0 + t * du), pitch.z - (seg.z0 + t * dz));
+      const d = distToSeg(pitch.u, pitch.z, seg);
       assert.ok(d >= 4.0, `Pitch ${pitch.id} (${pitch.u}, ${pitch.z}) too close (${d.toFixed(1)} m) to road ${seg.id}`);
     }
     for (const rv of OSTSEESONNE_MOTORHOMES) {
@@ -3255,12 +3276,6 @@ test('Campingplatz Ostseesonne structure: Wege, Wiesen vs Dauerstellplätze, San
     'Expected culvert crossings at Wertstoffhof and Wilde Wiese'
   );
 
-  const distToSeg = (px: number, pz: number, s: { u0: number; z0: number; u1: number; z1: number }) => {
-    const du = s.u1 - s.u0;
-    const dz = s.z1 - s.z0;
-    const t = Math.max(0, Math.min(1, ((px - s.u0) * du + (pz - s.z0) * dz) / (du * du + dz * dz)));
-    return Math.hypot(px - (s.u0 + t * du), pz - (s.z0 + t * dz));
-  };
   for (const pitch of DAUERSTELLPLATZ_PITCHES) {
     for (const seg of CAMPGROUND_GRABEN_SEGMENTS) {
       const d = distToSeg(pitch.u, pitch.z, seg);

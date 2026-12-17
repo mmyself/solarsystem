@@ -1083,14 +1083,24 @@ function createPiebaldDachshundTexture(): THREE.CanvasTexture {
   ctx.fill();
 
   // Crisp piebald ticking dots on the white areas
-  for (let i = 0; i < 42; i++) {
+  for (let i = 0; i < 32; i++) {
     const x = rnd() * 256;
     const y = rnd() * 256;
-    const r = 2.0 + rnd() * 4.5;
+    const r = 0.7 + rnd() ** 2 * 3.8;
     ctx.fillStyle = rnd() < 0.8 ? 'rgba(28, 30, 34, 0.85)' : 'rgba(196, 133, 68, 0.8)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
+  }
+  ctx.lineWidth = 0.55;
+  for (let i = 0; i < 12500; i++) {
+    const x = rnd() * 256;
+    const y = rnd() * 256;
+    ctx.strokeStyle = rnd() < 0.46 ? 'rgba(255,240,210,0.16)' : 'rgba(32,24,16,0.16)';
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + 1.6 * Math.sin(x * Math.PI / 128) + rnd() - 0.5, y + 2 + rnd() * 4);
+    ctx.stroke();
   }
 
   const tex = new THREE.CanvasTexture(c);
@@ -2073,14 +2083,12 @@ export class GeltingDikeScene {
   private dachshund: {
     root: THREE.Group;
     bodyPivot: THREE.Group;
+    neckPivot: THREE.Group;
     headPivot: THREE.Group;
     leftEarPivot: THREE.Group;
     rightEarPivot: THREE.Group;
     tailPivot: THREE.Group;
-    flLegPivot: THREE.Group;
-    frLegPivot: THREE.Group;
-    blLegPivot: THREE.Group;
-    brLegPivot: THREE.Group;
+    legs: ((phase: number, activity: number) => void)[];
     curU: number;
     curZ: number;
     targetU: number;
@@ -2850,6 +2858,8 @@ export class GeltingDikeScene {
     this.coastGroup.add(buildMotorhomeFleet(this.windowMat, this.solidMaterials));
     this.coastGroup.add(
       buildOstseesonneCampground({
+        weather: this.weather,
+        shrubCrowns: this.shrubCrowns,
         grassMap: grass,
         pathMat: this.pathMat,
         vorhofMat: this.vorhofMat,
@@ -5595,8 +5605,8 @@ export class GeltingDikeScene {
       roughness: 0.78,
     });
     const blackCoatMat = new THREE.MeshStandardMaterial({
-      color: 0x1b1d22,
-      roughness: 0.72,
+      color: 0x303033,
+      roughness: 0.64,
     });
     const whiteCoatMat = new THREE.MeshStandardMaterial({
       color: 0xf3f1ea,
@@ -5625,114 +5635,128 @@ export class GeltingDikeScene {
     );
 
     const root = new THREE.Group();
-    root.scale.setScalar(0.88);
+    root.scale.setScalar(0.97);
 
     const bodyPivot = new THREE.Group();
-    bodyPivot.position.set(0, 0.115, 0);
+    bodyPivot.position.set(0, 0.134, 0);
 
-    // Slimmer, athletic elongated Dachshund torso with black-and-white Piebald markings
-    const torsoGeo = new THREE.CapsuleGeometry(0.060, 0.27, 8, 14);
-    torsoGeo.rotateX(Math.PI * 0.5);
-    const torso = new THREE.Mesh(torsoGeo, piebaldBodyMat);
-    torso.scale.set(0.84, 0.92, 1.0);
-    torso.castShadow = true;
-    torso.renderOrder = 3;
+    // Elliptical sections along the spine: rounded rump, tucked waist and deep breastbone.
+    const profile = (sections: [z: number, width: number, height: number, lift: number][]) => {
+      const geo = new THREE.LatheGeometry(sections.map(([z, w]) => new THREE.Vector2(w, z)), 24);
+      geo.rotateX(Math.PI / 2);
+      const pos = geo.getAttribute('position');
+      for (let i = 0; i < pos.count; i++) {
+        const [, width, height, lift] = sections[i % sections.length];
+        pos.setY(i, pos.getY(i) * height / width + lift);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    };
+    const torso = new THREE.Mesh(profile([
+      [-0.202, 0.001, 0.001, 0.009], [-0.192, 0.036, 0.041, 0.007],
+      [-0.168, 0.055, 0.059, 0.004], [-0.13, 0.058, 0.062, 0],
+      [-0.083, 0.05, 0.054, 0.006], [-0.04, 0.049, 0.055, 0.004],
+      [0.026, 0.058, 0.065, -0.003], [0.09, 0.065, 0.075, -0.009],
+      [0.135, 0.063, 0.079, -0.005], [0.174, 0.052, 0.067, 0.006],
+      [0.197, 0.038, 0.044, 0.011], [0.209, 0.001, 0.001, 0.015],
+    ]), piebaldBodyMat);
 
     // Trim white Vorbrust chest keel
     const chestKeel = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 10), whiteCoatMat);
     chestKeel.scale.set(0.84, 0.92, 1.08);
     chestKeel.position.set(0, -0.006, 0.155);
-    chestKeel.castShadow = true;
-    chestKeel.renderOrder = 3;
 
-    // Slim red leather collar
-    const collar = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.0085, 8, 16), collarMat);
-    collar.position.set(0, 0.036, 0.182);
-    collar.rotation.x = Math.PI * 0.42;
-    collar.renderOrder = 3;
-    bodyPivot.add(torso, chestKeel, collar);
+    const neckPivot = new THREE.Group();
+    neckPivot.position.set(0, 0.016, 0.14);
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.039, 0.058, 0.112, 18), whiteCoatMat);
+    neck.position.set(0, 0.04, 0.035);
+    neck.rotation.x = 0.73;
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.051, 0.018, 20), collarMat);
+    collar.position.set(0, 0.049, 0.044);
+    collar.rotation.x = neck.rotation.x;
+    neckPivot.add(neck, collar);
+    bodyPivot.add(torso, chestKeel, neckPivot);
 
-    // 4 delicate, slender Dachshund legs + dainty paws
-    const legGeo = new THREE.CylinderGeometry(0.015, 0.013, 0.092, 8);
-    const pawGeo = new THREE.SphereGeometry(0.018, 8, 6);
-    pawGeo.scale(0.95, 0.62, 1.3);
-
-    const makeLeg = (px: number, pz: number, blackLegPatch: boolean): THREE.Group => {
+    const thighGeo = new THREE.SphereGeometry(1, 12, 9);
+    const shinGeo = new THREE.CylinderGeometry(0.018, 0.013, 0.068, 10);
+    const pawGeo = new THREE.SphereGeometry(0.019, 12, 8);
+    pawGeo.scale(0.95, 0.68, 1.42);
+    const makeLeg = (px: number, pz: number, blackLegPatch: boolean) => {
+      const front = pz > 0;
       const lp = new THREE.Group();
-      lp.position.set(px, 0.095, pz);
-      const leg = new THREE.Mesh(legGeo, blackLegPatch ? blackCoatMat : whiteCoatMat);
-      leg.position.set(0, -0.046, 0);
-      leg.castShadow = true;
-      leg.renderOrder = 3;
+      lp.position.set(px, 0.117, pz);
+      const thigh = new THREE.Mesh(thighGeo, blackLegPatch ? blackCoatMat : whiteCoatMat);
+      thigh.scale.set(0.026, 0.056, front ? 0.029 : 0.043);
+      thigh.position.y = -0.018;
+      const knee = new THREE.Group();
+      knee.position.y = -0.062;
+      const shin = new THREE.Mesh(shinGeo, whiteCoatMat);
+      shin.position.y = -0.031;
       const paw = new THREE.Mesh(pawGeo, whiteCoatMat);
-      paw.position.set(0, -0.090, 0.009);
-      paw.renderOrder = 3;
-      lp.add(leg, paw);
-      root.add(lp);
-      return lp;
+      knee.add(shin);
+      lp.add(thigh, knee);
+      root.add(lp, paw);
+      return (phase: number, activity: number) => {
+        const forward = 0.05 * activity * Math.cos(phase);
+        const lift = 0.026 * activity * Math.max(0, -Math.sin(phase));
+        const down = 0.104 - lift;
+        const bend = Math.acos(Math.min(1, Math.hypot(down, forward) / 0.124)) * (front ? 1 : -1);
+        lp.rotation.x = -Math.atan2(forward, down) + bend;
+        knee.rotation.x = -2 * bend;
+        paw.position.set(px, 0.013 + lift, pz + forward + 0.009);
+        paw.rotation.x = lift * 7;
+      };
     };
-    const flLegPivot = makeLeg(0.038, 0.130, true);
-    const frLegPivot = makeLeg(-0.038, 0.130, false);
-    const blLegPivot = makeLeg(0.038, -0.140, false);
-    const brLegPivot = makeLeg(-0.038, -0.140, true);
+    const legs = [
+      makeLeg(0.038, 0.13, true), makeLeg(-0.038, 0.13, false),
+      makeLeg(0.038, -0.14, false), makeLeg(-0.038, -0.14, true),
+    ];
 
-    // Refined delicate head with sleek cranium, tapered snout, white muzzle, tan points & slender floppy ears
-    const headPivot = new THREE.Group();
-    headPivot.position.set(0, 0.052, 0.200);
-
-    const skull = new THREE.Mesh(new THREE.SphereGeometry(0.054, 12, 10), blackCoatMat);
-    skull.scale.set(0.90, 0.94, 1.08);
-    skull.castShadow = true;
-    skull.renderOrder = 3;
-
-    const snoutGeo = new THREE.CylinderGeometry(0.020, 0.035, 0.115, 10);
-    snoutGeo.rotateX(Math.PI * 0.5);
-    const snout = new THREE.Mesh(snoutGeo, blackCoatMat);
-    snout.position.set(0, -0.012, 0.065);
-    snout.castShadow = true;
-    snout.renderOrder = 3;
-
-    const chinWhite = new THREE.Mesh(new THREE.SphereGeometry(0.021, 8, 8), whiteCoatMat);
-    chinWhite.scale.set(0.95, 0.62, 1.4);
-    chinWhite.position.set(0, -0.025, 0.067);
-    chinWhite.renderOrder = 3;
-
-    const nose = new THREE.Mesh(new THREE.SphereGeometry(0.013, 8, 8), noseEyeMat);
-    nose.position.set(0, -0.007, 0.124);
-    nose.renderOrder = 3;
-
-    const browGeo = new THREE.SphereGeometry(0.009, 6, 6);
-    const cheekGeo = new THREE.SphereGeometry(0.014, 6, 6);
-    const eyeGeo = new THREE.SphereGeometry(0.0075, 6, 6);
+    const face = new THREE.Group();
+    face.add(new THREE.Mesh(profile([
+      [-0.058, 0.001, 0.001, 0], [-0.048, 0.034, 0.038, 0.006],
+      [-0.021, 0.05, 0.052, 0.007], [0.009, 0.049, 0.051, 0.004],
+      [0.033, 0.042, 0.04, -0.003], [0.053, 0.033, 0.028, -0.012],
+      [0.092, 0.025, 0.023, -0.016], [0.119, 0.021, 0.019, -0.015],
+      [0.127, 0.001, 0.001, -0.015],
+    ]), blackCoatMat));
+    const round = new THREE.SphereGeometry(1, 14, 10);
+    const feature = (mat: THREE.Material, x: number, y: number, z: number, w: number, h: number, depth: number) => {
+      const mesh = new THREE.Mesh(round, mat);
+      mesh.position.set(x, y, z);
+      mesh.scale.set(w, h, depth);
+      face.add(mesh);
+      return mesh;
+    };
+    feature(whiteCoatMat, 0, -0.036, 0.065, 0.023, 0.012, 0.05);
+    feature(noseEyeMat, 0, -0.007, 0.125, 0.019, 0.013, 0.013);
     for (const side of [-1, 1] as const) {
-      const brow = new THREE.Mesh(browGeo, tanCoatMat);
-      brow.position.set(side * 0.018, 0.028, 0.044);
-      brow.renderOrder = 3;
-      const cheek = new THREE.Mesh(cheekGeo, tanCoatMat);
-      cheek.position.set(side * 0.031, -0.014, 0.038);
-      cheek.renderOrder = 3;
-      const eye = new THREE.Mesh(eyeGeo, noseEyeMat);
-      eye.position.set(side * 0.025, 0.013, 0.046);
-      eye.renderOrder = 3;
-      headPivot.add(brow, cheek, eye);
+      feature(tanCoatMat, side * 0.024, 0.027, 0.033, 0.011, 0.005, 0.009).rotation.z = -side * 0.36;
+      feature(tanCoatMat, side * 0.025, -0.024, 0.056, 0.01, 0.011, 0.05).rotation.y = -side * 0.22;
+      feature(blackCoatMat, side * 0.02, -0.033, 0.078, 0.004, 0.002, 0.038).rotation.y = -side * 0.18;
+      feature(noseEyeMat, side * 0.033, 0.01, 0.039, 0.008, 0.0085, 0.009);
+      feature(whiteCoatMat, side * 0.036, 0.013, 0.0465, 0.0016, 0.0016, 0.0016);
     }
+    const headPivot = mergeStaticMeshesByMaterial(face);
+    headPivot.position.set(0, 0.084, 0.075);
+    neckPivot.add(headPivot);
 
-    const earGeo = new THREE.SphereGeometry(0.038, 10, 8);
-    earGeo.scale(0.32, 1.44, 0.86);
+    const earGeo = profile([
+      [-0.01, 0.004, 0.01, 0], [0.006, 0.014, 0.03, 0],
+      [0.043, 0.013, 0.038, 0.009], [0.083, 0.009, 0.032, 0.016],
+      [0.104, 0.006, 0.018, 0.013], [0.11, 0.001, 0.001, 0.01],
+    ]).rotateX(Math.PI / 2);
     const earTipGeo = new THREE.SphereGeometry(0.014, 6, 6);
     earTipGeo.scale(0.48, 0.85, 0.88);
     const makeEar = (side: -1 | 1, whiteTip: boolean): THREE.Group => {
       const ep = new THREE.Group();
       ep.position.set(side * 0.045, 0.020, 0.004);
       const lobe = new THREE.Mesh(earGeo, blackCoatMat);
-      lobe.position.set(0, -0.046, -0.005);
-      lobe.castShadow = true;
-      lobe.renderOrder = 3;
+      lobe.rotation.y = -side * 0.2;
       ep.add(lobe);
       if (whiteTip) {
         const tip = new THREE.Mesh(earTipGeo, whiteCoatMat);
-        tip.position.set(0, -0.090, -0.005);
-        tip.renderOrder = 3;
+        tip.position.set(-0.002, -0.102, 0.012);
         ep.add(tip);
       }
       headPivot.add(ep);
@@ -5740,22 +5764,37 @@ export class GeltingDikeScene {
     };
     const leftEarPivot = makeEar(1, true);
     const rightEarPivot = makeEar(-1, false);
-    headPivot.add(skull, snout, chinWhite, nose);
 
     // Slender tapered wagging tail with white Piebald flag tip
     const tailPivot = new THREE.Group();
-    tailPivot.position.set(0, 0.026, -0.200);
-    const tailBase = new THREE.Mesh(new THREE.CylinderGeometry(0.0075, 0.016, 0.125, 8), blackCoatMat);
-    tailBase.position.set(0, 0.060, 0);
-    tailBase.castShadow = true;
-    tailBase.renderOrder = 3;
-    const tailTip = new THREE.Mesh(new THREE.ConeGeometry(0.009, 0.058, 8), whiteCoatMat);
-    tailTip.position.set(0, 0.148, 0);
-    tailTip.renderOrder = 3;
+    tailPivot.position.set(0, 0.032, -0.182);
+    const tailBase = new THREE.Mesh(profile([
+      [0, 0.016, 0.016, 0], [0.04, 0.013, 0.013, 0.008],
+      [0.09, 0.01, 0.01, 0.008], [0.135, 0.007, 0.007, -0.008],
+    ]).rotateX(-Math.PI / 2), blackCoatMat);
+    const tailTip = new THREE.Mesh(new THREE.ConeGeometry(0.0075, 0.06, 10), whiteCoatMat);
+    tailTip.position.set(0, 0.158, 0.022);
+    tailTip.rotation.x = 0.52;
     tailPivot.add(tailBase, tailTip);
 
-    bodyPivot.add(headPivot, tailPivot);
+    bodyPivot.add(tailPivot);
     root.add(bodyPivot);
+    root.traverse(part => {
+      if (part instanceof THREE.Mesh) {
+        part.castShadow = part.receiveShadow = true;
+        part.renderOrder = 3;
+      }
+    });
+    // The coast's shadow map cannot resolve centimetre-sized paws, especially in XR.
+    const contact = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.42, 0.94),
+      new THREE.MeshBasicMaterial({
+        color: 0x140e09, map: createSoftGlowTexture(), transparent: true, opacity: 0.55, depthWrite: false,
+      })
+    );
+    contact.rotation.x = -Math.PI / 2;
+    contact.position.y = 0.002;
+    root.add(contact);
 
     const startU = GELTING_DACHSHUND_ZONE.homeU;
     const startZ = GELTING_DACHSHUND_ZONE.homeZ;
@@ -5769,14 +5808,12 @@ export class GeltingDikeScene {
     this.dachshund = {
       root,
       bodyPivot,
+      neckPivot,
       headPivot,
       leftEarPivot,
       rightEarPivot,
       tailPivot,
-      flLegPivot,
-      frLegPivot,
-      blLegPivot,
-      brLegPivot,
+      legs,
       curU: startU,
       curZ: startZ,
       targetU,
@@ -7689,7 +7726,7 @@ export class GeltingDikeScene {
           }
         }
 
-        const yGround = promenadeHeightM(d.curU, d.curZ) + 0.005;
+        const yGround = promenadeHeightM(d.curU, d.curZ);
         const duSlope =
           (sampleGeltingWalkHeightM(d.curU + 0.15, d.curZ) -
             sampleGeltingWalkHeightM(d.curU - 0.15, d.curZ)) /
@@ -7715,48 +7752,43 @@ export class GeltingDikeScene {
         const runActivity = d.gait;
         const gallop = THREE.MathUtils.smoothstep(speed, 2.9, 5.2);
         d.stridePhase += moved * Math.PI * 2 / (0.34 + speed * 0.135);
-        const stride = 0.56 * runActivity;
-        const fore = Math.sin(d.stridePhase) * stride;
-        const hind = Math.sin(d.stridePhase + Math.PI * (1 - gallop * 0.22)) * stride;
         const lag = Math.PI - gallop * 2.5;
-        d.flLegPivot.rotation.x = fore;
-        d.frLegPivot.rotation.x = Math.sin(d.stridePhase + lag) * stride;
-        d.blLegPivot.rotation.x = hind;
-        d.brLegPivot.rotation.x = Math.sin(d.stridePhase + lag + Math.PI * (1 - gallop * 0.22)) * stride;
+        const hind = d.stridePhase + Math.PI * (1 - gallop * 0.22);
+        d.legs[0](d.stridePhase, runActivity);
+        d.legs[1](d.stridePhase + lag, runActivity);
+        d.legs[2](hind, runActivity);
+        d.legs[3](hind + lag, runActivity);
         const breath = Math.sin(elapsedSec * 3.4) * 0.002 * (1 - Math.min(1, runActivity));
-        d.bodyPivot.position.y = 0.115 + breath + Math.abs(fore) * 0.022;
-        d.bodyPivot.rotation.x = (0.042 * Math.cos(d.stridePhase * 2) + 0.075 * fore * gallop) * runActivity;
+        d.bodyPivot.position.y = 0.134 + breath + Math.abs(Math.sin(d.stridePhase)) * 0.009 * runActivity;
+        d.bodyPivot.rotation.x = (0.026 * Math.cos(d.stridePhase * 2) + 0.062 * Math.sin(d.stridePhase) * gallop) * runActivity;
 
-        // Flowing ears when running vs calm drape when sniffing or looking up
+        const happyPause = d.state === 'greeting' || (d.state === 'companion' && !d.companionMoving);
+        const sniff = d.state === 'sniffing';
+        const nod = sniff ? 0.9 + 0.04 * Math.sin(elapsedSec * 13) : happyPause ? -0.14 : 0;
+        d.neckPivot.rotation.x = THREE.MathUtils.damp(d.neckPivot.rotation.x, nod, 8, ploverDt);
+        const pitch = sniff ? 1.02 : happyPause ? -0.48 : -0.06 + Math.sin(d.stridePhase * 2) * 0.035;
+        const look = sniff ? Math.sin(elapsedSec * 4.2) * 0.28 : happyPause ? Math.sin(elapsedSec * 1.4) * 0.18 : 0;
+        d.headPivot.rotation.set(
+          THREE.MathUtils.damp(d.headPivot.rotation.x, pitch - nod, 8, ploverDt),
+          THREE.MathUtils.damp(d.headPivot.rotation.y, look, 9, ploverDt),
+          THREE.MathUtils.damp(d.headPivot.rotation.z, happyPause ? 0.18 * Math.sin(elapsedSec * 2.5) : 0, 7, ploverDt)
+        );
+
+        // Keep the ears hanging as the head dips, sweeping back as speed increases.
         const earBounce = Math.sin(d.stridePhase * 2.0 - 0.5) * 0.18 * runActivity;
-        const earFlare =
-          d.state === 'sniffing' ? 0.08 : 0.16 + 0.52 * Math.min(1, runActivity) + earBounce;
-        const earSweepBack =
-          d.state === 'sniffing'
-            ? 0.25
-            : -0.48 * Math.min(1, runActivity);
+        const earFlare = 0.15 + 0.34 * runActivity + earBounce;
+        const earSweepBack = 0.25 + 0.48 * runActivity - d.headPivot.rotation.x - d.neckPivot.rotation.x;
         d.leftEarPivot.rotation.set(earSweepBack, 0, earFlare);
         d.rightEarPivot.rotation.set(earSweepBack, 0, -earFlare);
 
         // Relaxed natural tail wagging (happy fast wag when greeting or pausing beside walker)
-        const happyPause = d.state === 'greeting' || (d.state === 'companion' && !d.companionMoving);
-        const wagHz = happyPause ? 6.0 : isMoving ? 4.6 : 2.8;
+        const wagHz = happyPause ? 4.2 : isMoving ? 3.2 : 1.6;
         const wagAmp = happyPause ? 0.54 : isMoving ? 0.36 : 0.22;
         d.tailPhase += ploverDt * wagHz * Math.PI * 2;
         d.tailPivot.rotation.set(
-          -0.68 + 0.12 * Math.min(1, runActivity),
-          0,
-          Math.sin(d.tailPhase) * wagAmp
+          THREE.MathUtils.damp(d.tailPivot.rotation.x, happyPause ? -0.94 : sniff ? -1.62 : -1.28, 7, ploverDt),
+          Math.sin(d.tailPhase) * wagAmp, 0, 'YXZ'
         );
-
-        // Expressive head posture
-        if (happyPause) {
-          d.headPivot.rotation.set(-0.22, Math.sin(elapsedSec * 1.4) * 0.18, 0.16 * Math.sin(elapsedSec * 2.5));
-        } else if (d.state === 'sniffing') {
-          d.headPivot.rotation.set(0.86 + 0.10 * Math.sin(elapsedSec * 13), Math.sin(elapsedSec * 4.2) * 0.28, 0);
-        } else {
-          d.headPivot.rotation.set(-0.06 + Math.sin(d.stridePhase * 2.0) * 0.025, 0, 0);
-        }
       }
 
       // 2h-a. Animate Baltic harbor porpoises (Schweinswale): calm submerged dives + subtle dorsal surfacing rolls
