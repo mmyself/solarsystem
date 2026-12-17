@@ -162,6 +162,7 @@ import {
 } from '../src/scene/geltingDikeScene.ts';
 import { createGeltingVisitors, promenadePose } from '../src/scene/geltingVisitors.ts';
 import { CoastalWeather } from '../src/scene/coastalWeather.ts';
+import { animatePondSplash, createLilyPad, createPadLayers, createPondSpray } from '../src/scene/pondDetails.ts';
 import { createBalticGeometry } from '../src/shaders/balticSea.ts';
 import { INTERSTELLAR_LANDMARKS, computeSolBeaconVisuals } from '../src/scene/interstellarScene.ts';
 import { MARS_ROVER_SITES } from '../src/scene/marsRoverLayer.ts';
@@ -2161,6 +2162,35 @@ test('Gelting visitors animate locally, scale down on Quest and leave at night',
   assert.equal(triangles(), 0);
   visitors.update(2.2, -40, 0, false, 0);
   assert.equal(visitors.group.visible, false);
+});
+
+test('Curled lily pads clear the water and overlapping neighbours without lifting the whole bed', () => {
+  const pad = createLilyPad();
+  pad.computeBoundingBox();
+  const { min, max } = pad.boundingBox!;
+  const height = createPadLayers();
+  const first = height(0, 0, 0.34);
+  const second = height(0.4, 0, 0.34);
+  const third = height(0.8, 0, 0.34);
+  assert.ok(first + min.y > 0);
+  assert.ok(first + max.y + 0.001 < second + min.y);
+  assert.equal(third, first);
+});
+
+test('Pond impacts leave a spreading wave after the drops fall and clear it when finished', () => {
+  const spray = createPondSpray();
+  const ripple = new THREE.Vector3();
+  spray.position.set(161, -3.43, 17);
+  for (const fish of [true, false]) {
+    animatePondSplash(spray, ripple, 0.21, 1, fish);
+    assert.ok(spray.visible);
+    assert.deepEqual([ripple.x, ripple.y], [161, 17]);
+    const initialRadius = ripple.z;
+    animatePondSplash(spray, ripple, 0.75, 1, fish);
+    assert.ok(!spray.visible && ripple.z > initialRadius);
+    assert.equal(animatePondSplash(spray, ripple, 1.5, 1, fish), -1);
+    assert.ok(ripple.z < 0);
+  }
 });
 
 test('Fish splash audio only plays when standing right at the pond and attenuates smoothly', () => {

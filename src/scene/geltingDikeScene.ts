@@ -16,6 +16,7 @@ import {
 import { FISH_SPLASH_MAX_DIST_M, type CoastalListener } from '../audio/soundscape.ts';
 import { textureCache } from '../core/textureCache.ts';
 import { createBalticGeometry, createBalticSea } from '../shaders/balticSea.ts';
+import { createPondWater } from '../shaders/geltingPond.ts';
 import { coastalSunlight, createCoastalUniforms, createGeltingSky, type CoastalUniforms } from '../shaders/geltingSky.ts';
 import { buildMotorhomeFleet } from './motorhomeModels.ts';
 import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
@@ -27,6 +28,10 @@ import {
 import { buildGeltingBirkCorridor } from './geltingBirkCorridor.ts';
 import { applySeaBreeze, createCoastalCrown } from './coastalVegetation.ts';
 import { createGeltingVisitors } from './geltingVisitors.ts';
+import {
+  animatePondSplash, createFishBody, createFishTail, createHeronNeck, createHeronWing, createLilyHeart,
+  createLilyPad, createLilyVeins, createMarshLeaf, createPadLayers, createPondFlower, createPondShade, createPondSpray,
+} from './pondDetails.ts';
 import { addCoastalHaze, CoastalWeather, createCoastalRain } from './coastalWeather.ts';
 import { addPavilionTrim, addTerraceLighting, createInteriorLight, createTerracePavers, createWicker, createWindowGlass } from './coastalArchitecture.ts';
 import { fbm2D, makePerm, makeRandom } from './proceduralTextures.ts';
@@ -2004,7 +2009,8 @@ export class GeltingDikeScene {
   private auroraMesh!: THREE.Mesh;
   private seaMat!: THREE.ShaderMaterial;
   private seaPlane!: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
-  private pondWaterMat: THREE.ShaderMaterial | null = null;
+  private readonly heronRipple = new THREE.Vector3(0, 0, -1);
+  private readonly fishRipple = new THREE.Vector3(0, 0, -1);
   private distantCoastMat!: THREE.ShaderMaterial;
   private aeroeBeaconSprite!: THREE.Sprite;
   private aeroeBeaconMat!: THREE.SpriteMaterial;
@@ -2190,11 +2196,7 @@ export class GeltingDikeScene {
     rightOuterWing: THREE.Group;
     caughtFishPivot: THREE.Group;
     caughtFishTail: THREE.Group;
-    splashGroup: THREE.Group;
-    splashRing: THREE.Mesh;
-    splashRingMat: THREE.MeshBasicMaterial;
-    splashPlume: THREE.Group;
-    splashPlumeMat: THREE.MeshBasicMaterial;
+    splashGroup: ReturnType<typeof createPondSpray>;
     splashAgeSec: number;
     splashFired: boolean;
     firstApproachTriggered: boolean;
@@ -2237,11 +2239,7 @@ export class GeltingDikeScene {
   private pondFish: {
     root: THREE.Group;
     tailPivot: THREE.Group;
-    splashGroup: THREE.Group;
-    splashRing: THREE.Mesh;
-    splashRingMat: THREE.MeshBasicMaterial;
-    splashPlume: THREE.Group;
-    splashPlumeMat: THREE.MeshBasicMaterial;
+    splashGroup: ReturnType<typeof createPondSpray>;
     state: 'waiting' | 'leaping';
     timerSec: number;
     leapAgeSec: number;
@@ -3740,20 +3738,22 @@ export class GeltingDikeScene {
       1.0 + 0.08 * Math.sin(ang * 3.0 + 0.7) + 0.045 * Math.cos(ang * 5.0 - 0.4);
 
     // 1. Sculpted recessed pond basin with warm sandy-loam outer shoreline ("sand-lehmfarbenen Rand")
-    const radialSegs = 48;
+    const radialSegs = 144;
     const rings: readonly { rFrac: number; y: number; col: [number, number, number] }[] = [
       { rFrac: 0.0, y: -4.28, col: [0.16, 0.18, 0.12] },
       { rFrac: 0.72, y: -3.76, col: [0.28, 0.27, 0.18] },
-      { rFrac: 0.94, y: -3.48, col: [0.48, 0.40, 0.25] },
-      { rFrac: 1.03, y: -3.25, col: [0.66, 0.55, 0.38] },
-      { rFrac: 1.11, y: -3.32, col: [0.22, 0.29, 0.14] },
-      { rFrac: 1.24, y: -3.62, col: [0.06, 0.13, 0.05] },
+      { rFrac: 0.94, y: -3.48, col: [0.58, 0.29, 0.53] },
+      { rFrac: 0.975, y: -3.39, col: [1.72, 0.79, 1.3] },
+      { rFrac: 1.03, y: -3.25, col: [2.68, 1.43, 2.4] },
+      { rFrac: 1.11, y: -3.32, col: [1.3, 1.21, 0.79] },
+      { rFrac: 1.24, y: -3.62, col: [1.24, 1.06, 0.7] },
     ];
     const bPos: number[] = [];
     const bUv: number[] = [];
     const bCol: number[] = [];
     const bIdx: number[] = [];
 
+    const bankPerm = makePerm(2163);
     for (let r = 0; r < rings.length; r++) {
       const spec = rings[r];
       for (let j = 0; j <= radialSegs; j++) {
@@ -3762,10 +3762,12 @@ export class GeltingDikeScene {
         const rad = spec.rFrac * sc;
         const vx = pondU + Math.cos(ang) * rx * rad;
         const vz = pondZ + Math.sin(ang) * rz * rad;
-        const bankRipple = r === 3 ? Math.sin(ang * 7.0) * 0.032 : 0;
+        const mottling = fbm2D(vx / 8, vz / 8, bankPerm, 4, 5);
+        const bankRipple = r >= 2 && r <= 5 ? (mottling - 0.5) * (r === 4 ? 0.04 : 0.22) : 0;
         bPos.push(vx, spec.y + bankRipple, vz);
-        bUv.push((vx - pondU) * 0.24, (vz - pondZ) * 0.24);
-        bCol.push(spec.col[0], spec.col[1], spec.col[2]);
+        bUv.push(vx / 3.6, vz / 3.6);
+        const moss = THREE.MathUtils.smoothstep(mottling, 0.4, 0.63) * (1 - THREE.MathUtils.smoothstep(spec.rFrac, 1.03, 1.2));
+        bCol.push(spec.col[0] * (1 - 0.68 * moss), spec.col[1] * (1 - 0.36 * moss), spec.col[2] * (1 - 0.79 * moss));
       }
     }
     const stride = radialSegs + 1;
@@ -3780,23 +3782,6 @@ export class GeltingDikeScene {
       }
     }
 
-    const grainCanvas = document.createElement('canvas');
-    grainCanvas.width = 128;
-    grainCanvas.height = 128;
-    const gCtx = grainCanvas.getContext('2d')!;
-    const gRnd = makeRandom(88421);
-    gCtx.fillStyle = '#e8e4da';
-    gCtx.fillRect(0, 0, 128, 128);
-    for (let gi = 0; gi < 2600; gi++) {
-      const v = Math.floor(205 + gRnd() * 48);
-      gCtx.fillStyle = `rgb(${v}, ${Math.max(0, v - 4)}, ${Math.max(0, v - 12)})`;
-      gCtx.fillRect(gRnd() * 128, gRnd() * 128, 1 + gRnd() * 2.5, 1 + gRnd() * 2.5);
-    }
-    const shoreGrainTex = new THREE.CanvasTexture(grainCanvas);
-    shoreGrainTex.wrapS = THREE.RepeatWrapping;
-    shoreGrainTex.wrapT = THREE.RepeatWrapping;
-    shoreGrainTex.colorSpace = THREE.SRGBColorSpace;
-
     const basinGeo = new THREE.BufferGeometry();
     basinGeo.setAttribute('position', new THREE.Float32BufferAttribute(bPos, 3));
     basinGeo.setAttribute('uv', new THREE.Float32BufferAttribute(bUv, 2));
@@ -3805,7 +3790,9 @@ export class GeltingDikeScene {
     basinGeo.computeVertexNormals();
 
     const basinMat = new THREE.MeshStandardMaterial({
-      map: shoreGrainTex,
+      map: this.terrainMat.map,
+      bumpMap: this.terrainMat.bumpMap,
+      bumpScale: 0.026,
       vertexColors: true,
       roughness: 0.96,
     });
@@ -3815,13 +3802,13 @@ export class GeltingDikeScene {
     basinMesh.renderOrder = 2;
     this.coastGroup.add(basinMesh);
 
-    // 2. Brighter sky-reflecting pond water surface following the exact shoreline contour
+    // Extend the surface just under the bank so the shallow edge follows the uneven soil.
     const wPos: number[] = [pondU, waterY, pondZ];
     const wRadial: number[] = [0.0];
     const wIdx: number[] = [];
     for (let j = 0; j <= radialSegs; j++) {
       const ang = (j / radialSegs) * Math.PI * 2;
-      const sc = shorelineScale(ang) * 0.975;
+      const sc = shorelineScale(ang);
       wPos.push(pondU + Math.cos(ang) * rx * sc, waterY, pondZ + Math.sin(ang) * rz * sc);
       wRadial.push(1.0);
       if (j < radialSegs) {
@@ -3834,97 +3821,10 @@ export class GeltingDikeScene {
     waterGeo.setIndex(wIdx);
     waterGeo.computeVertexNormals();
 
-    this.pondWaterMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uOpacity: { value: 1.0 },
-        uSunDirLocal: { value: new THREE.Vector3(0, -0.5, 0.86) },
-        uMoonDirLocal: { value: new THREE.Vector3(0.4, 0.3, -0.8) },
-        uViewerCoastPos: { value: new THREE.Vector3(SE_TRAMPELPFAD_BENCH_LOCAL.benchU, -0.4, 5.4) },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        attribute float aRadialFrac;
-        varying vec3 vCoastPos;
-        varying float vRadialFrac;
-        void main() {
-          vCoastPos = position;
-          vRadialFrac = aRadialFrac;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uTime;
-        uniform float uOpacity;
-        uniform vec3 uSunDirLocal;
-        uniform vec3 uMoonDirLocal;
-        uniform vec3 uViewerCoastPos;
-        varying vec3 vCoastPos;
-        varying float vRadialFrac;
-
-        float pondWave(vec2 p) {
-          float w = 0.0;
-          w += sin(dot(p, vec2(1.4, 0.9)) + uTime * 1.15);
-          w += 0.55 * sin(dot(p, vec2(-1.1, 1.7)) - uTime * 1.45);
-          w += 0.35 * sin(dot(p, vec2(2.3, -1.3)) + uTime * 1.85);
-          return w;
-        }
-
-        void main() {
-          #include <logdepthbuf_fragment>
-          vec2 wp = vCoastPos.xz;
-          float e = 0.14;
-          float h0 = pondWave(wp);
-          float hx = pondWave(wp + vec2(e, 0.0)) - h0;
-          float hz = pondWave(wp + vec2(0.0, e)) - h0;
-          vec3 N = normalize(vec3(-hx * 0.045, 1.0, -hz * 0.045));
-          vec3 viewDir = normalize(uViewerCoastPos - vCoastPos);
-
-          float dayMix = smoothstep(-0.06, 0.18, uSunDirLocal.y);
-          float twiMix = smoothstep(-0.26, -0.02, uSunDirLocal.y) * (1.0 - dayMix);
-
-          float fres = 0.24 + 0.72 * pow(1.0 - max(0.0, dot(N, viewDir)), 2.2);
-          float cloudPatch = smoothstep(0.05, 0.95, 0.5 + 0.5 * sin(wp.x * 0.22 + N.x * 5.0 + uTime * 0.06) * cos(wp.y * 0.26 + N.z * 5.0));
-
-          vec3 dayShallow = vec3(0.28, 0.45, 0.38);
-          vec3 dayDeep = vec3(0.16, 0.42, 0.48);
-          vec3 dayBody = mix(dayDeep, dayShallow, smoothstep(0.72, 0.99, vRadialFrac));
-          vec3 daySkyRefl = mix(vec3(0.56, 0.80, 0.97), vec3(0.84, 0.92, 0.99), cloudPatch * 0.45);
-
-          vec3 nightBody = vec3(0.022, 0.048, 0.072);
-          vec3 nightSkyRefl = vec3(0.065, 0.115, 0.205);
-          vec3 twiSkyRefl = vec3(0.40, 0.30, 0.28);
-
-          vec3 dayCol = mix(dayBody, daySkyRefl, fres * 0.74);
-          vec3 nightCol = mix(nightBody, nightSkyRefl, fres * 0.65);
-          vec3 col = mix(nightCol, dayCol, dayMix);
-          col = mix(col, twiSkyRefl, twiMix * fres * 0.48);
-
-          if (uSunDirLocal.y > 0.02) {
-            vec3 L = normalize(uSunDirLocal);
-            vec3 H = normalize(L + viewDir);
-            float glint = pow(max(0.0, dot(N, H)), 90.0);
-            col += vec3(1.0, 0.95, 0.84) * glint * 0.75;
-          }
-          if (uMoonDirLocal.y > 0.02) {
-            vec3 L = normalize(uMoonDirLocal);
-            vec3 H = normalize(L + viewDir);
-            float mGlint = pow(max(0.0, dot(N, H)), 64.0);
-            col += vec3(0.72, 0.84, 1.0) * mGlint * 0.45;
-          }
-
-          gl_FragColor = vec4(col, clamp(uOpacity, 0.0, 1.0));
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
-      transparent: false,
-      depthWrite: true,
-    });
-    const waterMesh = new THREE.Mesh(waterGeo, this.pondWaterMat);
+    const shade = createPondShade(pondU, pondZ, rx, rz);
+    const waterMesh = new THREE.Mesh(waterGeo, createPondWater(
+      this.weather, shade.texture, shade.bounds, this.heronRipple, this.fishRipple
+    ));
     waterMesh.renderOrder = 2;
     this.coastGroup.add(waterMesh);
 
@@ -3933,25 +3833,19 @@ export class GeltingDikeScene {
     const tmpCol = new THREE.Color();
 
     // 3. Yellow Flag Irises (Gelbe Schwertlilien) with lush flat sword-leaf ribbons fringing shallow margins
-    const leafGeo = new THREE.PlaneGeometry(0.048, 0.92, 1, 2);
-    leafGeo.translate(0, 0.46, 0);
-    const lAttr = leafGeo.attributes.position as THREE.BufferAttribute;
-    for (let vi = 0; vi < lAttr.count; vi++) {
-      const yFrac = lAttr.getY(vi) / 0.92;
-      lAttr.setX(vi, lAttr.getX(vi) * (1.0 - yFrac * 0.80));
-      lAttr.setZ(vi, yFrac * yFrac * 0.08);
-    }
-    leafGeo.computeVertexNormals();
+    const leafGeo = createMarshLeaf(0.059, 0.82, 0.22);
     const irisLeafMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: 0xabc6a8,
+      vertexColors: true,
       roughness: 0.86,
       side: THREE.DoubleSide,
     });
-    const irisBloomGeo = new THREE.DodecahedronGeometry(0.075, 0);
-    irisBloomGeo.scale(1.18, 0.72, 1.18);
+    applySeaBreeze(irisLeafMat, this.weather);
+    const iris = createPondFlower('iris');
+    const irisBloomGeo = iris.geometry;
     const irisBloomMat = new THREE.MeshStandardMaterial({
-      color: 0xf7cf18,
-      emissive: 0x3b2d00,
+      vertexColors: true,
+      side: THREE.DoubleSide,
       roughness: 0.55,
     });
     this.solidMaterials.push(irisLeafMat, irisBloomMat);
@@ -4006,11 +3900,13 @@ export class GeltingDikeScene {
     const leafMatrices: THREE.Matrix4[] = [];
     const leafColors: THREE.Color[] = [];
     const bloomMatrices: THREE.Matrix4[] = [];
+    const stemMatrices: THREE.Matrix4[] = [];
 
     for (const cl of clumpSpecs) {
       const rFrac = (0.83 + rnd() * 0.14) * shorelineScale(cl.ang);
       const cu = pondU + Math.cos(cl.ang) * rx * rFrac;
       const cz = pondZ + Math.sin(cl.ang) * rz * rFrac;
+      shade.stamp(cu, cz, 0.81);
 
       const blades = cl.minBlades + Math.floor(rnd() * (cl.maxBlades - cl.minBlades + 1));
       for (let b = 0; b < blades; b++) {
@@ -4018,9 +3914,9 @@ export class GeltingDikeScene {
         const bz = cz + (rnd() - 0.5) * 0.58;
         dummy.position.set(bu, waterY - 0.05, bz);
         dummy.rotation.set(
-          (rnd() - 0.5) * 0.30,
+          (rnd() - 0.5) * 0.55,
           rnd() * Math.PI * 2,
-          (rnd() - 0.5) * 0.30
+          (rnd() - 0.5) * 0.55
         );
         const hSc = cl.minScale + rnd() * (cl.maxScale - cl.minScale);
         dummy.scale.set(0.85 + rnd() * 0.4, hSc, 0.85 + rnd() * 0.4);
@@ -4040,6 +3936,12 @@ export class GeltingDikeScene {
         dummy.scale.set(bs, bs, bs);
         dummy.updateMatrix();
         bloomMatrices.push(dummy.matrix.clone());
+        const stemHeight = dummy.position.y - waterY + 0.08;
+        dummy.position.y -= stemHeight * 0.5;
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, stemHeight, 1);
+        dummy.updateMatrix();
+        stemMatrices.push(dummy.matrix.clone());
       }
     }
 
@@ -4058,28 +3960,13 @@ export class GeltingDikeScene {
     }
     irisBloomsInst.instanceMatrix.needsUpdate = true;
     irisBloomsInst.renderOrder = 3;
-    this.coastGroup.add(irisLeavesInst, irisBloomsInst);
 
     // 3b. Taller reeds with dark-brown Rohrkolben cattails behind the front-right irises wrapping further back along the right shore
-    const reedLeafGeo = new THREE.PlaneGeometry(0.036, 1.75, 1, 3);
-    reedLeafGeo.translate(0, 0.875, 0);
-    const rAttr = reedLeafGeo.attributes.position as THREE.BufferAttribute;
-    for (let vi = 0; vi < rAttr.count; vi++) {
-      const yFrac = rAttr.getY(vi) / 1.75;
-      rAttr.setX(vi, rAttr.getX(vi) * (1.0 - yFrac * 0.84));
-      rAttr.setZ(vi, yFrac * yFrac * 0.22);
-    }
-    reedLeafGeo.computeVertexNormals();
+    const reedLeafGeo = createMarshLeaf(0.045, 1.75, 0.4);
 
     const reedStalkGeo = new THREE.CylinderGeometry(0.010, 0.015, 1.0, 5);
-    reedStalkGeo.translate(0, 0.5, 0);
     const kolbenGeo = new THREE.CapsuleGeometry(0.031, 0.20, 4, 8);
 
-    const reedLeafMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.88,
-      side: THREE.DoubleSide,
-    });
     const reedStalkMat = new THREE.MeshStandardMaterial({
       color: 0x4b682e,
       roughness: 0.86,
@@ -4088,11 +3975,10 @@ export class GeltingDikeScene {
       color: 0x4d2a16,
       roughness: 0.92,
     });
-    this.solidMaterials.push(reedLeafMat, reedStalkMat, kolbenMat);
+    this.solidMaterials.push(reedStalkMat, kolbenMat);
 
     const reedLeafMats: THREE.Matrix4[] = [];
     const reedLeafCols: THREE.Color[] = [];
-    const stalkMats: THREE.Matrix4[] = [];
     const kolbenMats: THREE.Matrix4[] = [];
     const tiltUp = new THREE.Vector3();
     const tiltEuler = new THREE.Euler();
@@ -4103,11 +3989,8 @@ export class GeltingDikeScene {
       const rFrac = bankFrac * shorelineScale(ang);
       const cu = pondU + Math.cos(ang) * rx * rFrac;
       const cz = pondZ + Math.sin(ang) * rz * rFrac;
-      const baseY = THREE.MathUtils.lerp(
-        waterY - 0.04,
-        -3.32,
-        THREE.MathUtils.smoothstep(bankFrac, 0.94, 1.04)
-      );
+      shade.stamp(cu, cz, 0.92);
+      const baseY = waterY - 0.04;
 
       const leavesHere = 8 + Math.floor(rnd() * 3);
       for (let b = 0; b < leavesHere; b++) {
@@ -4130,11 +4013,12 @@ export class GeltingDikeScene {
         const rxTilt = (rnd() - 0.5) * 0.16;
         const rzTilt = (rnd() - 0.5) * 0.16;
         tiltEuler.set(rxTilt, rnd() * Math.PI * 2, rzTilt);
-        dummy.position.set(su, baseY, sz);
+        tiltUp.set(0, stalkH * 0.5, 0).applyEuler(tiltEuler);
+        dummy.position.set(su + tiltUp.x, baseY + tiltUp.y, sz + tiltUp.z);
         dummy.rotation.copy(tiltEuler);
         dummy.scale.set(1, stalkH, 1);
         dummy.updateMatrix();
-        stalkMats.push(dummy.matrix.clone());
+        stemMatrices.push(dummy.matrix.clone());
 
         tiltUp.set(0, stalkH - 0.24, 0).applyEuler(tiltEuler);
         dummy.position.set(su + tiltUp.x, baseY + tiltUp.y, sz + tiltUp.z);
@@ -4146,7 +4030,7 @@ export class GeltingDikeScene {
       }
     }
 
-    const reedLeavesInst = new THREE.InstancedMesh(reedLeafGeo, reedLeafMat, reedLeafMats.length);
+    const reedLeavesInst = new THREE.InstancedMesh(reedLeafGeo, irisLeafMat, reedLeafMats.length);
     reedLeafMats.forEach((m, i) => {
       reedLeavesInst.setMatrixAt(i, m);
       reedLeavesInst.setColorAt(i, reedLeafCols[i]);
@@ -4155,8 +4039,8 @@ export class GeltingDikeScene {
     if (reedLeavesInst.instanceColor) reedLeavesInst.instanceColor.needsUpdate = true;
     reedLeavesInst.renderOrder = 3;
 
-    const reedStalksInst = new THREE.InstancedMesh(reedStalkGeo, reedStalkMat, stalkMats.length);
-    stalkMats.forEach((m, i) => reedStalksInst.setMatrixAt(i, m));
+    const reedStalksInst = new THREE.InstancedMesh(reedStalkGeo, reedStalkMat, stemMatrices.length);
+    stemMatrices.forEach((m, i) => reedStalksInst.setMatrixAt(i, m));
     reedStalksInst.instanceMatrix.needsUpdate = true;
     reedStalksInst.renderOrder = 3;
 
@@ -4165,35 +4049,28 @@ export class GeltingDikeScene {
     kolbenInst.instanceMatrix.needsUpdate = true;
     kolbenInst.renderOrder = 3;
 
-    this.coastGroup.add(reedLeavesInst, reedStalksInst, kolbenInst);
+    for (const mesh of [irisLeavesInst, irisBloomsInst, reedLeavesInst, reedStalksInst, kolbenInst]) {
+      mesh.castShadow = mesh.receiveShadow = true;
+      this.coastGroup.add(mesh);
+    }
 
     // 4. Floating lily pads + Lila Seerosen (purple water lilies) & Gelbe Teichrosen (yellow pond lilies)
-    const padGeo = new THREE.CircleGeometry(0.28, 14, 0.26, Math.PI * 1.84);
-    padGeo.rotateX(-Math.PI / 2);
+    const padGeo = createLilyPad();
+    const veins = createLilyVeins();
     const padMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.72,
+      color: 0xa0bba4,
+      map: veins,
+      bumpMap: veins,
+      bumpScale: 0.004,
+      vertexColors: true,
+      roughness: 0.63,
     });
-    const purpleLilyMat = new THREE.MeshStandardMaterial({
-      color: 0xa852cf,
-      emissive: 0x260c36,
-      roughness: 0.48,
-    });
-    const yellowLilyMat = new THREE.MeshStandardMaterial({
-      color: 0xf4c81e,
-      emissive: 0x3a2c00,
-      roughness: 0.48,
-    });
-    const centerMat = new THREE.MeshStandardMaterial({
-      color: 0xf2aa1a,
-      roughness: 0.60,
-    });
-    this.solidMaterials.push(padMat, purpleLilyMat, yellowLilyMat, centerMat);
+    this.solidMaterials.push(padMat);
 
-    // Outer open water lily rosette built cleanly by combining small spheres? Even cleaner: Cylinder cup + petal crown via InstancedMesh!
-    const purpleGeo = new THREE.CylinderGeometry(0.115, 0.045, 0.065, 8);
-    const yellowGeo = new THREE.CylinderGeometry(0.088, 0.042, 0.072, 7);
-    const stamenGeo = new THREE.SphereGeometry(0.036, 8, 6);
+    const purple = createPondFlower('purple');
+    const yellow = createPondFlower('yellow');
+    this.shrubCrowns.push(iris, purple, yellow);
+    const stamenGeo = createLilyHeart();
 
     const heronSpots: HeronSpot[] = HERON_HUNT_SPOTS.map((ang, i) => {
       const bankSc = shorelineScale(ang) * 1.03;
@@ -4300,6 +4177,7 @@ export class GeltingDikeScene {
     const stamenMats: THREE.Matrix4[] = [];
 
     let padIdx = 0;
+    const padHeight = createPadLayers();
     for (let zi = 0; zi < lilyZones.length; zi++) {
       const zone = lilyZones[zi];
       for (let j = 0; j < zone.count; j++) {
@@ -4327,9 +4205,12 @@ export class GeltingDikeScene {
             pz = cz + sdz * push;
           }
         }
-        dummy.position.set(pu, waterY + 0.015 + rnd() * 0.004, pz);
+        const gap = rnd() * 0.001;
         dummy.rotation.set(0, rnd() * Math.PI * 2, 0);
-        const ps = 0.70 + rnd() * 0.68;
+        const ps = 0.62 + rnd() * 0.61;
+        const padY = waterY + padHeight(pu, pz, 0.34 * ps) + gap;
+        dummy.position.set(pu, padY, pz);
+        shade.stamp(pu, pz, ps * 0.45);
         dummy.scale.set(ps, 1, ps * (0.9 + rnd() * 0.18));
         dummy.updateMatrix();
         padInst.setMatrixAt(padIdx, dummy.matrix);
@@ -4354,26 +4235,16 @@ export class GeltingDikeScene {
           else if (j === 12 || j === 24) bloomKind = 'purple';
         }
 
-        if (bloomKind === 'purple') {
-          dummy.position.set(pu + (rnd() - 0.5) * 0.16, waterY + 0.044, pz + (rnd() - 0.5) * 0.16);
+        if (bloomKind !== 'none') {
+          dummy.position.set(pu + (rnd() - 0.5) * 0.16, padY + 0.019, pz + (rnd() - 0.5) * 0.16);
           dummy.rotation.set((rnd() - 0.5) * 0.12, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.12);
-          const fs = 0.85 + rnd() * 0.45;
-          dummy.scale.set(fs, fs, fs);
-          dummy.updateMatrix();
-          purpleMats.push(dummy.matrix.clone());
-          dummy.position.y += 0.025;
+          const violet = bloomKind === 'purple';
+          const fs = 0.85 + rnd() * (violet ? 0.45 : 0.42);
           dummy.scale.setScalar(fs);
           dummy.updateMatrix();
-          stamenMats.push(dummy.matrix.clone());
-        } else if (bloomKind === 'yellow') {
-          dummy.position.set(pu + (rnd() - 0.5) * 0.16, waterY + 0.045, pz + (rnd() - 0.5) * 0.16);
-          dummy.rotation.set((rnd() - 0.5) * 0.12, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.12);
-          const fs = 0.85 + rnd() * 0.42;
-          dummy.scale.set(fs, fs, fs);
-          dummy.updateMatrix();
-          yellowMats.push(dummy.matrix.clone());
-          dummy.position.y += 0.024;
-          dummy.scale.setScalar(fs * 0.85);
+          (violet ? purpleMats : yellowMats).push(dummy.matrix.clone());
+          dummy.translateY(0.01 * fs);
+          if (!violet) dummy.scale.setScalar(fs * 0.85);
           dummy.updateMatrix();
           stamenMats.push(dummy.matrix.clone());
         }
@@ -4383,25 +4254,30 @@ export class GeltingDikeScene {
     if (padInst.instanceColor) padInst.instanceColor.needsUpdate = true;
     padInst.renderOrder = 3;
 
-    const purpleInst = new THREE.InstancedMesh(purpleGeo, purpleLilyMat, purpleMats.length);
+    const purpleInst = new THREE.InstancedMesh(purple.geometry, irisBloomMat, purpleMats.length);
     purpleMats.forEach((m, i) => purpleInst.setMatrixAt(i, m));
     purpleInst.instanceMatrix.needsUpdate = true;
     purpleInst.renderOrder = 3;
 
-    const yellowInst = new THREE.InstancedMesh(yellowGeo, yellowLilyMat, yellowMats.length);
+    const yellowInst = new THREE.InstancedMesh(yellow.geometry, irisBloomMat, yellowMats.length);
     yellowMats.forEach((m, i) => yellowInst.setMatrixAt(i, m));
     yellowInst.instanceMatrix.needsUpdate = true;
     yellowInst.renderOrder = 3;
 
-    const stamenInst = new THREE.InstancedMesh(stamenGeo, centerMat, stamenMats.length);
+    const stamenInst = new THREE.InstancedMesh(stamenGeo, irisBloomMat, stamenMats.length);
     stamenMats.forEach((m, i) => stamenInst.setMatrixAt(i, m));
     stamenInst.instanceMatrix.needsUpdate = true;
     stamenInst.renderOrder = 3;
 
-    this.coastGroup.add(padInst, purpleInst, yellowInst, stamenInst);
+    for (const mesh of [padInst, purpleInst, yellowInst, stamenInst]) {
+      mesh.receiveShadow = true;
+      this.coastGroup.add(mesh);
+    }
 
     // 5. Grey Heron (Graureiher — Ardea cinerea) landing into the shallow pond, stalking among lily pads, and catching fish
     const heronAshMat = new THREE.MeshStandardMaterial({ color: 0x9aa4ae, roughness: 0.72 });
+    const wingMat = new THREE.MeshStandardMaterial({ color: 0x93a0af, vertexColors: true, side: THREE.DoubleSide });
+    const tipsMat = new THREE.MeshStandardMaterial({ color: 0x465160, vertexColors: true, side: THREE.DoubleSide });
     const heronWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f8, roughness: 0.66 });
     const heronSlateMat = new THREE.MeshStandardMaterial({ color: 0x3b4550, roughness: 0.72 });
     const heronDarkMat = new THREE.MeshStandardMaterial({ color: 0x1e242b, roughness: 0.74 });
@@ -4409,19 +4285,18 @@ export class GeltingDikeScene {
     const heronBillMat = new THREE.MeshStandardMaterial({ color: 0xe3a82c, roughness: 0.48 });
     const heronEyeMat = new THREE.MeshStandardMaterial({ color: 0xf2c938, emissive: 0x302400, roughness: 0.25 });
     const caughtFishMat = new THREE.MeshStandardMaterial({
-      color: 0xe6f2f6,
-      emissive: 0x1a282e,
-      metalness: 0.72,
-      roughness: 0.18,
+      vertexColors: true,
+      metalness: 0.24,
+      roughness: 0.3,
     });
-    const caughtFishBackMat = new THREE.MeshStandardMaterial({ color: 0x3a4e36, roughness: 0.45 });
     const caughtFishFinMat = new THREE.MeshStandardMaterial({
-      color: 0xe06424,
-      emissive: 0x2a0e02,
+      color: 0xc36834,
+      side: THREE.DoubleSide,
       roughness: 0.42,
     });
     this.solidMaterials.push(
-      caughtFishBackMat,
+      wingMat,
+      tipsMat,
       caughtFishFinMat,
       heronAshMat,
       heronWhiteMat,
@@ -4461,8 +4336,9 @@ export class GeltingDikeScene {
     hBreast.position.set(0, -0.02, 0.11);
     hBreast.scale.set(0.82, 0.90, 0.92);
     for (const sx of [-0.024, 0.024]) {
-      const breastStreak = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.13, 0.03), heronSlateMat);
-      breastStreak.position.set(sx, -0.02, 0.195);
+      const breastStreak = new THREE.Mesh(new THREE.SphereGeometry(1, 8, 6), heronSlateMat);
+      breastStreak.scale.set(0.008, 0.057, 0.012);
+      breastStreak.position.set(sx, -0.02, 0.196);
       bodyPivot.add(breastStreak);
     }
     const hMantle = new THREE.Mesh(new THREE.SphereGeometry(0.115, 10, 8), heronSlateMat);
@@ -4477,25 +4353,22 @@ export class GeltingDikeScene {
     const neckLower = new THREE.Group();
     neckLower.position.set(0, 0.04, 0.16);
     neckLower.rotation.x = -0.34;
-    const lowerSeg = new THREE.Mesh(new THREE.CylinderGeometry(0.027, 0.036, 0.24, 8), heronWhiteMat);
-    lowerSeg.position.y = 0.12;
-    const lowerStreak = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.20, 0.012), heronSlateMat);
-    lowerStreak.position.set(0, 0.11, 0.027);
-    neckLower.add(lowerSeg, lowerStreak);
+    const neckMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.77 });
+    this.solidMaterials.push(neckMat);
+    neckLower.add(new THREE.Mesh(createHeronNeck(false), neckMat));
 
     const neckUpper = new THREE.Group();
     neckUpper.position.set(0, 0.23, 0);
     neckUpper.rotation.x = 0.68;
-    const upperSeg = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.027, 0.22, 8), heronWhiteMat);
-    upperSeg.position.y = 0.11;
-    neckUpper.add(upperSeg);
+    neckUpper.add(new THREE.Mesh(createHeronNeck(true), neckMat));
 
     const headPivot = new THREE.Group();
     headPivot.position.set(0, 0.22, 0.01);
     const headMesh = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), heronWhiteMat);
     headMesh.scale.set(0.84, 0.78, 1.20);
     for (const side of [-1, 1]) {
-      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.016, 0.088), heronDarkMat);
+      const brow = new THREE.Mesh(new THREE.SphereGeometry(1, 10, 6), heronDarkMat);
+      brow.scale.set(0.009, 0.009, 0.044);
       brow.position.set(side * 0.029, 0.016, -0.018);
       brow.rotation.x = -0.14;
       const eyeIris = new THREE.Mesh(new THREE.SphereGeometry(0.008, 6, 6), heronEyeMat);
@@ -4524,21 +4397,19 @@ export class GeltingDikeScene {
     // Caught silver-orange fish (Rotauge) clearly visible in the dagger bill during strike, beak-working & swallow
     const caughtFishPivot = new THREE.Group();
     caughtFishPivot.position.set(0, -0.010, 0.155);
-    const caughtFishBody = new THREE.Mesh(new THREE.SphereGeometry(0.042, 10, 8), caughtFishMat);
-    caughtFishBody.scale.set(0.55, 1.0, 2.9);
-    const caughtFishBack = new THREE.Mesh(new THREE.SphereGeometry(0.036, 8, 6), caughtFishBackMat);
-    caughtFishBack.position.set(0, 0.015, 0);
-    caughtFishBack.scale.set(0.45, 0.55, 2.5);
+    const fishGeo = createFishBody();
+    const tailGeo = createFishTail();
+    const caughtFishBody = new THREE.Mesh(fishGeo, caughtFishMat);
+    caughtFishBody.scale.set(0.023, 0.042, 0.122);
     const caughtDorsalFin = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.045, 4), caughtFishFinMat);
     caughtDorsalFin.scale.set(0.25, 1.0, 1.2);
     caughtDorsalFin.position.set(0, 0.045, -0.01);
     const caughtFishTail = new THREE.Group();
     caughtFishTail.position.set(0, 0, -0.105);
-    const caughtTailFin = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.068, 4), caughtFishFinMat);
-    caughtTailFin.scale.set(0.28, 1.0, 1.0);
-    caughtTailFin.rotation.x = Math.PI * 0.5;
+    const caughtTailFin = new THREE.Mesh(tailGeo, caughtFishFinMat);
+    caughtTailFin.scale.set(1, 0.038, 0.06);
     caughtFishTail.add(caughtTailFin);
-    caughtFishPivot.add(caughtFishBody, caughtFishBack, caughtDorsalFin, caughtFishTail);
+    caughtFishPivot.add(caughtFishBody, caughtDorsalFin, caughtFishTail);
     caughtFishPivot.visible = false;
     headPivot.add(caughtFishPivot);
 
@@ -4550,14 +4421,13 @@ export class GeltingDikeScene {
     const makeWing = (side: 1 | -1) => {
       const innerPivot = new THREE.Group();
       innerPivot.position.set(side * 0.105, 0.045, 0.04);
-      const shoulderWhite = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.028, 0.12), heronWhiteMat);
+      const shoulderWhite = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), heronWhiteMat);
+      shoulderWhite.scale.set(0.11, 0.023, 0.042);
       shoulderWhite.position.set(side * 0.045, 0.005, 0.01);
-      const inner = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.026, 0.21), heronAshMat);
-      inner.position.set(side * 0.16, 0, -0.03);
+      const inner = new THREE.Mesh(createHeronWing(side, false), wingMat);
       const outerPivot = new THREE.Group();
-      outerPivot.position.set(side * 0.31, 0, -0.02);
-      const outer = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.018, 0.17), heronDarkMat);
-      outer.position.set(side * 0.175, 0, -0.03);
+      outerPivot.position.set(side * 0.31, 0, 0);
+      const outer = new THREE.Mesh(createHeronWing(side, true), tipsMat);
       outerPivot.add(outer);
       innerPivot.add(shoulderWhite, inner, outerPivot);
       return { innerPivot, outerPivot };
@@ -4567,39 +4437,7 @@ export class GeltingDikeScene {
     bodyPivot.add(leftWing.innerPivot, rightWing.innerPivot);
     hRoot.add(bodyPivot);
 
-    // Dedicated heron water ripple & strike splash ring/plume
-    const heronSplashGroup = new THREE.Group();
-    heronSplashGroup.visible = false;
-    const hSplashRingMat = new THREE.MeshBasicMaterial({
-      color: 0xf4faff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const hSplashRing = new THREE.Mesh(new THREE.RingGeometry(0.16, 0.42, 24), hSplashRingMat);
-    hSplashRing.rotation.x = -Math.PI / 2;
-    hSplashRing.renderOrder = 3;
-
-    const hSplashPlumeMat = new THREE.MeshBasicMaterial({
-      color: 0xf7fbff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    });
-    const hSplashPlume = new THREE.Group();
-    const hJetGeo = new THREE.ConeGeometry(0.065, 0.48, 5);
-    hJetGeo.translate(0, 0.24, 0);
-    for (let j = 0; j < 6; j++) {
-      const a = (j / 6) * Math.PI * 2;
-      const jet = new THREE.Mesh(hJetGeo, hSplashPlumeMat);
-      jet.rotation.order = 'YXZ';
-      jet.rotation.y = a;
-      jet.rotation.x = 0.25 + (j % 2) * 0.12;
-      jet.renderOrder = 3;
-      hSplashPlume.add(jet);
-    }
-    heronSplashGroup.add(hSplashRing, hSplashPlume);
+    const heronSplashGroup = createPondSpray();
     this.coastGroup.add(heronSplashGroup);
 
     hRoot.scale.setScalar(1.32);
@@ -4627,10 +4465,6 @@ export class GeltingDikeScene {
       caughtFishPivot,
       caughtFishTail,
       splashGroup: heronSplashGroup,
-      splashRing: hSplashRing,
-      splashRingMat: hSplashRingMat,
-      splashPlume: hSplashPlume,
-      splashPlumeMat: hSplashPlumeMat,
       splashAgeSec: -1,
       splashFired: false,
       firstApproachTriggered: false,
@@ -4660,77 +4494,31 @@ export class GeltingDikeScene {
       flapPhase: 0,
     };
 
-    // 6. Leaping Pond Fish + Expanding Splash Ring & Spray Plume
-    const fishSilverMat = new THREE.MeshStandardMaterial({
-      color: 0x9ab0a8,
-      metalness: 0.52,
-      roughness: 0.24,
-    });
-    const fishBackMat = new THREE.MeshStandardMaterial({
-      color: 0x354d38,
-      roughness: 0.45,
-    });
-    this.solidMaterials.push(fishSilverMat, fishBackMat);
-
+    // 6. Leaping pond fish
     const fishRoot = new THREE.Group();
-    const fBody = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 8), fishSilverMat);
-    fBody.scale.set(0.54, 1.0, 2.35);
-    const fDorsal = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.08, 0.18), fishBackMat);
-    fDorsal.position.set(0, 0.068, -0.02);
+    const fBody = new THREE.Mesh(fishGeo, caughtFishMat);
+    fBody.scale.set(0.048, 0.088, 0.207);
+    const fDorsal = new THREE.Mesh(new THREE.ConeGeometry(0.054, 0.067, 6), heronSlateMat);
+    fDorsal.scale.x = 0.12;
+    fDorsal.rotation.x = -0.58;
+    fDorsal.position.set(0, 0.087, -0.02);
     const tailPivot = new THREE.Group();
     tailPivot.position.set(0, 0, -0.18);
-    const fTail = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.14, 4), fishSilverMat);
-    fTail.scale.set(0.28, 1.0, 1.0);
-    fTail.rotation.x = Math.PI * 0.5;
-    fTail.position.z = -0.05;
+    const fTail = new THREE.Mesh(tailGeo, caughtFishFinMat);
+    fTail.scale.set(1, 0.073, 0.114);
     tailPivot.add(fTail);
     fishRoot.add(fBody, fDorsal, tailPivot);
     fishRoot.visible = false;
     fishRoot.renderOrder = 3;
     this.coastGroup.add(fishRoot);
 
-    const splashGroup = new THREE.Group();
-    splashGroup.visible = false;
-    const splashRingMat = new THREE.MeshBasicMaterial({
-      color: 0xf4faff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const splashRing = new THREE.Mesh(new THREE.RingGeometry(0.18, 0.46, 24), splashRingMat);
-    splashRing.rotation.x = -Math.PI / 2;
-    splashRing.renderOrder = 3;
-
-    const splashPlumeMat = new THREE.MeshBasicMaterial({
-      color: 0xf7fbff,
-      transparent: true,
-      opacity: 0,
-      depthWrite: false,
-    });
-    const splashPlume = new THREE.Group();
-    const jetGeo = new THREE.ConeGeometry(0.085, 0.68, 5);
-    jetGeo.translate(0, 0.34, 0);
-    for (let j = 0; j < 6; j++) {
-      const a = (j / 6) * Math.PI * 2;
-      const jet = new THREE.Mesh(jetGeo, splashPlumeMat);
-      jet.rotation.order = 'YXZ';
-      jet.rotation.y = a;
-      jet.rotation.x = 0.22 + (j % 2) * 0.12;
-      jet.renderOrder = 3;
-      splashPlume.add(jet);
-    }
-    splashGroup.add(splashRing, splashPlume);
+    const splashGroup = createPondSpray();
     this.coastGroup.add(splashGroup);
 
     this.pondFish = {
       root: fishRoot,
       tailPivot,
       splashGroup,
-      splashRing,
-      splashRingMat,
-      splashPlume,
-      splashPlumeMat,
       state: 'waiting',
       timerSec: 2.2,
       leapAgeSec: 0,
@@ -7257,17 +7045,6 @@ export class GeltingDikeScene {
 
     this.seaMat.uniforms.uAuroraOpacity.value = auroraOp;
 
-    if (this.pondWaterMat) {
-      this.pondWaterMat.uniforms.uTime.value = elapsedSec;
-      this.pondWaterMat.uniforms.uOpacity.value = groundMix;
-      this.pondWaterMat.uniforms.uSunDirLocal.value.copy(sunState.localDir).applyQuaternion(this.coastQuatInv);
-      this.pondWaterMat.uniforms.uMoonDirLocal.value.copy(moonState.localDir).applyQuaternion(this.coastQuatInv);
-      const vx = viewerCoastPos?.x ?? SE_TRAMPELPFAD_BENCH_LOCAL.benchU;
-      const vz = viewerCoastPos?.z ?? 5.4;
-      const vy = sampleGeltingWalkHeightM(vx, vz) + 1.67;
-      this.pondWaterMat.uniforms.uViewerCoastPos.value.set(vx, vy, vz);
-    }
-
     this.distantCoastMat.uniforms.uSunDirLocal.value.copy(sunState.localDir);
     this.distantCoastMat.uniforms.uOpacity.value = groundMix;
     this.sailMat.uniforms.uSunDirLocal.value.copy(sunState.localDir);
@@ -8121,17 +7898,19 @@ export class GeltingDikeScene {
           const fl = Math.sin(flapPhase) * 0.56;
           const outerDroop = -Math.sin(flapPhase - 0.58) * 0.42;
           const forwardSweep = Math.cos(flapPhase) * 0.09;
-          h.leftWingPivot.visible = true;
-          h.rightWingPivot.visible = true;
+          const span = THREE.MathUtils.lerp(0.52, 1, spread);
+          h.leftWingPivot.scale.x = h.rightWingPivot.scale.x = span;
+          h.leftWingPivot.scale.z = h.rightWingPivot.scale.z = THREE.MathUtils.lerp(0.68, 1, spread);
+          const fold = THREE.MathUtils.lerp(-1.28, 0, spread);
           h.leftWingPivot.rotation.set(
-            THREE.MathUtils.lerp(-0.08, 0.0, spread),
+            fold,
             THREE.MathUtils.lerp(1.44, forwardSweep, spread),
-            THREE.MathUtils.lerp(-0.24, fl, spread)
+            THREE.MathUtils.lerp(-0.24, fl, spread), 'YXZ'
           );
           h.rightWingPivot.rotation.set(
-            THREE.MathUtils.lerp(-0.08, 0.0, spread),
+            fold,
             THREE.MathUtils.lerp(-1.44, -forwardSweep, spread),
-            THREE.MathUtils.lerp(0.24, -fl, spread)
+            THREE.MathUtils.lerp(0.24, -fl, spread), 'YXZ'
           );
           h.leftOuterWing.rotation.set(0, 0, THREE.MathUtils.lerp(-0.14, outerDroop, spread));
           h.rightOuterWing.rotation.set(0, 0, THREE.MathUtils.lerp(0.14, -outerDroop, spread));
@@ -8543,26 +8322,7 @@ export class GeltingDikeScene {
         }
 
         if (h.splashAgeSec >= 0) {
-          h.splashAgeSec += ploverDt;
-          const ringT = h.splashAgeSec / 1.40;
-          const plumeT = h.splashAgeSec / 0.48;
-          if (ringT >= 1) {
-            h.splashAgeSec = -1;
-            h.splashGroup.visible = false;
-          } else {
-            const rs = 0.55 + ringT * 3.8;
-            h.splashRing.scale.set(rs, rs, 1);
-            h.splashRingMat.opacity = 0.78 * splashVis * Math.pow(1 - ringT, 1.5);
-            if (plumeT < 1) {
-              h.splashPlume.visible = true;
-              const py = Math.sin(plumeT * Math.PI) * 1.1;
-              const pxz = 0.6 + plumeT * 0.85;
-              h.splashPlume.scale.set(pxz, py, pxz);
-              h.splashPlumeMat.opacity = 0.82 * splashVis * (1 - plumeT);
-            } else {
-              h.splashPlume.visible = false;
-            }
-          }
+          h.splashAgeSec = animatePondSplash(h.splashGroup, this.heronRipple, h.splashAgeSec + ploverDt, splashVis, false);
         }
       }
 
@@ -8623,26 +8383,7 @@ export class GeltingDikeScene {
         }
 
         if (f.splashAgeSec >= 0) {
-          f.splashAgeSec += ploverDt;
-          const ringT = f.splashAgeSec / 1.45;
-          const plumeT = f.splashAgeSec / 0.56;
-          if (ringT >= 1) {
-            f.splashAgeSec = -1;
-            f.splashGroup.visible = false;
-          } else {
-            const rs = 0.55 + ringT * 5.2;
-            f.splashRing.scale.set(rs, rs, 1);
-            f.splashRingMat.opacity = 0.85 * splashVis * Math.pow(1 - ringT, 1.4);
-            if (plumeT < 1) {
-              f.splashPlume.visible = true;
-              const py = Math.sin(plumeT * Math.PI) * 1.45;
-              const pxz = 0.65 + plumeT * 0.95;
-              f.splashPlume.scale.set(pxz, py, pxz);
-              f.splashPlumeMat.opacity = 0.88 * splashVis * (1 - plumeT);
-            } else {
-              f.splashPlume.visible = false;
-            }
-          }
+          f.splashAgeSec = animatePondSplash(f.splashGroup, this.fishRipple, f.splashAgeSec + ploverDt, splashVis, true);
         }
       }
     } else {
@@ -8659,10 +8400,12 @@ export class GeltingDikeScene {
       if (this.pondHeron) {
         this.pondHeron.root.visible = false;
         this.pondHeron.splashGroup.visible = false;
+        this.heronRipple.z = -1;
       }
       if (this.pondFish) {
         this.pondFish.root.visible = false;
         this.pondFish.splashGroup.visible = false;
+        this.fishRipple.z = -1;
       }
     }
 
