@@ -1389,7 +1389,22 @@ input[type="range"]::-webkit-slider-thumb {
   flex: 0 0 auto;
 }
 
-#marsSurfacePanel {
+.earth-sites-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.earth-site-btn {
+  font-size: 11px !important;
+  padding: 6px 6px !important;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#marsSurfacePanel,
+#earthSitePanel {
   position: fixed;
   bottom: 30px;
   left: calc(50% + var(--bottom-shift));
@@ -1402,6 +1417,25 @@ input[type="range"]::-webkit-slider-thumb {
   flex-direction: column;
   gap: 8px;
   transition: left 0.22s ease, max-width 0.22s ease;
+}
+
+.earth-site-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #f0b868;
+  box-shadow: 0 0 8px #f0b868;
+}
+
+.earth-site-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(240, 184, 104, 0.14);
+  border: 1px solid rgba(240, 184, 104, 0.42);
+  color: #ffe3ba;
+  font-variant-numeric: tabular-nums;
 }
 
 .mars-dot {
@@ -1492,7 +1526,8 @@ input[type="range"]::-webkit-slider-thumb {
   #dock,
   #geltingDikePanel,
   #issOrbitPanel,
-  #marsSurfacePanel {
+  #marsSurfacePanel,
+  #earthSitePanel {
     left: 50%;
     max-width: calc(100vw - 20px);
     bottom: 14px;
@@ -1534,6 +1569,7 @@ body.cinema-mode #hint,
 body.cinema-mode #issOrbitPanel,
 body.cinema-mode #geltingDikePanel,
 body.cinema-mode #marsSurfacePanel,
+body.cinema-mode #earthSitePanel,
 body.cinema-mode #pins-layer {
   opacity: 0 !important;
   pointer-events: none !important;

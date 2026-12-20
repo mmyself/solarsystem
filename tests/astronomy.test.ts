@@ -18,16 +18,28 @@ import {
   getPlanetEphemeris,
 } from '../src/astronomy/ephemeris.ts';
 import {
+  DUSTUPS_TEXAS_LOCATION,
   GELTING_DIKE_LOCATION,
+  JEBEL_IRHOUD_LOCATION,
   computeAndromedaSkyFrame,
   computeGeocentricSkyBodies,
   computeGeltingSunsetView,
   computeLocalEnuFrame,
+  computeSiteDayDate,
+  computeSiteNightDate,
+  computeSiteSunsetDate,
   computeSunAltitudeDeg,
   computeTodayDayDate,
   computeTonightNightDate,
   worldDirToLocalEnu,
 } from '../src/astronomy/groundObserver.ts';
+import {
+  clampDustupsWalk,
+  clampIrhoudWalk,
+  dustupsArroyoCenterEastM,
+  sampleDustupsHeightM,
+  sampleIrhoudHeightM,
+} from '../src/scene/earthLandmarkScene.ts';
 import {
   FALLBACK_ISS_ELEMENTS,
   computeIssState,
@@ -3593,4 +3605,48 @@ test('Gelting Drone-Zoom: vertical hover phases, satellite prewarm, handoff & to
   assert.ok(htmlSrc.includes('id="dikeDroneBtn"') && hudSrc.includes('onToggleDikeDrone'));
   assert.ok(hudSrc.includes('Drohnen-Zoom · Höhe'));
   assert.ok(GELTING_DRONE_TOUCHDOWN_M < GELTING_DRONE_START_ALT_M);
+});
+
+test('DUSTUPS Ranch (West Texas) & Jebel Irhoud (Morocco): coordinates, local solar presets, terrain & wiring', () => {
+  // 1. Real regional coordinates
+  assert.ok(DUSTUPS_TEXAS_LOCATION.latDeg > 30 && DUSTUPS_TEXAS_LOCATION.latDeg < 31.5);
+  assert.ok(DUSTUPS_TEXAS_LOCATION.lonDeg > -106 && DUSTUPS_TEXAS_LOCATION.lonDeg < -104);
+  assert.ok(Math.abs(JEBEL_IRHOUD_LOCATION.latDeg - 31.855) < 0.01);
+  assert.ok(Math.abs(JEBEL_IRHOUD_LOCATION.lonDeg + 8.8725) < 0.01);
+
+  // 2. Longitude-aware day, golden-hour sunset & night presets yield physically right Sun altitudes
+  const ref = new Date('2026-12-20T12:00:00Z');
+  for (const loc of [DUSTUPS_TEXAS_LOCATION, JEBEL_IRHOUD_LOCATION]) {
+    const dayAlt = computeSunAltitudeDeg(computeSiteDayDate(ref, loc), loc.latDeg, loc.lonDeg);
+    const sunsetAlt = computeSunAltitudeDeg(computeSiteSunsetDate(ref, loc), loc.latDeg, loc.lonDeg);
+    const nightAlt = computeSunAltitudeDeg(computeSiteNightDate(ref, loc), loc.latDeg, loc.lonDeg);
+    assert.ok(dayAlt > 20, `${loc.name} day sun too low: ${dayAlt}`);
+    assert.ok(sunsetAlt > 1 && sunsetAlt < 12, `${loc.name} sunset alt unexpected: ${sunsetAlt}`);
+    assert.ok(nightAlt < -12, `${loc.name} night sun too high: ${nightAlt}`);
+  }
+
+  // 3. DUSTUPS terrain: carved arroyo depression lower than bank & walk radius clamped to 72 m
+  const arroyoE = dustupsArroyoCenterEastM(-20);
+  assert.ok(sampleDustupsHeightM(arroyoE, -20) < sampleDustupsHeightM(arroyoE + 14, -20) - 1.0);
+  const cDust = clampDustupsWalk(120, 0);
+  assert.ok(Math.hypot(cDust.eastM, cDust.southM) <= 72.01);
+
+  // 4. Jebel Irhoud terrain: elevated cave terrace (~42 m) overlooking lower eastern savanna-steppe plain (< 6 m)
+  const terraceY = sampleIrhoudHeightM(0, 0);
+  const plainY = sampleIrhoudHeightM(200, 0);
+  assert.ok(terraceY > 38 && plainY < 6 && terraceY - plainY > 34, `Unexpected Irhoud relief: terrace=${terraceY}, plain=${plainY}`);
+  const cIrh = clampIrhoudWalk(80, 90);
+  assert.ok(cIrh.eastM <= 15.5 && Math.abs(cIrh.southM) <= 26);
+
+  // 5. Full wiring across cameraController, HUD, main & index.html
+  const ctrlSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/controls/cameraController.ts'), 'utf8');
+  assert.ok(ctrlSrc.includes('landOnEarthSite') && ctrlSrc.includes('launchFromEarthSiteToOrbit'));
+  assert.ok(ctrlSrc.includes('isEarthGroundSite'));
+
+  const htmlSrc = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(htmlSrc.includes('id="dustupsLandBtn"') && htmlSrc.includes('id="irhoudLandBtn"'));
+  assert.ok(htmlSrc.includes('id="earthSitePanel"') && htmlSrc.includes('id="earthSiteDroneBtn"'));
+
+  const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.ts'), 'utf8');
+  assert.ok(mainSrc.includes("new EarthLandmarkScene('dustups')") && mainSrc.includes("new EarthLandmarkScene('irhoud')"));
 });

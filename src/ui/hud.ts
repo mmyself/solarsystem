@@ -115,6 +115,13 @@ export interface HudCallbacks {
   onLaunchFromMars: () => void;
   onMarsDayMode: () => void;
   onMarsSunsetMode: () => void;
+  onLandDustups: () => void;
+  onLandIrhoud: () => void;
+  onLaunchFromEarthSite: (site: 'dustups' | 'irhoud') => void;
+  onEarthSiteDayMode: (site: 'dustups' | 'irhoud') => void;
+  onEarthSiteSunsetMode: (site: 'dustups' | 'irhoud') => void;
+  onEarthSiteNightMode: (site: 'dustups' | 'irhoud') => void;
+  onEarthSiteLiveMode: () => void;
 }
 
 type DockMenuId =
@@ -289,6 +296,19 @@ export class Hud {
   private readonly marsDayBtn = document.getElementById('marsDayBtn') as HTMLButtonElement;
   private readonly marsSunsetBtn = document.getElementById('marsSunsetBtn') as HTMLButtonElement;
   private readonly marsLaunchBtn = document.getElementById('marsLaunchBtn') as HTMLButtonElement;
+
+  private readonly dustupsLandBtn = document.getElementById('dustupsLandBtn') as HTMLButtonElement;
+  private readonly irhoudLandBtn = document.getElementById('irhoudLandBtn') as HTMLButtonElement;
+  private readonly earthSitePanel = document.getElementById('earthSitePanel')!;
+  private readonly earthSiteTitle = document.getElementById('earthSiteTitle')!;
+  private readonly earthSiteCoords = document.getElementById('earthSiteCoords')!;
+  private readonly earthSiteTelemetry = document.getElementById('earthSiteTelemetry')!;
+  private readonly earthSiteDayBtn = document.getElementById('earthSiteDayBtn') as HTMLButtonElement;
+  private readonly earthSiteSunsetBtn = document.getElementById('earthSiteSunsetBtn') as HTMLButtonElement;
+  private readonly earthSiteNightBtn = document.getElementById('earthSiteNightBtn') as HTMLButtonElement;
+  private readonly earthSiteLiveBtn = document.getElementById('earthSiteLiveBtn') as HTMLButtonElement;
+  private readonly earthSiteDroneBtn = document.getElementById('earthSiteDroneBtn') as HTMLButtonElement;
+  private readonly earthSiteLaunchBtn = document.getElementById('earthSiteLaunchBtn') as HTMLButtonElement;
 
   private groundMode: GroundMode = 'none';
   private groundSite: GroundSite = 'none';
@@ -576,6 +596,47 @@ export class Hud {
         this.callbacks.onLandGeltingDike();
       }
     });
+    this.dustupsLandBtn.addEventListener('click', () => {
+      if (this.groundSite === 'dustups' && (this.groundMode === 'standing' || this.groundMode === 'landing')) {
+        this.callbacks.onLaunchFromEarthSite('dustups');
+      } else {
+        this.callbacks.onLandDustups();
+      }
+    });
+    this.irhoudLandBtn.addEventListener('click', () => {
+      if (this.groundSite === 'irhoud' && (this.groundMode === 'standing' || this.groundMode === 'landing')) {
+        this.callbacks.onLaunchFromEarthSite('irhoud');
+      } else {
+        this.callbacks.onLandIrhoud();
+      }
+    });
+    this.earthSiteDayBtn.addEventListener('click', () => {
+      if (this.groundSite === 'dustups' || this.groundSite === 'irhoud') {
+        this.callbacks.onEarthSiteDayMode(this.groundSite);
+      }
+    });
+    this.earthSiteSunsetBtn.addEventListener('click', () => {
+      if (this.groundSite === 'dustups' || this.groundSite === 'irhoud') {
+        this.callbacks.onEarthSiteSunsetMode(this.groundSite);
+      }
+    });
+    this.earthSiteNightBtn.addEventListener('click', () => {
+      if (this.groundSite === 'dustups' || this.groundSite === 'irhoud') {
+        this.callbacks.onEarthSiteNightMode(this.groundSite);
+      }
+    });
+    this.earthSiteLiveBtn.addEventListener('click', () => {
+      this.callbacks.onEarthSiteLiveMode();
+    });
+    this.earthSiteDroneBtn.addEventListener('click', () => {
+      const active = this.callbacks.onToggleDikeDrone();
+      this.syncDikeDroneBtn(active);
+    });
+    this.earthSiteLaunchBtn.addEventListener('click', () => {
+      if (this.groundSite === 'dustups' || this.groundSite === 'irhoud') {
+        this.callbacks.onLaunchFromEarthSite(this.groundSite);
+      }
+    });
     this.dikeDayBtn.addEventListener('click', () => {
       this.dikeTimeSlider.value = '0';
       this.callbacks.onDikeDayMode();
@@ -716,6 +777,9 @@ export class Hud {
     this.dikeDroneBtn.textContent = active ? '🚶 Laufen (F)' : '🚁 Drohne (F)';
     this.dikeDroneBtn.style.borderColor = active ? '#66f7b0' : '';
     this.dikeDroneBtn.style.background = active ? 'rgba(65, 224, 148, 0.28)' : '';
+    this.earthSiteDroneBtn.textContent = active ? '🚶 Laufen (F)' : '🚁 Drohne (F)';
+    this.earthSiteDroneBtn.style.borderColor = active ? '#66f7b0' : '';
+    this.earthSiteDroneBtn.style.background = active ? 'rgba(65, 224, 148, 0.28)' : '';
   }
 
   private buildSolarPins(): void {
@@ -913,10 +977,13 @@ export class Hud {
       this.issOrbitPanel.classList.add('hidden');
       this.geltingDikePanel.classList.add('hidden');
       this.marsSurfacePanel.classList.add('hidden');
+      this.earthSitePanel.classList.add('hidden');
       return;
     }
     const standingGelting = this.groundMode === 'standing' && this.groundSite === 'gelting';
     const standingMars = this.groundMode === 'standing' && this.groundSite === 'mars';
+    const standingEarthSite =
+      this.groundMode === 'standing' && (this.groundSite === 'dustups' || this.groundSite === 'irhoud');
     const showIss =
       this.groundMode === 'none' && this.domain === 'solar-system' && this.earthOrbitActive;
     const showDock =
@@ -924,6 +991,7 @@ export class Hud {
 
     this.geltingDikePanel.classList.toggle('hidden', !standingGelting);
     this.marsSurfacePanel.classList.toggle('hidden', !standingMars);
+    this.earthSitePanel.classList.toggle('hidden', !standingEarthSite);
     this.issOrbitPanel.classList.toggle('hidden', !showIss);
     this.dock.classList.toggle('hidden', !showDock);
   }
@@ -1677,6 +1745,22 @@ export class Hud {
       : '🌊 Landung Deich · Gelting';
     this.geltingDikeBtn.classList.toggle('airborne', onGelting);
 
+    const onDustups = site === 'dustups' && (mode === 'standing' || mode === 'landing');
+    this.dustupsLandBtn.textContent = onDustups ? '🚀 In den Orbit' : '🏜️ DUSTUPS · TX';
+    this.dustupsLandBtn.classList.toggle('airborne', onDustups);
+
+    const onIrhoud = site === 'irhoud' && (mode === 'standing' || mode === 'landing');
+    this.irhoudLandBtn.textContent = onIrhoud ? '🚀 In den Orbit' : '⛰️ Jebel Irhoud';
+    this.irhoudLandBtn.classList.toggle('airborne', onIrhoud);
+
+    if (site === 'dustups') {
+      this.earthSiteTitle.textContent = 'DUSTUPS Ranch · West-Texas';
+      this.earthSiteCoords.textContent = '30,82° N · 105,10° W';
+    } else if (site === 'irhoud') {
+      this.earthSiteTitle.textContent = 'Jebel Irhoud · Marokko';
+      this.earthSiteCoords.textContent = '31,86° N · 8,87° W';
+    }
+
     if (mode === 'standing') {
       this.solarControlsGroup.open = false;
     } else if (mode === 'none' && !this.earthOrbitActive && this.domain === 'solar-system') {
@@ -1686,8 +1770,10 @@ export class Hud {
     this.syncDikeConstellationBtn();
     if (mode !== 'standing' || site !== 'gelting') {
       this.syncDikeSpotBtn('dike');
-      this.syncDikeDroneBtn(false);
       this.openDikeMenu(null);
+    }
+    if (mode !== 'standing' || (site !== 'gelting' && site !== 'dustups' && site !== 'irhoud')) {
+      this.syncDikeDroneBtn(false);
     }
     this.syncBottomPanels();
 
@@ -1713,6 +1799,40 @@ export class Hud {
     if (tel.site === 'mars') {
       const mSky = sunAltDeg < 11 ? 'Blauer Mars-Abend' : 'Butterscotch-Himmel (Sol)';
       this.marsTelemetry.textContent = `Blick: ${comp} ${Math.round(tel.azDeg)}° · Höhe ${elSign}${Math.round(tel.elDeg)}° · ${mSky}`;
+      return;
+    }
+    if (tel.site === 'dustups' || tel.site === 'irhoud') {
+      this.syncDikeDroneBtn(Boolean(tel.droneActive));
+      if (tel.droneActive) {
+        const altM = Math.max(1.7, tel.droneAltM);
+        const altLabel =
+          altM < 1_000
+            ? `${Math.round(altM)} m`
+            : altM < 100_000
+              ? `${(altM / 1_000).toFixed(1).replace('.', ',')} km`
+              : `${Math.round(altM / 1_000).toLocaleString('de-DE')} km`;
+        this.earthSiteTelemetry.textContent = `Drohnen-Zoom · Höhe ${altLabel} · Blick ${comp} ${Math.round(tel.azDeg)}°`;
+        if (this.domain === 'solar-system') {
+          this.hintEl.textContent =
+            'Scrollen = Hoch/Runter (unter 2 m = Laufen) · Ziehen = Drehen/Neigen · F = Laufen';
+        }
+      } else {
+        const skyLabel = sunAltDeg > 5 ? 'Taghimmel' : sunAltDeg > 0 ? 'Goldene Stunde'
+          : sunAltDeg > -6 ? 'Dämmerung' : sunAltDeg > -12 ? 'Blaue Stunde' : 'Nachthimmel';
+        this.earthSiteTelemetry.textContent = `Blick: ${comp} ${Math.round(tel.azDeg)}° · Höhe ${elSign}${Math.round(tel.elDeg)}° · ${skyLabel}`;
+        if (this.domain === 'solar-system') {
+          this.hintEl.textContent =
+            'Ziehen = Umschauen · WASD/Pfeile = Gehen · F oder Alt+Scroll = Drohnen-Zoom · Esc = Start in den Orbit';
+        }
+      }
+      const isDay = sunAltDeg > 5;
+      const lowSun = !isDay && sunAltDeg > -5;
+      this.earthSiteDayBtn.style.borderColor = isDay ? 'var(--accent)' : '';
+      this.earthSiteDayBtn.style.background = isDay ? 'rgba(255, 204, 110, 0.24)' : '';
+      this.earthSiteSunsetBtn.style.borderColor = lowSun ? 'var(--accent)' : '';
+      this.earthSiteSunsetBtn.style.background = lowSun ? 'rgba(255, 140, 85, 0.26)' : '';
+      this.earthSiteNightBtn.style.borderColor = !isDay && !lowSun ? 'var(--accent)' : '';
+      this.earthSiteNightBtn.style.background = !isDay && !lowSun ? 'rgba(120, 176, 255, 0.26)' : '';
       return;
     }
     this.syncDikeDroneBtn(Boolean(tel.droneActive));
@@ -2078,7 +2198,10 @@ export class Hud {
       (groundMix > 0.02 ||
         this.groundMode === 'landing' ||
         this.groundMode === 'launching' ||
-        (this.groundMode === 'standing' && this.groundSite === 'gelting'))
+        (this.groundMode === 'standing' &&
+          (this.groundSite === 'gelting' ||
+            this.groundSite === 'dustups' ||
+            this.groundSite === 'irhoud')))
     ) {
       for (const el of this.solarPinEls.values()) this.hidePin(el);
       for (const el of this.lunarSitePinEls.values()) this.hidePin(el);

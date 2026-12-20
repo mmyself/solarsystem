@@ -104,6 +104,10 @@
           </div>
           <button id="journeyReverseBtn" class="journey-reverse-btn" type="button" title="Vom Universum-Horizont (CMB) zurück bis auf den Geltinger Deich fliegen">↩ Rückflug · CMB → Deich</button>
           <button id="geltingDikeBtn" class="dike-action-btn" type="button" title="Aus dem Orbit auf dem Deich am Gammeldamm (Gelting) landen oder wieder starten">🌊 Landung Deich · Gelting</button>
+          <div class="earth-sites-row">
+            <button id="dustupsLandBtn" class="dike-action-btn earth-site-btn" type="button" title="In der texanischen Wüste bei Shaun Overtons DUSTUPS Ranch (Eagle Mountains) landen">🏜️ DUSTUPS · TX</button>
+            <button id="irhoudLandBtn" class="dike-action-btn earth-site-btn" type="button" title="Auf dem Höhlenhügel Jebel Irhoud (Marokko, ältester Homo sapiens) landen">⛰️ Jebel Irhoud</button>
+          </div>
           <div id="journeyStagesDrawer" class="journey-stages-drawer hidden">
             <div class="journey-preset-row" role="group" aria-label="Reise-Umfang">
               <button id="journeyPresetCompact" class="preset-pill active" type="button">Kompakt (19)</button>
@@ -392,6 +396,27 @@
           <button id="marsSunsetBtn" title="Blauer Mars-Sonnenuntergang">🌅 Mars-Abend</button>
           <button id="marsLaunchBtn" class="dike-launch-btn" title="Zurück in den Mars-Orbit starten">🚀 Mars-Orbit</button>
         </div>
+      </div>
+    </section>
+
+    <section id="earthSitePanel" class="glass-panel hidden" aria-label="Erd-Landepunkt Ansicht">
+      <div class="iss-head">
+        <div class="iss-title">
+          <span class="earth-site-dot"></span>
+          <strong id="earthSiteTitle">DUSTUPS Ranch · West-Texas</strong>
+          <span id="earthSiteCoords" class="earth-site-badge">30,82° N · 105,10° W</span>
+        </div>
+        <div id="earthSiteTelemetry" class="iss-telemetry">Blick: NNO 18° · Höhe +3° · Taghimmel</div>
+        <div class="iss-actions">
+          <button id="earthSiteLaunchBtn" class="dike-launch-btn" type="button" title="Zurück in die Erdumlaufbahn starten">🚀 In den Orbit</button>
+        </div>
+      </div>
+      <div class="dike-primary-bar">
+        <button id="earthSiteDayBtn" type="button" title="Lokales Tageslicht (Sonnenmittag)">☀️ Tag</button>
+        <button id="earthSiteSunsetBtn" type="button" title="Goldene Stunde / Sonnenuntergang vor Ort">🌅 Abend</button>
+        <button id="earthSiteNightBtn" type="button" title="Lokaler Nachthimmel mit Sternen & Milchstraße">🌙 Nacht</button>
+        <button id="earthSiteLiveBtn" type="button" title="Aktuelle Echtzeit-Uhrzeit">🕒 Live</button>
+        <button id="earthSiteDroneBtn" type="button" title="Drohnen-Zoom (Taste F oder Alt+Scroll)">🚁 Drohne (F)</button>
       </div>
     </section>
 

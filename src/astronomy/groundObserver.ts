@@ -23,6 +23,30 @@ export const GELTING_DIKE_LOCATION: GroundObserverLocation = {
   elevationM: 4.2,
 };
 
+/**
+ * Shaun Overton's DUSTUPS Ranch desert restoration project in the foothills of the Eagle Mountains, Hudspeth County, West Texas.
+ * Coordinates approximate the public regional foothills footprint (exact private parcel kept unexposed by project owner).
+ */
+export const DUSTUPS_TEXAS_LOCATION: GroundObserverLocation = {
+  name: 'DUSTUPS Ranch · West-Texas',
+  subtitle: 'Ausläufer der Eagle Mountains · Chihuahua-Wüste',
+  latDeg: 30.818,
+  lonDeg: -105.095,
+  elevationM: 1220,
+};
+
+/**
+ * Jebel Irhoud archaeological limestone cave hill overlooking the savanna-steppe plain, Youssoufia Province, Morocco.
+ * Site of the oldest known Homo sapiens fossils (~315,000 years ago).
+ */
+export const JEBEL_IRHOUD_LOCATION: GroundObserverLocation = {
+  name: 'Jebel Irhoud · Marokko',
+  subtitle: 'Höhlenhügel (Homo sapiens, ~315.000 J.) · Blick über die Steppe',
+  latDeg: 31.855,
+  lonDeg: -8.8725,
+  elevationM: 592,
+};
+
 export interface LocalEnuFrame {
   east: THREE.Vector3;
   north: THREE.Vector3;
@@ -198,6 +222,43 @@ function sunSceneDirection(time: Astronomy.AstroTime): THREE.Vector3 {
 }
 
 /**
+ * Picks a longitude-aware local solar noon instant so sites across any timezone
+ * (West Texas UTC-7, Morocco UTC+0/+1) open in crisp daylight.
+ */
+export function computeSiteDayDate(baseDate: Date, loc: GroundObserverLocation): Date {
+  if (computeSunAltitudeDeg(baseDate, loc.latDeg, loc.lonDeg) >= 12.0) {
+    return new Date(baseDate.getTime());
+  }
+  const dayStartUtc = Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth(), baseDate.getUTCDate());
+  const noonHoursUtc = 12 - loc.lonDeg / 15;
+  return new Date(dayStartUtc + noonHoursUtc * 3_600_000);
+}
+
+/**
+ * Picks a longitude-aware golden-hour descending Sun instant (~+6.5° elevation) on the local solar day.
+ */
+export function computeSiteSunsetDate(baseDate: Date, loc: GroundObserverLocation): Date {
+  const observer = new Astronomy.Observer(loc.latDeg, loc.lonDeg, loc.elevationM);
+  const dayStartUtc = Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth(), baseDate.getUTCDate());
+  const localNoon = new Date(dayStartUtc + (12 - loc.lonDeg / 15) * 3_600_000);
+  const found = Astronomy.SearchAltitude(Astronomy.Body.Sun, observer, -1, localNoon, 1, 6.5);
+  if (found) return found.date;
+  return new Date(dayStartUtc + (18 - loc.lonDeg / 15) * 3_600_000);
+}
+
+/**
+ * Picks a longitude-aware deep local night instant (~22:30 local solar time, Sun <= -12°).
+ */
+export function computeSiteNightDate(baseDate: Date, loc: GroundObserverLocation): Date {
+  if (computeSunAltitudeDeg(baseDate, loc.latDeg, loc.lonDeg) <= -12.0) {
+    return new Date(baseDate.getTime());
+  }
+  const dayStartUtc = Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth(), baseDate.getUTCDate());
+  const nightHoursUtc = 22.5 - loc.lonDeg / 15;
+  return new Date(dayStartUtc + nightHoursUtc * 3_600_000);
+}
+
+/**
  * Computes exact sky directions in BOTH J2000 Scene space and local ENU horizon frame
  * for Sun, topocentric Moon (eliminating ~0.9° lunar parallax) and the 5 bright naked-eye planets.
  */
@@ -205,10 +266,11 @@ export function computeGeocentricSkyBodies(
   date: Date,
   enu: LocalEnuFrame,
   latDeg = GELTING_DIKE_LOCATION.latDeg,
-  lonDeg = GELTING_DIKE_LOCATION.lonDeg
+  lonDeg = GELTING_DIKE_LOCATION.lonDeg,
+  elevationM = GELTING_DIKE_LOCATION.elevationM
 ): GeocentricSkyBodyState[] {
   const time = Astronomy.MakeTime(date);
-  const obs = new Astronomy.Observer(latDeg, lonDeg, GELTING_DIKE_LOCATION.elevationM);
+  const obs = new Astronomy.Observer(latDeg, lonDeg, elevationM);
   const out: GeocentricSkyBodyState[] = [];
 
   // Sun (geocentric from Earth -> -HelioVector(Earth) with aberration/light-time)

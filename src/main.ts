@@ -7,9 +7,14 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { getBodyLiveInfo, getGalacticToSceneMatrix } from './astronomy/ephemeris.ts';
 import {
+  DUSTUPS_TEXAS_LOCATION,
   GELTING_DIKE_LOCATION,
+  JEBEL_IRHOUD_LOCATION,
   computeGeltingSunsetView,
   computeLocalEnuFrame,
+  computeSiteDayDate,
+  computeSiteNightDate,
+  computeSiteSunsetDate,
   computeSunAltitudeDeg,
   computeTodayDayDate,
   computeTonightNightDate,
@@ -38,6 +43,7 @@ import {
   createApproachFalshoftLighthouseGroup,
   setApproachFalshoftOpacity,
 } from './scene/geltingDikeScene.ts';
+import { EarthLandmarkScene } from './scene/earthLandmarkScene.ts';
 import { InterstellarScene } from './scene/interstellarScene.ts';
 import { MarsSurfaceScene } from './scene/marsSurfaceScene.ts';
 import { GALACTIC_LANDMARKS, type GalacticLandmarkId } from './scene/milkyWay3D.ts';
@@ -193,12 +199,16 @@ const approachMaterial = new THREE.ShaderMaterial({
 });
 const approachQuad = new FullScreenQuad(approachMaterial);
 const marsSurfaceScene = new MarsSurfaceScene(renderer);
+const dustupsScene = new EarthLandmarkScene('dustups');
+const irhoudScene = new EarthLandmarkScene('irhoud');
 const interstellarScene = new InterstellarScene();
 const warpStreaks = new WarpStreaks();
 scene.add(
   skyDome.group,
   solarScene.solarRoot,
   geltingDikeScene.group,
+  dustupsScene.group,
+  irhoudScene.group,
   marsSurfaceScene.group,
   interstellarScene.root,
   warpStreaks.group
@@ -819,6 +829,53 @@ const hud = new Hud({
     journeyCtrl.stop();
     cameraCtrl.landOnMarsRover(8.5);
   },
+  onLandDustups: () => {
+    journeyCtrl.stop();
+    const targetMs = computeSiteDayDate(new Date(simTimeMs), DUSTUPS_TEXAS_LOCATION).getTime();
+    smoothSimTimeTransition = { startMs: simTimeMs, targetMs, elapsed: 0, duration: 2.5 };
+    cameraCtrl.landOnEarthSite('dustups', 16.0);
+  },
+  onLandIrhoud: () => {
+    journeyCtrl.stop();
+    const targetMs = computeSiteDayDate(new Date(simTimeMs), JEBEL_IRHOUD_LOCATION).getTime();
+    smoothSimTimeTransition = { startMs: simTimeMs, targetMs, elapsed: 0, duration: 2.5 };
+    cameraCtrl.landOnEarthSite('irhoud', 16.0);
+  },
+  onLaunchFromEarthSite: (site) => {
+    journeyCtrl.stop();
+    cameraCtrl.launchFromEarthSiteToOrbit(site, 14.0);
+  },
+  onEarthSiteDayMode: (site) => {
+    const loc = site === 'dustups' ? DUSTUPS_TEXAS_LOCATION : JEBEL_IRHOUD_LOCATION;
+    smoothSimTimeTransition = {
+      startMs: simTimeMs,
+      targetMs: computeSiteDayDate(new Date(simTimeMs), loc).getTime(),
+      elapsed: 0,
+      duration: 1.4,
+    };
+  },
+  onEarthSiteSunsetMode: (site) => {
+    const loc = site === 'dustups' ? DUSTUPS_TEXAS_LOCATION : JEBEL_IRHOUD_LOCATION;
+    smoothSimTimeTransition = {
+      startMs: simTimeMs,
+      targetMs: computeSiteSunsetDate(new Date(simTimeMs), loc).getTime(),
+      elapsed: 0,
+      duration: 1.4,
+    };
+  },
+  onEarthSiteNightMode: (site) => {
+    const loc = site === 'dustups' ? DUSTUPS_TEXAS_LOCATION : JEBEL_IRHOUD_LOCATION;
+    smoothSimTimeTransition = {
+      startMs: simTimeMs,
+      targetMs: computeSiteNightDate(new Date(simTimeMs), loc).getTime(),
+      elapsed: 0,
+      duration: 1.4,
+    };
+  },
+  onEarthSiteLiveMode: () => {
+    smoothSimTimeTransition = null;
+    simTimeMs = Date.now();
+  },
   onLaunchFromMars: () => {
     journeyCtrl.stop();
     cameraCtrl.launchFromMarsToOrbit(6.5);
@@ -1279,13 +1336,21 @@ window.addEventListener('keydown', (e) => {
   } else if (e.code === 'Escape') {
     if (cameraCtrl.groundMode === 'standing' || cameraCtrl.groundMode === 'landing') {
       if (cameraCtrl.groundSite === 'mars') cameraCtrl.launchFromMarsToOrbit(6.5);
-      else cameraCtrl.launchFromGeltingDikeToOrbit(26.0);
+      else if (cameraCtrl.groundSite === 'dustups' || cameraCtrl.groundSite === 'irhoud') {
+        cameraCtrl.launchFromEarthSiteToOrbit(cameraCtrl.groundSite, 14.0);
+      } else cameraCtrl.launchFromGeltingDikeToOrbit(26.0);
     } else if (cameraCtrl.earthOrbitActive) {
       cameraCtrl.exitEarthOrbit(true);
     } else {
       cameraCtrl.flyToOverview();
     }
-  } else if (e.code === 'KeyF' && cameraCtrl.groundMode === 'standing' && cameraCtrl.groundSite === 'gelting') {
+  } else if (
+    e.code === 'KeyF' &&
+    cameraCtrl.groundMode === 'standing' &&
+    (cameraCtrl.groundSite === 'gelting' ||
+      cameraCtrl.groundSite === 'dustups' ||
+      cameraCtrl.groundSite === 'irhoud')
+  ) {
     e.preventDefault();
     cameraCtrl.toggleGeltingDroneMode();
   } else if (e.code === 'KeyR') {
@@ -1464,7 +1529,10 @@ renderer.setAnimationLoop(() => {
     domain === 'solar-system' &&
     !xrManager.inXr &&
     cameraCtrl.groundMode === 'standing' &&
-    (cameraCtrl.groundSite === 'gelting' || cameraCtrl.groundSite === 'mars') &&
+    (cameraCtrl.groundSite === 'gelting' ||
+      cameraCtrl.groundSite === 'dustups' ||
+      cameraCtrl.groundSite === 'irhoud' ||
+      cameraCtrl.groundSite === 'mars') &&
     !cameraCtrl.isGeltingDroneHighAlt();
 
   if (domain === 'solar-system') {
@@ -1504,6 +1572,8 @@ renderer.setAnimationLoop(() => {
     // Prewarm destination 1:1 scene during Phase 1 descent so handoff has zero shader/texture stall
     if (cameraCtrl.groundMode === 'landing') {
       if (cameraCtrl.groundSite === 'gelting') geltingDikeScene.ensureInitialized(qualityPreset === 'quest');
+      else if (cameraCtrl.groundSite === 'dustups') dustupsScene.ensureInitialized();
+      else if (cameraCtrl.groundSite === 'irhoud') irhoudScene.ensureInitialized();
       else if (cameraCtrl.groundSite === 'mars') marsSurfaceScene.ensureInitialized();
     }
   }
@@ -1515,6 +1585,8 @@ renderer.setAnimationLoop(() => {
     : cameraCtrl.groundSite === 'gelting'
       ? cameraCtrl.groundMix
       : 0;
+  const dustupsMix = !xrManager.inXr && cameraCtrl.groundSite === 'dustups' ? cameraCtrl.groundMix : 0;
+  const irhoudMix = !xrManager.inXr && cameraCtrl.groundSite === 'irhoud' ? cameraCtrl.groundMix : 0;
   const marsMix = xrManager.inXr
     ? xrGroundSite === 'mars'
       ? 1.0
@@ -1567,8 +1639,10 @@ renderer.setAnimationLoop(() => {
     approachFalshoftGroup.visible = false;
   }
   const showGelting = domain === 'solar-system' && Boolean(earthBody) && geltingMix > 0.0005;
+  const showDustups = domain === 'solar-system' && Boolean(earthBody) && dustupsMix > 0.0005;
+  const showIrhoud = domain === 'solar-system' && Boolean(earthBody) && irhoudMix > 0.0005;
   const showMars = domain === 'solar-system' && Boolean(marsBody) && marsMix > 0.0005;
-  const showGround = showGelting || showMars;
+  const showGround = showGelting || showDustups || showIrhoud || showMars;
 
   let geltingSky = null;
   if ((showGelting || landscapeMix > 0) && earthBody) {
@@ -1585,6 +1659,18 @@ renderer.setAnimationLoop(() => {
     if (landscapeMix > 0) geltingDikeScene.group.visible = false;
   } else {
     geltingDikeScene.group.visible = false;
+  }
+
+  if (showDustups && earthBody) {
+    dustupsScene.update(elapsed, simDate, earthBody.mesh.quaternion, dustupsMix);
+  } else {
+    dustupsScene.group.visible = false;
+  }
+
+  if (showIrhoud && earthBody) {
+    irhoudScene.update(elapsed, simDate, earthBody.mesh.quaternion, irhoudMix);
+  } else {
+    irhoudScene.group.visible = false;
   }
 
   let marsSky = null;
@@ -1656,7 +1742,11 @@ renderer.setAnimationLoop(() => {
       domain === 'solar-system'
         ? cameraCtrl.groundSite === 'mars'
           ? 1.0 - marsSurfaceScene.getStarDimFactor() * marsMix
-          : 1.0 - geltingDikeScene.getStarDimFactor() * geltingMix
+          : cameraCtrl.groundSite === 'dustups'
+            ? 1.0 - dustupsScene.getStarDimFactor() * dustupsMix
+            : cameraCtrl.groundSite === 'irhoud'
+              ? 1.0 - irhoudScene.getStarDimFactor() * irhoudMix
+              : 1.0 - geltingDikeScene.getStarDimFactor() * geltingMix
         : 1.0;
     skyDome.setGroundScintillation(elapsed, domain === 'solar-system' ? geltingMix : 0);
     skyDome.setTransitionOptics({
@@ -1672,11 +1762,13 @@ renderer.setAnimationLoop(() => {
   if (handoffVeilEl) {
     handoffVeilEl.style.opacity = cameraCtrl.handoffVeilOpacity.toFixed(3);
     if (cameraCtrl.handoffVeilOpacity > 0.001) {
-      const sunAltDeg = computeSunAltitudeDeg(
-        simDate,
-        GELTING_DIKE_LOCATION.latDeg,
-        GELTING_DIKE_LOCATION.lonDeg
-      );
+      const veilLoc =
+        cameraCtrl.groundSite === 'dustups'
+          ? DUSTUPS_TEXAS_LOCATION
+          : cameraCtrl.groundSite === 'irhoud'
+            ? JEBEL_IRHOUD_LOCATION
+            : GELTING_DIKE_LOCATION;
+      const sunAltDeg = computeSunAltitudeDeg(simDate, veilLoc.latDeg, veilLoc.lonDeg);
       handoffVeilEl.style.background = computeHandoffVeilColors(sunAltDeg).background;
     }
   }
@@ -1703,7 +1795,13 @@ renderer.setAnimationLoop(() => {
       cameraCtrl.autoSunlitShifted
     );
     const groundSunAlt =
-      cameraCtrl.groundSite === 'mars' ? marsSurfaceScene.lastSunAltDeg : geltingDikeScene.lastSunAltDeg;
+      cameraCtrl.groundSite === 'mars'
+        ? marsSurfaceScene.lastSunAltDeg
+        : cameraCtrl.groundSite === 'dustups'
+          ? dustupsScene.lastSunAltDeg
+          : cameraCtrl.groundSite === 'irhoud'
+            ? irhoudScene.lastSunAltDeg
+            : geltingDikeScene.lastSunAltDeg;
     hud.updateGroundTelemetry(
       cameraCtrl.getGroundTelemetry(),
       groundSunAlt,
