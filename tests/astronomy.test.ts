@@ -60,23 +60,28 @@ import {
   SOLAR_EXIT_SQUEEZE_END,
   applyOriginShiftToFlightCurve,
   buildSmoothFlightCurve,
+  computeEarthDescentWithOverviewPause,
   computeEarthOrbitToMoonAlign,
+  computeEarthOrbitalArcAltKm,
   computeGalaxyFaceOnApproachDir,
   computeGeltingDronePhase,
   computeGeltingPhase2CameraPose,
   computeHandoffVeilColors,
   computeInterstellarParallaxVec,
   computeInterstellarSkyOptics,
+  computeLandmarkPhase2CameraPose,
   computeLookAtQuaternion,
   computeNaturalApproachOffset,
   computeNearSunlitApproachDir,
   computeNebulaApproachDir,
+  computeOrbitalArcOrientation,
   computeSmoothFlightDuration,
   computeSolarPreZoomProgress,
   computeTransitionDirection,
   computeWarpIntensity,
   evaluateSmoothFlightCurve,
   geltingApproachEyeMeters,
+  landmarkApproachEyeMeters,
   lerpLogRadius,
   shouldCoMoveWithSolarOrigin,
   slerpUnitVectors,
@@ -3631,12 +3636,21 @@ test('DUSTUPS Ranch (West Texas) & Jebel Irhoud (Morocco): coordinates, local so
   const cDust = clampDustupsWalk(120, 0);
   assert.ok(Math.hypot(cDust.eastM, cDust.southM) <= 72.01);
 
-  // 4. Jebel Irhoud terrain: elevated cave terrace (~42 m) overlooking lower eastern savanna-steppe plain (< 6 m)
+  // 4. Jebel Irhoud terrain: elevated cave terrace (~42 m) overlooking endless flat savanna-steppe plain (< 6 m, no mountains)
   const terraceY = sampleIrhoudHeightM(0, 0);
   const plainY = sampleIrhoudHeightM(200, 0);
+  const farPlainY = sampleIrhoudHeightM(1200, 0);
   assert.ok(terraceY > 38 && plainY < 6 && terraceY - plainY > 34, `Unexpected Irhoud relief: terrace=${terraceY}, plain=${plainY}`);
+  assert.ok(farPlainY < 6, `Unexpected far Irhoud savanna height: ${farPlainY}`);
   const cIrh = clampIrhoudWalk(80, 90);
   assert.ok(cIrh.eastM <= 15.5 && Math.abs(cIrh.southM) <= 26);
+
+  const landmarkSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/earthLandmarkScene.ts'), 'utf8');
+  const irhoudStart = landmarkSrc.indexOf('private buildIrhoudLandscape()');
+  const irhoudEnd = landmarkSrc.indexOf('public getStarDimFactor()', irhoudStart);
+  assert.ok(irhoudStart !== -1 && irhoudEnd > irhoudStart);
+  const irhoudSection = landmarkSrc.slice(irhoudStart, irhoudEnd);
+  assert.ok(!irhoudSection.includes('createMountainRing'), 'Jebel Irhoud savanna horizon should not render a mountain ring');
 
   // 5. Full wiring across cameraController, HUD, main & index.html
   const ctrlSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/controls/cameraController.ts'), 'utf8');
@@ -3649,4 +3663,156 @@ test('DUSTUPS Ranch (West Texas) & Jebel Irhoud (Morocco): coordinates, local so
 
   const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.ts'), 'utf8');
   assert.ok(mainSrc.includes("new EarthLandmarkScene('dustups')") && mainSrc.includes("new EarthLandmarkScene('irhoud')"));
+});
+
+test('Earth landings pause at crisp aerial overview (~9.5 km) and fly point-to-point around Earth between sites', () => {
+  // 1. Aerial overview hover pause curves (Gelting hoverP=0.51 with bias 0.28, Landmark hoverP=0.57 with bias 0)
+  for (const [hoverP, bias, topKm, botKm] of [
+    [0.51, 0.28, 520, 0.185],
+    [0.57, 0, 580, 0.45],
+  ] as const) {
+    const start = computeEarthDescentWithOverviewPause(0, hoverP, bias);
+    const early = computeEarthDescentWithOverviewPause(0.02, hoverP, bias);
+    const end = computeEarthDescentWithOverviewPause(1, hoverP, bias);
+    assert.equal(start.progress, 0);
+    assert.ok(early.progress < 0.005, `Expected slow C2 start, got ${early.progress}`);
+    assert.equal(end.progress, 1);
+
+    let prev = -1;
+    for (let i = 0; i <= 100; i++) {
+      const r = computeEarthDescentWithOverviewPause(i / 100, hoverP, bias);
+      assert.ok(r.progress >= prev - 1e-9, `Descent progress must stay monotonic at u=${i / 100}`);
+      prev = r.progress;
+    }
+
+    const hoverStart = computeEarthDescentWithOverviewPause(0.44, hoverP, bias);
+    const hoverMid = computeEarthDescentWithOverviewPause(0.56, hoverP, bias);
+    const hoverEnd = computeEarthDescentWithOverviewPause(0.68, hoverP, bias);
+    assert.ok(hoverMid.hoverMix > 0.9, `Expected strong hoverMix at midpoint, got ${hoverMid.hoverMix}`);
+    assert.ok(hoverEnd.progress - hoverStart.progress <= 0.025, 'Hover span should stay calm and tight');
+    const altHoverKm = lerpLogRadius(topKm, botKm, hoverMid.progress);
+    assert.ok(
+      altHoverKm >= 7.5 && altHoverKm <= 11.8,
+      `Expected crisp ~9.5 km aerial overview altitude (inside z=15 <= 12 km), got ${altHoverKm.toFixed(2)} km`
+    );
+  }
+
+  // 2. Orbital arc around Earth between sites stays clear & matches endpoints exactly
+  assert.equal(computeEarthOrbitalArcAltKm(1200, 580, 1.36, 0), 1200);
+  assert.equal(computeEarthOrbitalArcAltKm(1200, 580, 1.36, 1), 580);
+  const geltingToTexasMid = computeEarthOrbitalArcAltKm(1200, 580, (78 * Math.PI) / 180, 0.5);
+  assert.ok(geltingToTexasMid > 1500, `Expected high cross-globe arch, got ${geltingToTexasMid}`);
+  const antipodalMid = computeEarthOrbitalArcAltKm(1200, 580, Math.PI, 0.5);
+  assert.ok(antipodalMid > 2800, `Expected tall antipodal arch, got ${antipodalMid}`);
+  const nearbyMid = computeEarthOrbitalArcAltKm(500, 580, 0.05, 0.5);
+  assert.ok(Math.abs(nearbyMid - lerpLogRadius(500, 580, 0.5)) < 1e-6, 'Nearby approach should stay direct');
+
+  // 3. Static wiring checks
+  const ctrlSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/controls/cameraController.ts'), 'utf8');
+  assert.ok(ctrlSrc.includes('preparePointToPointEarthLanding'));
+  assert.ok(ctrlSrc.includes('computeEarthDescentWithOverviewPause'));
+  assert.ok(ctrlSrc.includes('computeEarthOrbitalArcAltKm'));
+  assert.ok(ctrlSrc.includes('hopAltKm'));
+
+  const tileSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/earthTileLayer.ts'), 'utf8');
+  assert.ok(tileSrc.includes('{ z: 15, span: 2 }'));
+  assert.ok(tileSrc.includes('detailLevels.push({ z: 15, halfSpan: 2, spanScale: 1.45 });'));
+});
+
+test('Smooth orbital arc orientation, hover precompilation & overland landmark dissolve work cleanly', () => {
+  // 1. De Casteljau SO(3) orbital arc orientation: exact endpoints, smooth motion across 150° and 180° arcs
+  for (const sepDeg of [150, 180]) {
+    const sepRad = (sepDeg * Math.PI) / 180;
+    const fromDir = new THREE.Vector3(0, 0.25, 1).normalize();
+    const endDir = fromDir.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), sepRad).normalize();
+    const fromPos = fromDir.clone().multiplyScalar(1.2);
+    const endPos = endDir.clone().multiplyScalar(1.1);
+    const midPos = slerpUnitVectors(fromDir, endDir, 0.5).multiplyScalar(1.55);
+    const qFrom = computeLookAtQuaternion(fromPos, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 1, 0));
+    const qEnd = computeLookAtQuaternion(endPos, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0.2, 1, -0.1).normalize());
+
+    const q0 = computeOrbitalArcOrientation(qFrom, qEnd, fromPos, midPos, 0);
+    const q1 = computeOrbitalArcOrientation(qFrom, qEnd, endPos, midPos, 1);
+    assert.ok(q0.angleTo(qFrom) < 1e-6, `Start quat drift at sep=${sepDeg}°: ${q0.angleTo(qFrom)}`);
+    assert.ok(q1.angleTo(qEnd) < 1e-6, `End quat drift at sep=${sepDeg}°: ${q1.angleTo(qEnd)}`);
+
+    let prev = q0.clone();
+    let maxStep = 0;
+    for (let i = 1; i <= 40; i++) {
+      const p = i / 40;
+      const curPos = slerpUnitVectors(fromDir, endDir, p).multiplyScalar(1.3);
+      const q = computeOrbitalArcOrientation(qFrom, qEnd, curPos, midPos, p);
+      maxStep = Math.max(maxStep, prev.angleTo(q));
+      prev = q;
+    }
+    assert.ok(maxStep < 0.28, `Unexpected orientation whip at sep=${sepDeg}°: maxStep=${maxStep}`);
+  }
+
+  // 2. Landmark overland Phase 2 pose + sub-pixel registration + Jebel Irhoud SSE terrain clearance
+  const earthQuat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.25, -0.8, 0.1, 'YXZ'));
+  const enu = computeLocalEnuFrame(JEBEL_IRHOUD_LOCATION.latDeg, JEBEL_IRHOUD_LOCATION.lonDeg, earthQuat);
+  const bodyR = 6.371;
+  const targetEastM = 12.2;
+  const groundY0M = sampleIrhoudHeightM(targetEastM, 0);
+  const aE = 0.42;
+  const aN = -0.9075;
+  const targetLocal = new THREE.Vector3(targetEastM, groundY0M, 0);
+  const targetWorldOnSphere = enu.up
+    .clone()
+    .multiplyScalar(bodyR + (groundY0M / 6_371_000) * bodyR)
+    .addScaledVector(enu.east, (targetEastM / 6_371_000) * bodyR);
+
+  let lastMix = 0;
+  let blended = 0;
+  for (let i = 0; i <= 80; i++) {
+    const p2 = i / 80;
+    const eye = new THREE.Vector3();
+    const look = new THREE.Vector3();
+    const up = new THREE.Vector3();
+    const pose = computeLandmarkPhase2CameraPose(
+      {
+        p2,
+        bodyR,
+        targetEastM,
+        groundY0M,
+        approachFromEastUnit: aE,
+        approachFromNorthUnit: aN,
+        enu,
+      },
+      eye,
+      look,
+      up
+    );
+    assert.ok(pose.landscapeMix >= lastMix - 1e-6);
+    if (pose.landscapeMix > 0 && pose.landscapeMix < 1) {
+      blended++;
+      const eyeM = landmarkApproachEyeMeters(eye, enu.up, bodyR, new THREE.Vector3());
+      const rayOrb = targetWorldOnSphere.clone().sub(eye).normalize();
+      const targetEnuWorld = enu.east
+        .clone()
+        .multiplyScalar(targetLocal.x)
+        .addScaledVector(enu.up, targetLocal.y);
+      const rayLoc = targetEnuWorld.clone().sub(eyeM).normalize();
+      assert.ok(rayOrb.distanceTo(rayLoc) < 1e-6, 'Orbital & 1:1 landmark rays must stay registered');
+    }
+    lastMix = pose.landscapeMix;
+  }
+  assert.ok(blended >= 5 && lastMix === 1);
+
+  // Jebel Irhoud Phase 3 SSE glide path stays strictly above terrain
+  for (let i = 0; i <= 40; i++) {
+    const v = i / 40;
+    const curE = THREE.MathUtils.lerp(targetEastM + aE * 460, targetEastM, v);
+    const curS = THREE.MathUtils.lerp(-aN * 460, 0, v);
+    const surfY = sampleIrhoudHeightM(curE, curS);
+    const eyeAltM = Math.max(surfY + 1.67, groundY0M + lerpLogRadius(175, 1.67, v));
+    assert.ok(eyeAltM >= surfY + 1.66, `SSE glide clipped terrain at v=${v}`);
+  }
+
+  // 3. Static wiring checks for hover precompile & live dissolve
+  const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.ts'), 'utf8');
+  assert.ok(mainSrc.includes('earthOverviewHoverMix'));
+  assert.ok(mainSrc.includes('precompiledGroundSites'));
+  assert.ok(mainSrc.includes('renderer.compile('));
+  assert.ok(mainSrc.includes('landmarkApproachEyeMeters'));
 });

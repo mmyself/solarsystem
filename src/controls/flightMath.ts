@@ -851,3 +851,246 @@ export function computeGeltingDronePhase(altMeters: number): GeltingDronePhase {
     mapClarity,
   };
 }
+
+export interface EarthOverviewHoverResult {
+  progress: number;
+  hoverMix: number;
+}
+
+/**
+ * Maps Phase 2 normalized time `u ∈ [0, 1]` onto logarithmic descent progress with a calm
+ * aerial overview pause centered on `hoverP` (~4.5 km, crisp z=15 Bing Aerial before pixelation).
+ */
+export function computeEarthDescentWithOverviewPause(
+  u: number,
+  hoverP: number,
+  arriveEndBias = 0
+): EarthOverviewHoverResult {
+  const t = clamp01(u);
+  if (t <= 0) return { progress: 0, hoverMix: 0 };
+  if (t >= 1) return { progress: 1, hoverMix: 0 };
+  const hoverHalfSpan = 0.012;
+  const hoverStart = Math.max(0.05, hoverP - hoverHalfSpan);
+  const hoverEnd = Math.min(0.95, hoverP + hoverHalfSpan);
+
+  if (t <= 0.44) {
+    return {
+      progress: hoverStart * smootherstep01(t / 0.44),
+      hoverMix: 0,
+    };
+  }
+  if (t <= 0.68) {
+    const h = (t - 0.44) / 0.24;
+    return {
+      progress: hoverStart + (hoverEnd - hoverStart) * smoothstep01(h),
+      hoverMix: Math.sin(Math.PI * h),
+    };
+  }
+  const w = (t - 0.68) / 0.32;
+  const ease =
+    arriveEndBias > 0
+      ? smoothstep01(w) - arriveEndBias * w * w * (1 - w)
+      : smootherstep01(w);
+  return {
+    progress: hoverEnd + (1 - hoverEnd) * clamp01(ease),
+    hoverMix: 0,
+  };
+}
+
+/**
+ * Computes orbital-arc altitude (km) for Phase 1 Earth site approaches so cross-globe flights
+ * arch smoothly high around Earth without skimming or clipping the planet, while nearby
+ * approaches stay direct and endpoints match `fromAltKm` / `endAltKm` exactly.
+ */
+export function computeEarthOrbitalArcAltKm(
+  fromAltKm: number,
+  endAltKm: number,
+  angularSepRad: number,
+  p: number
+): number {
+  const k = clamp01(p);
+  const safeFrom = Math.max(2, fromAltKm);
+  const safeEnd = Math.max(2, endAltKm);
+  const base = lerpLogRadius(safeFrom, safeEnd, k);
+  const sep = Math.max(0, Math.min(Math.PI, angularSepRad));
+  const arcGate = smoothstep01((sep - 0.12) / 0.55);
+  if (arcGate <= 1e-4) return base;
+  const peakAltKm = Math.max(safeFrom, safeEnd, 640 + (sep / Math.PI) * 2600);
+  const lift = Math.max(0, peakAltKm - lerpLogRadius(safeFrom, safeEnd, 0.5));
+  const arch = Math.sin(Math.PI * k);
+  return base + lift * arch * arch * arcGate;
+}
+
+const FLT_ARC_ORIGIN = new THREE.Vector3(0, 0, 0);
+const FLT_ARC_UP_LOCAL = new THREE.Vector3(0, 1, 0);
+const FLT_ARC_FROM_UP = new THREE.Vector3();
+const FLT_ARC_END_UP = new THREE.Vector3();
+const FLT_ARC_MID_UP = new THREE.Vector3();
+const FLT_ARC_GAZE = new THREE.Vector3();
+const FLT_ARC_Q_MID = new THREE.Quaternion();
+const FLT_ARC_Q_END = new THREE.Quaternion();
+const FLT_ARC_Q_A = new THREE.Quaternion();
+const FLT_ARC_Q_B = new THREE.Quaternion();
+
+/**
+ * Evaluates a continuous De Casteljau quadratic SLERP on SO(3) across an orbital arc around Earth.
+ * Guarantees exact `fromQuat` at `p1 = 0`, exact `endQuat` at `p1 = 1`, shortest-arc hemisphere
+ * continuity, and zero roll/gimbal flips even across 180° antipodal arcs.
+ */
+export function computeOrbitalArcOrientation(
+  fromQuat: THREE.Quaternion,
+  endQuat: THREE.Quaternion,
+  curPos: THREE.Vector3,
+  arcMidPos: THREE.Vector3,
+  p1: number,
+  outQuat = new THREE.Quaternion()
+): THREE.Quaternion {
+  const k = clamp01(p1);
+  if (k <= 0) return outQuat.copy(fromQuat).normalize();
+  if (k >= 1) return outQuat.copy(endQuat).normalize();
+
+  FLT_ARC_FROM_UP.copy(FLT_ARC_UP_LOCAL).applyQuaternion(fromQuat).normalize();
+  FLT_ARC_END_UP.copy(FLT_ARC_UP_LOCAL).applyQuaternion(endQuat).normalize();
+  FLT_ARC_MID_UP.copy(FLT_ARC_FROM_UP).add(FLT_ARC_END_UP);
+  if (FLT_ARC_MID_UP.lengthSq() < 1e-6) {
+    FLT_ARC_MID_UP.copy(FLT_ARC_FROM_UP);
+  } else {
+    FLT_ARC_MID_UP.normalize();
+  }
+
+  // Earth-gazing midpoint orientation aligned smoothly with interpolated up vector
+  FLT_ARC_GAZE.copy(FLT_ARC_ORIGIN).sub(arcMidPos);
+  if (FLT_ARC_GAZE.lengthSq() < 1e-6) {
+    FLT_ARC_GAZE.copy(FLT_ARC_ORIGIN).sub(curPos);
+  }
+  FLT_ARC_GAZE.normalize();
+  // Remove component parallel to gaze so up stays orthogonal
+  const proj = FLT_ARC_MID_UP.dot(FLT_ARC_GAZE);
+  FLT_ARC_MID_UP.addScaledVector(FLT_ARC_GAZE, -proj);
+  if (FLT_ARC_MID_UP.lengthSq() < 1e-5) {
+    const fallback = Math.abs(FLT_ARC_GAZE.y) < 0.9 ? FLT_ARC_UP_LOCAL : new THREE.Vector3(1, 0, 0);
+    FLT_ARC_MID_UP.copy(fallback).addScaledVector(FLT_ARC_GAZE, -fallback.dot(FLT_ARC_GAZE));
+  }
+  FLT_ARC_MID_UP.normalize();
+
+  const midTarget = FLT_ARC_GAZE.clone().add(arcMidPos);
+  computeLookAtQuaternion(arcMidPos, midTarget, FLT_ARC_MID_UP, FLT_ARC_Q_MID).normalize();
+  FLT_ARC_Q_END.copy(endQuat).normalize();
+  if (fromQuat.dot(FLT_ARC_Q_MID) < 0) {
+    FLT_ARC_Q_MID.set(-FLT_ARC_Q_MID.x, -FLT_ARC_Q_MID.y, -FLT_ARC_Q_MID.z, -FLT_ARC_Q_MID.w);
+  }
+  if (FLT_ARC_Q_MID.dot(FLT_ARC_Q_END) < 0) {
+    FLT_ARC_Q_END.set(-FLT_ARC_Q_END.x, -FLT_ARC_Q_END.y, -FLT_ARC_Q_END.z, -FLT_ARC_Q_END.w);
+  }
+
+  FLT_ARC_Q_A.slerpQuaternions(fromQuat, FLT_ARC_Q_MID, k).normalize();
+  FLT_ARC_Q_B.slerpQuaternions(FLT_ARC_Q_MID, FLT_ARC_Q_END, k).normalize();
+  return outQuat.slerpQuaternions(FLT_ARC_Q_A, FLT_ARC_Q_B, k).normalize();
+}
+
+export interface LandmarkPhase2Params {
+  p2: number;
+  bodyR: number;
+  planetRadiusKm?: number;
+  highAltKm?: number;
+  startHorizKm?: number;
+  endAltM?: number;
+  endHorizM?: number;
+  targetEastM: number;
+  groundY0M: number;
+  approachFromEastUnit: number;
+  approachFromNorthUnit: number;
+  enu: LocalEnuFrame;
+}
+
+/**
+ * Evaluates the angled overland orbital-descent camera pose for Earth landmarks (DUSTUPS Texas,
+ * Jebel Irhoud Morocco) so Phase 2 transitions seamlessly into a live satellite-to-3D crossfade
+ * and Phase 3's final glide-in with zero discontinuity.
+ */
+export function computeLandmarkPhase2CameraPose(
+  params: LandmarkPhase2Params,
+  outPos: THREE.Vector3,
+  outLookDir: THREE.Vector3,
+  outUp: THREE.Vector3,
+  scratchSphPos = new THREE.Vector3(),
+  scratchFlatPos = new THREE.Vector3(),
+  scratchTarget = new THREE.Vector3()
+): { curAltKm: number; aglKm: number; eastKm: number; northKm: number; landscapeMix: number } {
+  const {
+    p2,
+    bodyR,
+    planetRadiusKm = 6371,
+    highAltKm = 580,
+    startHorizKm = 68,
+    endAltM = 175,
+    endHorizM = 460,
+    targetEastM,
+    groundY0M,
+    approachFromEastUnit,
+    approachFromNorthUnit,
+    enu,
+  } = params;
+
+  const endAltKm = Math.max(0.18, (groundY0M + endAltM) / 1000);
+  const curAltKm = lerpLogRadius(highAltKm, endAltKm, p2);
+  const aglKm = Math.max(0.05, curAltKm - groundY0M / 1000);
+  const curHorizKm = lerpLogRadius(startHorizKm, endHorizM / 1000, p2);
+  const eastKm = targetEastM / 1000 + curHorizKm * approachFromEastUnit;
+  const northKm = curHorizKm * approachFromNorthUnit;
+  const altUnits = (curAltKm / planetRadiusKm) * bodyR;
+
+  scratchSphPos
+    .copy(enu.up)
+    .addScaledVector(enu.north, northKm / planetRadiusKm)
+    .addScaledVector(enu.east, eastKm / planetRadiusKm)
+    .normalize()
+    .multiplyScalar(bodyR + altUnits);
+  scratchFlatPos
+    .copy(enu.up)
+    .multiplyScalar(bodyR + altUnits)
+    .addScaledVector(enu.east, (eastKm / planetRadiusKm) * bodyR)
+    .addScaledVector(enu.north, (northKm / planetRadiusKm) * bodyR);
+  const flatBlend = smoothstep01((p2 - 0.72) / 0.28);
+  outPos.copy(scratchSphPos).lerp(scratchFlatPos, flatBlend);
+
+  const forwardEast = -approachFromEastUnit;
+  const forwardNorth = -approachFromNorthUnit;
+  const aimT = smoothstep01((p2 - 0.55) / 0.45);
+  const lookEastKm = targetEastM / 1000 + forwardEast * 0.32 * aimT;
+  const lookNorthKm = forwardNorth * 0.32 * aimT;
+  const lookAltKm = (groundY0M / 1000) * (1 - aimT * 0.08);
+  scratchTarget
+    .copy(enu.up)
+    .multiplyScalar(bodyR + (lookAltKm / planetRadiusKm) * bodyR)
+    .addScaledVector(enu.east, (lookEastKm / planetRadiusKm) * bodyR)
+    .addScaledVector(enu.north, (lookNorthKm / planetRadiusKm) * bodyR);
+  outLookDir.copy(scratchTarget).sub(outPos).normalize();
+
+  const phase1EndUp = new THREE.Vector3()
+    .addScaledVector(enu.east, forwardEast)
+    .addScaledVector(enu.north, forwardNorth)
+    .normalize()
+    .lerp(enu.up, 0.45)
+    .normalize();
+  outUp.copy(slerpUnitVectors(phase1EndUp, enu.up, p2));
+
+  const landscapeMix = 1 - THREE.MathUtils.smoothstep(Math.log(aglKm), Math.log(0.21), Math.log(1.45));
+  return { curAltKm, aglKm, eastKm, northKm, landscapeMix };
+}
+
+/**
+ * Converts an orbital camera position relative to Earth's center into exact 1:1 ENU metres
+ * for pixel-locked `coastalCamera` rendering of Earth landmark scenes during live dissolve.
+ */
+export function landmarkApproachEyeMeters(
+  orbitalEye: THREE.Vector3,
+  up: THREE.Vector3,
+  bodyRadius: number,
+  out: THREE.Vector3
+): THREE.Vector3 {
+  return out
+    .copy(orbitalEye)
+    .addScaledVector(up, -bodyRadius)
+    .multiplyScalar(6_371_000 / bodyRadius);
+}

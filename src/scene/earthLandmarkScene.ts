@@ -104,11 +104,11 @@ export function sampleIrhoudHeightM(eastM: number, southM: number): number {
   let y = plainRoll + terraceH + backRise;
   y = y * (1 - flatApron * 0.86) + terraceBase * (flatApron * 0.86);
 
-  // Gentle rocky dry wadi channel winding across the eastern plain (eastM ~ 170..230 m)
-  if (eastM > 110) {
-    const wadiE = 188 + Math.sin(southM * 0.012) * 28 + Math.cos(southM * 0.005) * 14;
+  // Gentle rocky dry wadi channel winding across the midground savanna (eastM ~ 325..435 m)
+  if (eastM > 240) {
+    const wadiE = 380 + Math.sin(southM * 0.007) * 55 + Math.cos(southM * 0.003) * 25;
     const dw = Math.abs(eastM - wadiE);
-    y -= 2.1 * (1 - smoothstep(6, 22, dw));
+    y -= 2.1 * (1 - smoothstep(8, 28, dw));
   }
 
   return y;
@@ -255,6 +255,116 @@ function createSkyMaterial(site: EarthLandmarkSiteId): THREE.ShaderMaterial {
   });
 }
 
+function createIrhoudTerrainMaterial(
+  groundTex: THREE.CanvasTexture,
+  hearthPos: THREE.Vector3
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uGroundTex: { value: groundTex },
+      uSunDirLocal: { value: new THREE.Vector3(0.4, 0.6, 0.6).normalize() },
+      uDayT: { value: 1.0 },
+      uSunsetT: { value: 0.0 },
+      uHearthPos: { value: hearthPos.clone() },
+      uEmberIntensity: { value: 1.6 },
+    },
+    vertexShader: /* glsl */ `
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      attribute vec3 aTerrainColor;
+      varying vec3 vColor;
+      varying vec3 vLocalPos;
+      varying vec3 vNormal;
+      varying float vCamDist;
+      void main() {
+        vColor = aTerrainColor;
+        vLocalPos = position;
+        vNormal = normalize(normal);
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        vCamDist = length(mvPosition.xyz);
+        gl_Position = projectionMatrix * mvPosition;
+        #include <logdepthbuf_vertex>
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      #include <common>
+      #include <logdepthbuf_pars_fragment>
+      uniform sampler2D uGroundTex;
+      uniform vec3 uSunDirLocal;
+      uniform float uDayT;
+      uniform float uSunsetT;
+      uniform vec3 uHearthPos;
+      uniform float uEmberIntensity;
+      varying vec3 vColor;
+      varying vec3 vLocalPos;
+      varying vec3 vNormal;
+      varying float vCamDist;
+      vec3 acesFilm(vec3 x) {
+        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+      }
+      void main() {
+        #include <logdepthbuf_fragment>
+        vec3 n = normalize(vNormal);
+        vec3 sunDir = normalize(uSunDirLocal);
+
+        // World-space ground grain faded gently with distance (no stretching or moiré)
+        float nearDetail = 1.0 - smoothstep(140.0, 950.0, vCamDist);
+        vec3 texLin = texture2D(uGroundTex, vLocalPos.xz * 0.055).rgb;
+        vec3 grainMod = mix(vec3(1.0), clamp(texLin / vec3(0.49, 0.37, 0.20), 0.55, 1.45), 0.52 * nearDetail);
+
+        // Subtle large-scale savanna grass vs. warm olive steppe sweeps across kilometres
+        float macroA = 0.5 + 0.5 * sin(vLocalPos.x * 0.0042 + sin(vLocalPos.z * 0.0029) * 1.4) * cos(vLocalPos.z * 0.0038);
+        float macroB = 0.5 + 0.5 * cos(vLocalPos.x * 0.0011 - vLocalPos.z * 0.0013 + 0.7);
+        float plainMask = 1.0 - smoothstep(6.0, 24.0, vLocalPos.y);
+        vec3 goldenSavanna = vec3(0.51, 0.39, 0.14);
+        vec3 oliveSteppe = vec3(0.28, 0.27, 0.10);
+        vec3 sweepCol = mix(oliveSteppe, goldenSavanna, macroA * 0.65 + macroB * 0.35);
+        vec3 baseAlbedo = mix(vColor, mix(vColor, sweepCol, 0.42), plainMask) * grainMod;
+
+        // Directional Sun diffuse (Lambertian 1/PI matching MeshStandardMaterial)
+        vec3 sunCol = vec3(1.0, 0.92 - uSunsetT * 0.28, 0.82 - uSunsetT * 0.44);
+        float sunInt = 0.08 + uDayT * 2.35;
+        float ndl = max(0.0, dot(n, sunDir)) * smoothstep(-0.04, 0.06, sunDir.y);
+        vec3 lit = baseAlbedo * sunCol * sunInt * ndl * 0.3183;
+
+        // Hemisphere sky/ground fill + ambient (dark cool moonlight fill at night)
+        float hemiUp = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 skyFill = mix(vec3(0.06, 0.09, 0.18), vec3(0.76, 0.84, 0.98), uDayT);
+        vec3 groundFill = mix(vec3(0.03, 0.03, 0.05), vec3(0.32, 0.22, 0.12), uDayT);
+        vec3 hemiCol = mix(groundFill, skyFill, hemiUp);
+        float hemiInt = 0.14 + uDayT * 0.85;
+        lit += baseAlbedo * hemiCol * hemiInt * 0.3183;
+        lit += baseAlbedo * mix(vec3(0.05, 0.06, 0.10), vec3(0.92, 0.82, 0.66), uDayT) * (0.08 + uDayT * 0.24) * 0.3183;
+
+        // Warm cave hearth ember light falloff
+        float dH = length(vLocalPos - uHearthPos);
+        float emberAtten = 1.0 / (1.0 + dH * dH * 0.14);
+        float emberMask = smoothstep(20.0, 2.0, dH);
+        lit += baseAlbedo * vec3(1.0, 0.48, 0.14) * uEmberIntensity * emberAtten * emberMask * 0.35;
+
+        // ACESFilmic tone mapping (exposure 1.05) -> sRGB matching MeshStandardMaterial
+        vec3 terrainSrgb = pow(acesFilm(lit * 1.05), vec3(1.0 / 2.2));
+
+        // Match exact alpha-composited sky dome horizon color at Day, Sunset, and Night
+        float skyAlt = sunDir.y;
+        float skyDayT = smoothstep(-0.12, 0.22, skyAlt);
+        float skySunsetT = exp(-pow((skyAlt - 0.03) / 0.14, 2.0));
+        vec3 horizonCol = mix(vec3(0.025, 0.032, 0.062), vec3(0.90, 0.80, 0.64), skyDayT);
+        vec3 horizDir = normalize(vec3(vLocalPos.x, 0.0, vLocalPos.z) + vec3(1e-5, 0.0, 0.0));
+        float muSun = max(0.0, dot(horizDir, sunDir));
+        horizonCol += vec3(1.0, 0.44, 0.18) * (0.25 + 0.75 * pow(muSun, 3.0)) * skySunsetT * 0.92;
+        float skyAlpha = mix(0.12, 0.995, skyDayT);
+        vec3 compositedHorizon = mix(vec3(0.015, 0.020, 0.035), horizonCol, skyAlpha);
+
+        float hazeT = clamp(1.0 - exp(-max(0.0, vCamDist - 350.0) / 4600.0), 0.0, 1.0);
+        hazeT = max(hazeT, smoothstep(7500.0, 15500.0, vCamDist));
+        vec3 finalCol = mix(terrainSrgb, compositedHorizon, hazeT);
+        gl_FragColor = vec4(finalCol, 1.0);
+      }
+    `,
+  });
+}
+
 function createMountainRing(
   innerRadius: number,
   heightFn: (angleRad: number) => number,
@@ -329,6 +439,7 @@ export class EarthLandmarkScene {
 
   private initialized = false;
   private skyMat!: THREE.ShaderMaterial;
+  private irhoudTerrainMat?: THREE.ShaderMaterial;
   private sunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private ambientLight!: THREE.AmbientLight;
@@ -348,7 +459,7 @@ export class EarthLandmarkScene {
     this.initialized = true;
 
     this.skyMat = createSkyMaterial(this.site);
-    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(26000, 48, 28), this.skyMat);
+    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(32000, 48, 28), this.skyMat);
     skyDome.renderOrder = -1;
     this.group.add(skyDome);
 
@@ -658,10 +769,15 @@ export class EarthLandmarkScene {
   }
 
   private buildIrhoudLandscape(): void {
-    const size = 920;
-    const segs = 136;
-    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    // Warped continuous terrain spanning ±17,040 m (~34 km × 34 km) with dense hilltop resolution
+    const segs = 168;
+    const geo = new THREE.PlaneGeometry(2, 2, segs, segs);
     geo.rotateX(-Math.PI / 2);
+
+    const warpCoord = (t: number): number => {
+      const a = Math.abs(t);
+      return Math.sign(t) * (240 * a + 1800 * a * a + 15000 * Math.pow(a, 5));
+    };
 
     const pos = geo.attributes.position as THREE.BufferAttribute;
     const colors = new Float32Array(pos.count * 3);
@@ -673,43 +789,46 @@ export class EarthLandmarkScene {
     const cTmp = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
-      const e = pos.getX(i);
-      const s = pos.getZ(i);
+      const e = warpCoord(pos.getX(i));
+      const s = warpCoord(pos.getZ(i));
       const y = sampleIrhoudHeightM(e, s);
-      pos.setY(i, y);
+      pos.setXYZ(i, e, y, s);
 
       if (y > 32) {
         cTmp.copy(cLimestone).lerp(cOchreSlope, smoothstep(42, 62, y) * 0.42);
       } else if (y > 8) {
         cTmp.copy(cOchreSlope).lerp(cLimestone, 0.25 + 0.2 * Math.sin(e * 0.08 + s * 0.06));
       } else {
-        const patch = 0.5 + 0.5 * Math.sin(e * 0.025 - s * 0.032) * Math.cos(e * 0.017 + s * 0.021);
+        const patch = 0.5 + 0.5 * Math.sin(e * 0.015 - s * 0.019) * Math.cos(e * 0.009 + s * 0.011);
         cTmp.copy(cSteppe).lerp(cDryGrass, patch * 0.72);
-        if (e > 110) {
-          const wadiE = 188 + Math.sin(s * 0.012) * 28 + Math.cos(s * 0.005) * 14;
-          cTmp.lerp(cWadi, (1 - smoothstep(5, 19, Math.abs(e - wadiE))) * 0.75);
+        if (e > 240) {
+          const wadiE = 380 + Math.sin(s * 0.007) * 55 + Math.cos(s * 0.003) * 25;
+          cTmp.lerp(cWadi, (1 - smoothstep(7, 24, Math.abs(e - wadiE))) * 0.7);
         }
       }
       colors[i * 3] = cTmp.r;
       colors[i * 3 + 1] = cTmp.g;
       colors[i * 3 + 2] = cTmp.b;
     }
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aTerrainColor', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
-
-    const terrainMat = new THREE.MeshStandardMaterial({
-      map: createGroundTexture('irhoud'),
-      vertexColors: true,
-      roughness: 0.95,
-      metalness: 0.0,
-    });
-    const terrain = new THREE.Mesh(geo, terrainMat);
-    this.group.add(terrain);
 
     // Stratified karstic limestone cliff & arched cave overhang directly west/behind terrace
     const cliffMat = new THREE.MeshStandardMaterial({ color: 0xbcae93, roughness: 0.93, flatShading: true });
     const darkCaveMat = new THREE.MeshStandardMaterial({ color: 0x3b3126, roughness: 0.98, side: THREE.DoubleSide });
     const browY = sampleIrhoudHeightM(-4.5, 0);
+
+    const hearthX = -4.2;
+    const hearthZ = -4.0;
+    const hearthY = sampleIrhoudHeightM(hearthX, hearthZ);
+
+    this.irhoudTerrainMat = createIrhoudTerrainMaterial(
+      createGroundTexture('irhoud'),
+      new THREE.Vector3(hearthX + 0.2, hearthY + 0.55, hearthZ)
+    );
+    const terrain = new THREE.Mesh(geo, this.irhoudTerrainMat);
+    terrain.frustumCulled = false;
+    this.group.add(terrain);
 
     const caveBack = new THREE.Mesh(new THREE.CylinderGeometry(7.2, 8.4, 9.5, 16, 1, false, Math.PI * 0.12, Math.PI * 0.8), darkCaveMat);
     caveBack.position.set(-7.8, browY + 3.8, -3.5);
@@ -731,9 +850,6 @@ export class EarthLandmarkScene {
     this.group.add(rightWall);
 
     // Prehistoric hearth ember ring tucked warmly inside cave shelter mouth
-    const hearthX = -4.2;
-    const hearthZ = -4.0;
-    const hearthY = sampleIrhoudHeightM(hearthX, hearthZ);
     const stoneGeo = new THREE.DodecahedronGeometry(0.18, 0);
     const stoneMat = new THREE.MeshStandardMaterial({ color: 0x695e50, roughness: 0.92, flatShading: true });
     for (let i = 0; i < 10; i++) {
@@ -752,15 +868,15 @@ export class EarthLandmarkScene {
     this.emberLight.position.set(hearthX + 0.2, hearthY + 0.55, hearthZ);
     this.group.add(this.emberLight);
 
-    // Limestone boulders around terrace edge & lower slope
+    // Limestone boulders confined to the hilltop & upper slope, clear of the lookout brow
     const rnd = makeRandom(31855);
     const boulderGeo = new THREE.DodecahedronGeometry(0.65, 0);
     const boulderMatrices: THREE.Matrix4[] = [];
     const dummy = new THREE.Object3D();
-    for (let i = 0; i < 120; i++) {
-      const e = -12 + rnd() * 145;
+    for (let i = 0; i < 75; i++) {
+      const e = -14 + rnd() * 78;
       const s = (rnd() - 0.5) * 180;
-      if (Math.hypot(e - 1.5, s) < 6.2) continue; // Clear standing spot
+      if (Math.hypot(e - 12.2, s) < 8.5 || Math.hypot(e - 1.5, s) < 6.5) continue;
       const y = sampleIrhoudHeightM(e, s) + 0.12;
       dummy.position.set(e, y, s);
       dummy.rotation.set(rnd() * Math.PI, rnd() * Math.PI, rnd() * Math.PI);
@@ -774,44 +890,53 @@ export class EarthLandmarkScene {
     boulderInst.instanceMatrix.needsUpdate = true;
     this.group.add(boulderInst);
 
-    // ~125 flat-topped umbrella acacias scattered across the vast savanna-steppe plain below
+    // 96 sparse slender umbrella acacias scattered far across the open distant savanna (e >= 200 m)
     const trunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 3.6, 6);
     trunkGeo.translate(0, 1.8, 0);
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x564331, roughness: 0.94 });
     const canopyGeo = new THREE.CylinderGeometry(2.6, 1.4, 0.95, 9);
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x5d6d35, roughness: 0.9, flatShading: true });
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
 
-    const treeCount = 128;
+    const treeCount = 96;
     const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
     const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCount);
+    const cCanopyNear = new THREE.Color('#626e3a');
+    const cCanopyFar = new THREE.Color('#9e9568');
+    const cTree = new THREE.Color();
     for (let i = 0; i < treeCount; i++) {
-      const e = 56 + rnd() * 340;
-      const s = (rnd() - 0.5) * 560;
+      const e = 200 + Math.pow(rnd(), 1.35) * 2400;
+      const s = (rnd() - 0.5) * 3200;
       const y = sampleIrhoudHeightM(e, s);
-      const sc = 1.05 + rnd() * 1.45;
+      const sc = 0.72 + rnd() * 0.63;
       dummy.position.set(e, y, s);
       dummy.rotation.set((rnd() - 0.5) * 0.12, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.12);
-      dummy.scale.set(sc * 0.9, sc * (0.95 + rnd() * 0.45), sc * 0.9);
+      dummy.scale.set(sc * 0.82, sc * (0.95 + rnd() * 0.4), sc * 0.82);
       dummy.updateMatrix();
       trunkInst.setMatrixAt(i, dummy.matrix);
 
       dummy.position.set(e, y + 3.6 * sc, s);
-      dummy.scale.set(sc * (1.35 + rnd() * 0.55), sc * 1.0, sc * (1.2 + rnd() * 0.45));
+      dummy.scale.set(sc * (1.2 + rnd() * 0.45), sc * 0.92, sc * (1.1 + rnd() * 0.4));
       dummy.updateMatrix();
       canopyInst.setMatrixAt(i, dummy.matrix);
+
+      cTree.copy(cCanopyNear).lerp(cCanopyFar, smoothstep(500, 2400, e) * 0.45);
+      canopyInst.setColorAt(i, cTree);
     }
     trunkInst.instanceMatrix.needsUpdate = true;
     canopyInst.instanceMatrix.needsUpdate = true;
+    if (canopyInst.instanceColor) canopyInst.instanceColor.needsUpdate = true;
     this.group.add(trunkInst, canopyInst);
 
-    // Subtle distant grazing herd silhouettes on the savanna plain (140..260 m east)
+    // Subtle distant grazing herd silhouettes far out in two loose clusters on the background savanna
     const bodyGeo = new THREE.BoxGeometry(1.15, 0.65, 0.42);
     const legGeo = new THREE.BoxGeometry(0.11, 0.85, 0.11);
     const neckGeo = new THREE.BoxGeometry(0.22, 0.58, 0.22);
     const herdMat = new THREE.MeshStandardMaterial({ color: 0x6f5538, roughness: 0.9 });
+    const herdCenters: Array<[number, number]> = [[480, -140], [740, 190]];
     for (let i = 0; i < 14; i++) {
-      const e = 135 + rnd() * 145;
-      const s = (rnd() - 0.5) * 165;
+      const [ce, cs] = herdCenters[i < 7 ? 0 : 1];
+      const e = ce + (rnd() - 0.5) * 190;
+      const s = cs + (rnd() - 0.5) * 190;
       const g = new THREE.Group();
       const body = new THREE.Mesh(bodyGeo, herdMat);
       body.position.y = 0.98;
@@ -830,26 +955,6 @@ export class EarthLandmarkScene {
       this.group.add(g);
       this.herdMeshes.push({ mesh: g, baseE: e, baseS: s, phase: rnd() * Math.PI * 2 });
     }
-
-    // Distant Moroccan hills & High Atlas ridge rising subtly along SE/E horizon
-    const ring = createMountainRing(
-      2400,
-      (a) => {
-        const atlasMask = Math.exp(-Math.pow(((a - 0.65 + Math.PI * 3) % (Math.PI * 2)) - Math.PI, 2) / 1.15);
-        return Math.max(22, 34 + 22 * Math.sin(a * 4.0) + atlasMask * 155 + 18 * Math.cos(a * 13) * atlasMask);
-      },
-      0xa79579,
-      0xcfc0a6
-    );
-    this.group.add(ring);
-
-    const outerSteppe = new THREE.Mesh(
-      new THREE.RingGeometry(445, 2440, 48),
-      new THREE.MeshStandardMaterial({ color: 0xa49a60, roughness: 0.98, metalness: 0.0 })
-    );
-    outerSteppe.rotation.x = -Math.PI / 2;
-    outerSteppe.position.y = 0.6;
-    this.group.add(outerSteppe);
   }
 
   public getStarDimFactor(): number {
@@ -905,6 +1010,13 @@ export class EarthLandmarkScene {
       const flick = 0.86 + 0.14 * Math.sin(elapsedSec * 7.2) + 0.08 * Math.cos(elapsedSec * 12.7);
       this.emberLight.intensity = (1.6 + (1 - dayT) * 3.8) * flick;
       this.emberMat.opacity = 0.72 + (1 - dayT) * 0.25 * flick;
+    }
+
+    if (this.irhoudTerrainMat) {
+      this.irhoudTerrainMat.uniforms.uSunDirLocal.value.copy(sunLocalDir);
+      this.irhoudTerrainMat.uniforms.uDayT.value = dayT;
+      this.irhoudTerrainMat.uniforms.uSunsetT.value = sunsetT;
+      this.irhoudTerrainMat.uniforms.uEmberIntensity.value = this.emberLight ? this.emberLight.intensity : 0;
     }
 
     if (this.herdMeshes.length > 0) {

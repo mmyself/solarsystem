@@ -1091,6 +1091,10 @@ export class SolarSystemScene {
     this.earthTileLayer?.prewarmLocation(latDeg, lonDeg);
   }
 
+  public pumpEarthTilePrewarm(limit = 6): void {
+    this.earthTileLayer?.pumpPrewarmUploads(limit);
+  }
+
   public setEarthMapStyle(style: EarthMapStyle): void {
     this.earthTileLayer?.setMapStyle(style);
   }

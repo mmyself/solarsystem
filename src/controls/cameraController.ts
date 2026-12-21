@@ -67,14 +67,18 @@ import {
   applyOriginShiftToFlightCurve,
   buildSmoothFlightCurve,
   clamp01,
+  computeEarthDescentWithOverviewPause,
   computeEarthOrbitToMoonAlign,
+  computeEarthOrbitalArcAltKm,
   computeGalaxyFaceOnApproachDir,
   computeGeltingDronePhase,
   computeGeltingPhase2CameraPose,
+  computeLandmarkPhase2CameraPose,
   computeLookAtQuaternion,
   computeNaturalApproachOffset,
   computeNearSunlitApproachDir,
   computeNebulaApproachDir,
+  computeOrbitalArcOrientation,
   computeSmoothFlightDuration,
   computeSolarPreZoomProgress,
   computeTransitionDirection,
@@ -132,6 +136,7 @@ interface FlightState {
   fromQuat?: THREE.Quaternion;
   fromUp?: THREE.Vector3;
   toUp?: THREE.Vector3;
+  onArrived?: () => void;
 }
 
 type TransitionPhase = 'depart-solar' | 'arrive-interstellar' | 'return-to-sol' | 'arrive-solar';
@@ -210,8 +215,14 @@ interface GroundTransitionState {
   fromAltKm: number;
   fromLookDir: THREE.Vector3;
   fromUp: THREE.Vector3;
+  fromQuat?: THREE.Quaternion;
   fromCoastPos?: THREE.Vector3;
   fromFov?: number;
+  fromLiftM?: number;
+  hopAltKm?: number;
+  angularSepRad?: number;
+  phase1End?: number;
+  phase2End?: number;
   endOrbitRatio?: number;
   onArrived?: () => void;
 }
@@ -315,6 +326,8 @@ export class CameraController {
   private geltingStandSpot: GeltingStandSpotId = 'dike';
   private geltingApproachAltKm: number | null = null;
   public geltingLandscapeMix = 0;
+  public landmarkLandscapeMix = 0;
+  public earthOverviewHoverMix = 0;
   private geltingDroneActive = false;
   private geltingDroneAltTargetM = GELTING_DRONE_START_ALT_M;
   private geltingDroneAltCurM = 1.67;
@@ -436,7 +449,7 @@ export class CameraController {
     };
   }
 
-  private isEarthGroundSite(site: GroundSite = this.groundSite): boolean {
+  public isEarthGroundSite(site: GroundSite = this.groundSite): boolean {
     return site === 'gelting' || site === 'dustups' || site === 'irhoud';
   }
 
@@ -2015,6 +2028,9 @@ export class CameraController {
     this.geltingDroneAltTargetM = GELTING_DRONE_START_ALT_M;
     this.geltingStandSpot = 'dike';
     this.geltingApproachAltKm = null;
+    this.geltingLandscapeMix = 0;
+    this.landmarkLandscapeMix = 0;
+    this.earthOverviewHoverMix = 0;
     this.groundStandCoastTarget.set(0, 0, 0);
     this.groundStandCoastCur.set(0, 0, 0);
     this.solarScene.tileOverride = null;
@@ -2284,7 +2300,12 @@ export class CameraController {
   private liftFromGroundToHostOrbit(): void {
     if (this.groundMode !== 'standing') return;
     const hostId = this.groundSite === 'mars' ? 'mars' : 'earth';
-    const siteCfg = this.groundSite === 'mars' ? MARS_LANDING_SITE : GELTING_DIKE_LOCATION;
+    const siteCfg =
+      this.groundSite === 'mars'
+        ? MARS_LANDING_SITE
+        : this.isEarthGroundSite(this.groundSite)
+          ? this.getActiveEarthLocation(this.groundSite)
+          : GELTING_DIKE_LOCATION;
     const hostBody = this.solarScene.bodyById.get(hostId);
     this.clearGroundMode();
     if (hostBody) {
@@ -2295,20 +2316,127 @@ export class CameraController {
     }
   }
 
-  public landOnGeltingDike(duration = 22.0): void {
+  private invokeEarthSiteLanding(site: 'gelting' | 'dustups' | 'irhoud', duration: number): void {
+    if (site === 'gelting') this.landOnGeltingDike(duration);
+    else this.landOnEarthSite(site, duration);
+  }
+
+  /**
+   * Ensures every Earth landing starts strictly point-to-point from the observer's exact current
+   * location: returns from Interstellar, launches off Mars or another Earth site before arcing
+   * around the globe, or flies on a body-clearing C2 curve when far from Earth.
+   * Returns `true` if a prerequisite leg was queued (or already standing on target).
+   */
+  private preparePointToPointEarthLanding(
+    targetSite: 'gelting' | 'dustups' | 'irhoud',
+    duration: number
+  ): boolean {
+    if (this.groundMode === 'standing' && this.groundSite === targetSite) return true;
+
     if (this.domain !== 'solar-system' || this.transition) {
-      this.transitionToSolarSystem({ instant: true });
+      this.transitionToSolarSystem({
+        trigger: 'button',
+        onArrived: () => this.invokeEarthSiteLanding(targetSite, duration),
+      });
+      return true;
     }
+
     if (this.scaleSystem.mode === 'lineup') {
       this.onRequestExitLineup();
     }
+    const earth = this.solarScene.bodyById.get('earth');
+    if (!earth) return true;
+
+    if (this.groundMode === 'standing' && this.groundSite === 'mars') {
+      this.launchFromMarsToOrbit(5.0, () => this.invokeEarthSiteLanding(targetSite, duration));
+      return true;
+    }
+
+    if (
+      this.groundMode === 'standing' &&
+      this.isEarthGroundSite(this.groundSite) &&
+      this.groundSite !== targetSite
+    ) {
+      const targetLoc = this.getActiveEarthLocation(targetSite);
+      this.solarScene.prewarmEarthLocation(targetLoc.latDeg, targetLoc.lonDeg);
+
+      if (
+        this.geltingDroneActive &&
+        !computeGeltingDronePhase(this.geltingDroneAltCurM).inGroundScene
+      ) {
+        this.geltingDroneActive = false;
+        this.groundMode = 'none';
+        this.groundSite = 'none';
+        this.groundMix = 0;
+        return false;
+      }
+
+      const fromLoc = this.getActiveEarthLocation(this.groundSite);
+      const fromEnu = computeLocalEnuFrame(fromLoc.latDeg, fromLoc.lonDeg, earth.mesh.quaternion);
+      const toEnu = computeLocalEnuFrame(targetLoc.latDeg, targetLoc.lonDeg, earth.mesh.quaternion);
+      const sepRad = fromEnu.up.angleTo(toEnu.up);
+      const hopAltKm = THREE.MathUtils.clamp(1150 + (sepRad / Math.PI) * 1400, 1150, 2400);
+      const cb = () => this.invokeEarthSiteLanding(targetSite, duration);
+      if (this.groundSite === 'gelting') {
+        this.launchFromGeltingDikeToOrbit(9.5, cb, hopAltKm);
+      } else if (this.groundSite === 'dustups' || this.groundSite === 'irhoud') {
+        this.launchFromEarthSiteToOrbit(this.groundSite, 9.0, cb, hopAltKm);
+      }
+      return true;
+    }
+
+    if (this.groundMode !== 'standing') {
+      const targetLoc = this.getActiveEarthLocation(targetSite);
+      this.solarScene.prewarmEarthLocation(targetLoc.latDeg, targetLoc.lonDeg);
+      this.solarCruise = null;
+      this.moonTourState = null;
+      this.flight = null;
+      this.solarScene.marsShowcaseSpinOffsetRad = 0;
+      if (this.earthOrbitActive) {
+        this.exitEarthOrbit(false, false, false);
+      }
+      const fromSafeRadius = this.switchSolarOriginInstant('earth');
+      const earthR = Math.max(0.015, earth.currentRadius);
+      const relLen = this.camera.position.length();
+      if (relLen > earthR * 7.5) {
+        const targetEnu = computeLocalEnuFrame(
+          targetLoc.latDeg,
+          targetLoc.lonDeg,
+          earth.mesh.quaternion
+        );
+        const fromDir = this.camera.position.clone().divideScalar(relLen);
+        const approachDir = fromDir.lerp(targetEnu.up, 0.35).normalize();
+        const flyDur = THREE.MathUtils.clamp(
+          2.8 + Math.log10(Math.max(1, relLen / earthR)) * 1.8,
+          3.0,
+          7.5
+        );
+        this.controls.enabled = true;
+        this.startRawFlight(
+          new THREE.Vector3(0, 0, 0),
+          approachDir.multiplyScalar(earthR * 2.8),
+          flyDur,
+          false,
+          Math.max(fromSafeRadius, earthR * 1.18),
+          true
+        );
+        const activeFlight = this.flight as FlightState | null;
+        if (activeFlight) {
+          activeFlight.onArrived = () => this.invokeEarthSiteLanding(targetSite, duration);
+        }
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  public landOnGeltingDike(duration = 22.0): void {
+    if (this.preparePointToPointEarthLanding('gelting', duration)) return;
 
     const earth = this.solarScene.bodyById.get('earth');
     if (!earth) return;
 
-    if (this.groundMode === 'standing' && this.groundSite === 'gelting') {
-      return;
-    }
     this.clearGroundMode(false);
 
     this.solarCruise = null;
@@ -2319,6 +2447,7 @@ export class CameraController {
     const fromLookDir = new THREE.Vector3();
     this.camera.getWorldDirection(fromLookDir).normalize();
     const fromUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    const fromQuat = this.camera.quaternion.clone().normalize();
 
     if (this.earthOrbitActive) {
       this.exitEarthOrbit(false, false, false);
@@ -2334,6 +2463,15 @@ export class CameraController {
     const relLen = this.camera.position.length();
     const fromDir =
       relLen > 1e-4 ? this.camera.position.clone().divideScalar(relLen) : new THREE.Vector3(0.58, 0.36, 0.73).normalize();
+    const targetEnu = computeLocalEnuFrame(
+      GELTING_DIKE_LOCATION.latDeg,
+      GELTING_DIKE_LOCATION.lonDeg,
+      earth.mesh.quaternion
+    );
+    const angularSepRad = fromDir.angleTo(targetEnu.up);
+    const totalDuration = Math.max(duration, 24.0) + (angularSepRad / Math.PI) * 7.0;
+    const phase1End = 0.18 + (angularSepRad / Math.PI) * 0.12;
+    const phase2End = Math.min(0.68, phase1End + 0.42);
     // Preserve exact starting orbital altitude (including low ISS orbit ~400 km) so Phase 1 starts with zero initial pop
     const fromAltKm = THREE.MathUtils.clamp(((relLen / earthR) - 1) * 6371, 2, 22_000);
     const issLatLon = this.solarScene.latestIssState;
@@ -2361,17 +2499,25 @@ export class CameraController {
       site: 'gelting',
       dir: 'land',
       elapsed: 0,
-      duration: Math.max(duration, 16.5),
+      duration: totalDuration,
       fromDir,
       fromAltKm,
       fromLookDir,
       fromUp,
+      fromQuat,
+      angularSepRad,
+      phase1End,
+      phase2End,
     };
     this.onGroundStateChange('landing', 'gelting');
     this.onSelect(null);
   }
 
-  public launchFromGeltingDikeToOrbit(duration = 26.0, onArrived?: () => void): void {
+  public launchFromGeltingDikeToOrbit(
+    duration = 26.0,
+    onArrived?: () => void,
+    hopAltKm?: number
+  ): void {
     if (this.domain !== 'solar-system' || this.transition) {
       this.transitionToSolarSystem({ instant: true });
     }
@@ -2395,6 +2541,7 @@ export class CameraController {
     const fromUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
     const fromCoastPos = this.groundStandCoastCur.clone();
     const fromFov = this.camera.fov || BASE_FOV_DEG;
+    const fromLiftM = this.geltingDroneActive ? Math.max(1.67, this.geltingDroneAltCurM) : 1.67;
     const enu = computeLocalEnuFrame(
       GELTING_DIKE_LOCATION.latDeg,
       GELTING_DIKE_LOCATION.lonDeg,
@@ -2452,27 +2599,24 @@ export class CameraController {
       elapsed: 0,
       duration,
       fromDir: enu.up.clone(),
-      fromAltKm: 620,
+      fromAltKm: hopAltKm ?? 620,
       fromLookDir,
       fromUp,
       fromCoastPos,
       fromFov,
+      fromLiftM,
+      hopAltKm,
       onArrived,
     };
     this.onGroundStateChange('launching', 'gelting');
     this.onSelect(null);
   }
 
-  public landOnEarthSite(site: EarthLandmarkSiteId, duration = 16.0): void {
-    if (this.domain !== 'solar-system' || this.transition) {
-      this.transitionToSolarSystem({ instant: true });
-    }
-    if (this.scaleSystem.mode === 'lineup') {
-      this.onRequestExitLineup();
-    }
+  public landOnEarthSite(site: EarthLandmarkSiteId, duration = 21.0): void {
+    if (this.preparePointToPointEarthLanding(site, duration)) return;
+
     const earth = this.solarScene.bodyById.get('earth');
     if (!earth) return;
-    if (this.groundMode === 'standing' && this.groundSite === site) return;
 
     this.clearGroundMode(false);
     this.solarCruise = null;
@@ -2483,6 +2627,7 @@ export class CameraController {
     const fromLookDir = new THREE.Vector3();
     this.camera.getWorldDirection(fromLookDir).normalize();
     const fromUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    const fromQuat = this.camera.quaternion.clone().normalize();
 
     if (this.earthOrbitActive) {
       this.exitEarthOrbit(false, false, false);
@@ -2497,6 +2642,11 @@ export class CameraController {
     const relLen = this.camera.position.length();
     const fromDir =
       relLen > 1e-4 ? this.camera.position.clone().divideScalar(relLen) : new THREE.Vector3(0.58, 0.36, 0.73).normalize();
+    const targetEnu = computeLocalEnuFrame(loc.latDeg, loc.lonDeg, earth.mesh.quaternion);
+    const angularSepRad = fromDir.angleTo(targetEnu.up);
+    const totalDuration = Math.max(duration, 20.0) + (angularSepRad / Math.PI) * 7.0;
+    const phase1End = 0.24 + (angularSepRad / Math.PI) * 0.12;
+    const phase2End = Math.min(0.86, phase1End + 0.50);
     const fromAltKm = THREE.MathUtils.clamp(((relLen / earthR) - 1) * 6371, 2, 22_000);
     const issLatLon = this.solarScene.latestIssState;
     this.solarScene.tileOverride = {
@@ -2506,7 +2656,7 @@ export class CameraController {
       mapClarity: 0,
     };
 
-    const startEast = site === 'irhoud' ? 9.5 : 0;
+    const startEast = site === 'irhoud' ? 12.2 : 0;
     const startY = site === 'dustups' ? sampleDustupsHeightM(0, 0) : sampleIrhoudHeightM(startEast, 0);
     this.groundMode = 'landing';
     this.groundSite = site;
@@ -2514,10 +2664,12 @@ export class CameraController {
     this.geltingDroneActive = false;
     this.geltingApproachAltKm = null;
     this.geltingLandscapeMix = 0;
+    this.landmarkLandscapeMix = 0;
+    this.earthOverviewHoverMix = 0;
     this.groundStandCoastTarget.set(startEast, startY, 0);
     this.groundStandCoastCur.set(startEast, startY, 0);
     this.groundAzRad = THREE.MathUtils.degToRad(site === 'dustups' ? 18 : 96);
-    this.groundElRad = THREE.MathUtils.degToRad(site === 'dustups' ? 3 : -10);
+    this.groundElRad = THREE.MathUtils.degToRad(site === 'dustups' ? 3 : -5.5);
     this.groundAzCur = this.groundAzRad;
     this.groundElCur = this.groundElRad;
     this.groundFov = BASE_FOV_DEG;
@@ -2525,17 +2677,26 @@ export class CameraController {
       site,
       dir: 'land',
       elapsed: 0,
-      duration: Math.max(duration, 10.0),
+      duration: totalDuration,
       fromDir,
       fromAltKm,
       fromLookDir,
       fromUp,
+      fromQuat,
+      angularSepRad,
+      phase1End,
+      phase2End,
     };
     this.onGroundStateChange('landing', site);
     this.onSelect(null);
   }
 
-  public launchFromEarthSiteToOrbit(site: EarthLandmarkSiteId, duration = 14.0): void {
+  public launchFromEarthSiteToOrbit(
+    site: EarthLandmarkSiteId,
+    duration = 14.0,
+    onArrived?: () => void,
+    hopAltKm?: number
+  ): void {
     if (this.domain !== 'solar-system' || this.transition) {
       this.transitionToSolarSystem({ instant: true });
     }
@@ -2557,6 +2718,7 @@ export class CameraController {
     const fromUp = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
     const fromCoastPos = this.groundStandCoastCur.clone();
     const fromFov = this.camera.fov || BASE_FOV_DEG;
+    const fromLiftM = this.geltingDroneActive ? Math.max(1.67, this.geltingDroneAltCurM) : 1.67;
     const enu = computeLocalEnuFrame(loc.latDeg, loc.lonDeg, earth.mesh.quaternion);
 
     this.geltingDroneActive = false;
@@ -2569,11 +2731,14 @@ export class CameraController {
       elapsed: 0,
       duration: Math.max(duration, 8.0),
       fromDir: enu.up.clone(),
-      fromAltKm: 620,
+      fromAltKm: hopAltKm ?? 620,
       fromLookDir,
       fromUp,
       fromCoastPos,
       fromFov,
+      fromLiftM,
+      hopAltKm,
+      onArrived,
     };
     this.onGroundStateChange('launching', site);
     this.onSelect(null);
@@ -2635,6 +2800,9 @@ export class CameraController {
     this.groundMix = 0;
     this.geltingStandSpot = 'dike';
     this.geltingApproachAltKm = null;
+    this.geltingLandscapeMix = 0;
+    this.landmarkLandscapeMix = 0;
+    this.earthOverviewHoverMix = 0;
     this.groundStandCoastTarget.set(0, 0, 0);
     this.groundStandCoastCur.set(0, 0, 0);
     // Standing gaze due North-Northeast directly facing Perseverance & Ingenuity
@@ -4243,11 +4411,17 @@ export class CameraController {
       }
 
       if (k >= 1) {
-        this.camera.up.copy(UP_Y);
-        this.controls.target.copy(this.flight.toTarget);
-        this.camera.lookAt(this.controls.target);
+        const onArrived = this.flight.onArrived;
+        if (!onArrived) {
+          this.camera.up.copy(UP_Y);
+          this.controls.target.copy(this.flight.toTarget);
+          this.camera.lookAt(this.controls.target);
+        }
         this.flight = null;
         this.flushControlsDamping();
+        if (onArrived) {
+          onArrived();
+        }
       }
     } else {
       this.controls.update();
@@ -4623,34 +4797,72 @@ export class CameraController {
 
     if (isLandmark) {
       if (gt.dir === 'land') {
-        const p1End = 0.26;
-        const p2End = 0.78;
+        const p1End = gt.phase1End ?? 0.26;
+        const p2End = gt.phase2End ?? 0.78;
         const highAltKm = 580;
+        const startHorizKm = 68;
+        const endAltM = 175;
+        const endHorizM = 460;
         const targetAz = THREE.MathUtils.degToRad(gt.site === 'dustups' ? 18 : 96);
-        const targetEl = THREE.MathUtils.degToRad(gt.site === 'dustups' ? 3 : -10);
-        const targetEast = gt.site === 'irhoud' ? 9.5 : 0;
+        const targetEl = THREE.MathUtils.degToRad(gt.site === 'dustups' ? 3 : -5.5);
+        const targetEast = gt.site === 'irhoud' ? 12.2 : 0;
         const groundY0 = gt.site === 'dustups' ? sampleDustupsHeightM(0, 0) : sampleIrhoudHeightM(targetEast, 0);
-        const nadirLook = enu.up.clone().multiplyScalar(-0.9992).addScaledVector(enu.north, 0.04).normalize();
+        // DUSTUPS: glide NNE from SSW over the arroyo check dams; Jebel Irhoud: glide NNW from SSE over open savanna
+        const approachFromEastUnit = gt.site === 'dustups' ? -Math.sin(THREE.MathUtils.degToRad(18)) : 0.42;
+        const approachFromNorthUnit = gt.site === 'dustups' ? -Math.cos(THREE.MathUtils.degToRad(18)) : -0.9075;
         const arriveForward = new THREE.Vector3()
           .addScaledVector(enu.north, Math.cos(targetEl) * Math.cos(targetAz))
           .addScaledVector(enu.east, Math.cos(targetEl) * Math.sin(targetAz))
           .addScaledVector(enu.up, Math.sin(targetEl))
           .normalize();
+        const lmBase = {
+          bodyR,
+          planetRadiusKm,
+          highAltKm,
+          startHorizKm,
+          endAltM,
+          endHorizM,
+          targetEastM: targetEast,
+          groundY0M: groundY0,
+          approachFromEastUnit,
+          approachFromNorthUnit,
+          enu,
+        };
 
         if (k < p1End) {
           const p1 = smootherstep01(k / p1End);
-          const curDir = slerpUnitVectors(gt.fromDir, enu.up, p1);
-          const curAltKm = lerpLogRadius(Math.max(2, gt.fromAltKm), highAltKm, p1);
+          const p2Start = computeLandmarkPhase2CameraPose(
+            { p2: 0, ...lmBase },
+            this.tmpLandPosePos,
+            this.tmpLandPoseLook,
+            this.tmpLandPoseUp,
+            this.tmpLandVecA,
+            this.tmpLandVecC,
+            this.tmpLandVecD
+          );
+          const startDir = this.tmpLandPosePos.clone().normalize();
+          const curDir = slerpUnitVectors(gt.fromDir, startDir, p1);
+          const curAltKm = computeEarthOrbitalArcAltKm(
+            Math.max(2, gt.fromAltKm),
+            p2Start.curAltKm,
+            gt.angularSepRad ?? 0,
+            p1
+          );
           const altUnits = (curAltKm / planetRadiusKm) * bodyR;
           this.groundMix = 0;
+          this.landmarkLandscapeMix = 0;
+          this.earthOverviewHoverMix = 0;
           this.handoffVeilOpacity = 0;
-          this.solarScene.tileOverride = {
-            latDeg: siteCfg.latDeg,
-            lonDeg: siteCfg.lonDeg,
-            altitudeKm: curAltKm,
-            mapClarity: 0.88 * smoothstep01((p1 - 0.3) / 0.7),
-            labelOpacity: 1 - smoothstep01(p1),
-          };
+          this.solarScene.tileOverride =
+            curAltKm > 1100
+              ? null
+              : {
+                  latDeg: siteCfg.latDeg,
+                  lonDeg: siteCfg.lonDeg,
+                  altitudeKm: curAltKm,
+                  mapClarity: 0.88 * smoothstep01((p1 - 0.35) / 0.65),
+                  labelOpacity: 1 - smoothstep01(p1),
+                };
           const desiredNear = Math.max(0.0004, Math.min(0.02, altUnits * 0.18));
           if (Math.abs(this.camera.near - desiredNear) > desiredNear * 0.25 || this.camera.far < 1_000_000) {
             this.camera.near = desiredNear;
@@ -4658,41 +4870,81 @@ export class CameraController {
             this.camera.updateProjectionMatrix();
           }
           this.camera.position.copy(curDir).multiplyScalar(bodyR + altUnits);
-          const endLook = enu.up.clone().multiplyScalar(bodyR).sub(this.camera.position).normalize();
-          const curLook = slerpUnitVectors(gt.fromLookDir, endLook, p1);
-          const curUp = slerpUnitVectors(gt.fromUp, enu.north, p1);
-          this.camera.up.copy(curUp);
-          this.controls.target.copy(this.camera.position).addScaledVector(curLook, Math.max(0.1, altUnits));
-          this.camera.lookAt(this.controls.target);
+          const arcMidAltKm = computeEarthOrbitalArcAltKm(
+            Math.max(2, gt.fromAltKm),
+            p2Start.curAltKm,
+            gt.angularSepRad ?? 0,
+            0.5
+          );
+          const arcMidPos = slerpUnitVectors(gt.fromDir, startDir, 0.5).multiplyScalar(
+            bodyR + (arcMidAltKm / planetRadiusKm) * bodyR
+          );
+          const p2StartTarget = this.tmpLandPosePos
+            .clone()
+            .addScaledVector(this.tmpLandPoseLook, Math.max(0.1, (p2Start.curAltKm / planetRadiusKm) * bodyR));
+          const qEnd = computeLookAtQuaternion(
+            this.tmpLandPosePos,
+            p2StartTarget,
+            this.tmpLandPoseUp,
+            this.tmpLaunchQuatB
+          );
+          const qFrom = gt.fromQuat ?? computeLookAtQuaternion(
+            this.camera.position,
+            this.camera.position.clone().add(gt.fromLookDir),
+            gt.fromUp,
+            this.tmpLaunchQuatA
+          );
+          computeOrbitalArcOrientation(qFrom, qEnd, this.camera.position, arcMidPos, p1, this.camera.quaternion);
+          this.camera.up.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+          const curFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+          this.controls.target.copy(this.camera.position).addScaledVector(curFwd, Math.max(0.1, altUnits));
         } else if (k < p2End) {
-          const p2 = smoothstep01((k - p1End) / (p2End - p1End));
-          const curAltKm = lerpLogRadius(highAltKm, 0.45, p2);
-          const altUnits = (curAltKm / planetRadiusKm) * bodyR;
+          const { progress: p2, hoverMix } = computeEarthDescentWithOverviewPause(
+            (k - p1End) / (p2End - p1End),
+            0.57,
+            0.24
+          );
+          const pose = computeLandmarkPhase2CameraPose(
+            { p2, ...lmBase },
+            this.tmpLandPosePos,
+            this.tmpLandPoseLook,
+            this.tmpLandPoseUp,
+            this.tmpLandVecA,
+            this.tmpLandVecC,
+            this.tmpLandVecD
+          );
+          const altUnits = (pose.curAltKm / planetRadiusKm) * bodyR;
           this.groundMix = 0;
-          this.handoffVeilOpacity =
-            k > p2End - 0.03 ? 0.36 * smoothstep01((k - (p2End - 0.03)) / 0.03) : 0;
+          this.earthOverviewHoverMix = hoverMix;
+          this.landmarkLandscapeMix = pose.landscapeMix;
+          this.handoffVeilOpacity = 0;
+          const latRad = THREE.MathUtils.degToRad(siteCfg.latDeg);
+          const horiz = Math.hypot(pose.eastKm, pose.northKm) || 1;
+          const focus = (1 - smoothstep01(pose.aglKm / 12)) * 0.55 / horiz;
           this.solarScene.tileOverride = {
-            latDeg: siteCfg.latDeg,
-            lonDeg: siteCfg.lonDeg,
-            altitudeKm: Math.max(0.45, curAltKm),
+            latDeg: siteCfg.latDeg + (pose.northKm * focus) / 111.32,
+            lonDeg: siteCfg.lonDeg + (pose.eastKm * focus) / (111.32 * Math.cos(latRad)),
+            altitudeKm: Math.max(0.45, pose.aglKm),
             mapClarity: 0.88,
             labelOpacity: 0,
           };
-          const desiredNear = Math.max(0.00003, Math.min(0.005, altUnits * 0.16));
+          const desiredNear = Math.max(0.0000005, Math.min(0.004, altUnits * 0.12));
           if (Math.abs(this.camera.near - desiredNear) > desiredNear * 0.25 || this.camera.far < 1_000_000) {
             this.camera.near = desiredNear;
             this.camera.far = 300_000_000_000;
             this.camera.updateProjectionMatrix();
           }
-          this.camera.position.copy(enu.up).multiplyScalar(bodyR + altUnits);
-          this.camera.up.copy(enu.north);
-          this.controls.target.copy(this.camera.position).addScaledVector(nadirLook, Math.max(0.02, altUnits * 1.2));
+          this.camera.position.copy(this.tmpLandPosePos);
+          this.camera.up.copy(this.tmpLandPoseUp);
+          this.controls.target.copy(this.camera.position).addScaledVector(this.tmpLandPoseLook, Math.max(0.015, altUnits * 1.2));
           this.camera.lookAt(this.controls.target);
         } else {
-          const p3 = smootherstep01((k - p2End) / (1 - p2End));
+          const uRaw = clamp01((k - p2End) / (1 - p2End));
+          const v = uRaw * (0.86 + uRaw * (1.28 - 1.14 * uRaw));
           this.groundMix = 1.0;
-          this.handoffVeilOpacity =
-            k < p2End + 0.04 ? 0.36 * (1 - smoothstep01((k - p2End) / 0.04)) : 0;
+          this.earthOverviewHoverMix = 0;
+          this.landmarkLandscapeMix = 0;
+          this.handoffVeilOpacity = 0;
           this.solarScene.tileOverride = null;
           if (
             Math.abs(this.camera.near - 0.25) > 0.02 ||
@@ -4704,14 +4956,29 @@ export class CameraController {
             this.camera.fov = BASE_FOV_DEG;
             this.camera.updateProjectionMatrix();
           }
-          const eyeAltM = lerpLogRadius(220, 1.67, p3);
+          // Compute exact Phase 2 end gaze so Phase 2 -> Phase 3 has 0° orientation discontinuity
+          computeLandmarkPhase2CameraPose(
+            { p2: 1.0, ...lmBase },
+            this.tmpLandPosePos,
+            this.tmpLandPoseLook,
+            this.tmpLandPoseUp,
+            this.tmpLandVecA,
+            this.tmpLandVecC,
+            this.tmpLandVecD
+          );
+          const startEastM = targetEast + approachFromEastUnit * endHorizM;
+          const startSouthM = -approachFromNorthUnit * endHorizM;
+          const curE = THREE.MathUtils.lerp(startEastM, targetEast, v);
+          const curS = THREE.MathUtils.lerp(startSouthM, 0, v);
+          const surfY = gt.site === 'dustups' ? sampleDustupsHeightM(curE, curS) : sampleIrhoudHeightM(curE, curS);
+          const eyeAltM = Math.max(surfY + 1.67, groundY0 + lerpLogRadius(endAltM, 1.67, v));
           this.camera.position
             .copy(enu.east)
-            .multiplyScalar(targetEast)
-            .addScaledVector(enu.up, groundY0 + eyeAltM);
-          const curLook = slerpUnitVectors(nadirLook, arriveForward, Math.pow(p3, 1.15));
-          const curUp = slerpUnitVectors(enu.north, enu.up, p3);
-          this.camera.up.copy(curUp);
+            .multiplyScalar(curE)
+            .addScaledVector(enu.south, curS)
+            .addScaledVector(enu.up, eyeAltM);
+          const curLook = slerpUnitVectors(this.tmpLandPoseLook, arriveForward, smoothstep01(v));
+          this.camera.up.copy(enu.up);
           this.controls.target.copy(this.camera.position).addScaledVector(curLook, 120);
           this.camera.lookAt(this.controls.target);
         }
@@ -4719,6 +4986,8 @@ export class CameraController {
         if (k >= 1) {
           this.groundMode = 'standing';
           this.groundMix = 1;
+          this.earthOverviewHoverMix = 0;
+          this.landmarkLandscapeMix = 0;
           this.handoffVeilOpacity = 0;
           this.groundTransition = null;
           this.groundAzRad = targetAz;
@@ -4750,7 +5019,7 @@ export class CameraController {
           this.camera.updateProjectionMatrix();
         }
         const startC = gt.fromCoastPos ?? ORIGIN_VEC;
-        const liftM = lerpLogRadius(1.67, 420, p1);
+        const liftM = lerpLogRadius(gt.fromLiftM ?? 1.67, 420, p1);
         const pull = 1 - p1;
         this.camera.position
           .copy(enu.up)
@@ -4763,8 +5032,9 @@ export class CameraController {
         this.controls.target.copy(this.camera.position).addScaledVector(curLook, 120);
         this.camera.lookAt(this.controls.target);
       } else {
-        const p2 = smoothstep01((k - p1End) / (1 - p1End));
-        const curAltKm = lerpLogRadius(0.45, 780, p2);
+        const targetAltKm = gt.hopAltKm ?? 780;
+        const p2 = smootherstep01((k - p1End) / (1 - p1End));
+        const curAltKm = lerpLogRadius(0.45, targetAltKm, p2);
         const altUnits = (curAltKm / planetRadiusKm) * bodyR;
         this.groundMix = 0;
         this.handoffVeilOpacity =
@@ -4773,7 +5043,7 @@ export class CameraController {
           latDeg: siteCfg.latDeg,
           lonDeg: siteCfg.lonDeg,
           altitudeKm: curAltKm,
-          mapClarity: 0.88 * (1 - smoothstep01((curAltKm - 380) / 400)),
+          mapClarity: 0.88 * (1 - smoothstep01((curAltKm - 380) / Math.max(400, targetAltKm - 380))),
         };
         const desiredNear = Math.max(0.00003, Math.min(0.005, altUnits * 0.18));
         if (Math.abs(this.camera.near - desiredNear) > desiredNear * 0.25 || this.camera.far < 1_000_000) {
@@ -4787,16 +5057,22 @@ export class CameraController {
         this.camera.lookAt(this.controls.target);
       }
       if (k >= 1) {
-        this.clearGroundMode(true, true);
-        this.focusBody('earth');
+        const onArrived = gt.onArrived;
+        if (onArrived) {
+          this.clearGroundMode(false, false);
+          onArrived();
+        } else {
+          this.clearGroundMode(true, true);
+          this.focusBody('earth');
+        }
       }
       return;
     }
 
     if (gt.dir === 'land') {
       if (!isMars) {
-        const phase1End = 0.18;
-        const phase2End = 0.54;
+        const phase1End = gt.phase1End ?? 0.18;
+        const phase2End = gt.phase2End ?? 0.54;
         const northApproachAltKm = 520;
         const approachStartHorizKm = 95;
         const startEastKm = approachStartHorizKm * GELTING_APPROACH_EAST_UNIT;
@@ -4818,21 +5094,48 @@ export class CameraController {
         if (k < phase1End) {
           // Phase 1: High-orbit slew outside globe onto steeper top-down Northern Germany approach over Flensburger Förde
           const p1 = smootherstep01(k / phase1End);
+          const p2Start = computeGeltingPhase2CameraPose(
+            {
+              p2: 0,
+              bodyR,
+              planetRadiusKm,
+              northApproachAltKm,
+              approachStartHorizKm,
+              enu,
+              phase1EndUp,
+            },
+            this.tmpLandPosePos,
+            this.tmpLandPoseLook,
+            this.tmpLandPoseUp,
+            this.tmpLandVecA,
+            this.tmpLandVecC,
+            this.tmpLandVecD
+          );
           const curDir = slerpUnitVectors(gt.fromDir, northStartDir, p1);
-          const curAltKm = lerpLogRadius(Math.max(2, gt.fromAltKm), northApproachAltKm, p1);
+          const curAltKm = computeEarthOrbitalArcAltKm(
+            Math.max(2, gt.fromAltKm),
+            p2Start.curAltKm,
+            gt.angularSepRad ?? 0,
+            p1
+          );
           this.geltingApproachAltKm = curAltKm;
+          this.earthOverviewHoverMix = 0;
+          this.landmarkLandscapeMix = 0;
           const altUnits = (curAltKm / planetRadiusKm) * bodyR;
           const mapClar = 0.88 * smoothstep01((p1 - 0.35) / 0.65);
 
           this.groundMix = 0;
           this.handoffVeilOpacity = 0;
-          this.solarScene.tileOverride = {
-            latDeg: GELTING_DIKE_LOCATION.latDeg,
-            lonDeg: GELTING_DIKE_LOCATION.lonDeg,
-            altitudeKm: curAltKm,
-            mapClarity: mapClar,
-            labelOpacity: 1 - smoothstep01(p1),
-          };
+          this.solarScene.tileOverride =
+            curAltKm > 1100
+              ? null
+              : {
+                  latDeg: GELTING_DIKE_LOCATION.latDeg,
+                  lonDeg: GELTING_DIKE_LOCATION.lonDeg,
+                  altitudeKm: curAltKm,
+                  mapClarity: mapClar,
+                  labelOpacity: 1 - smoothstep01(p1),
+                };
 
           const desiredNear = Math.max(0.0004, Math.min(0.02, altUnits * 0.18));
           if (Math.abs(this.camera.near - desiredNear) > desiredNear * 0.25 || this.camera.far < 1_000_000) {
@@ -4842,18 +5145,41 @@ export class CameraController {
           }
 
           this.camera.position.copy(curDir).multiplyScalar(bodyR + altUnits);
-          const geltingSurface = this.tmpLandVecC.copy(enu.up).multiplyScalar(bodyR);
-          const phase1EndLook = this.tmpLandVecD.subVectors(geltingSurface, this.camera.position).normalize();
-          const curLook = slerpUnitVectors(gt.fromLookDir, phase1EndLook, smoothstep01(k / phase1End));
-          const curUp = slerpUnitVectors(gt.fromUp, phase1EndUp, smoothstep01(k / phase1End));
-          this.camera.up.copy(curUp);
-          this.controls.target.copy(this.camera.position).addScaledVector(curLook, Math.max(0.1, altUnits));
-          this.camera.lookAt(this.controls.target);
+          const arcMidAltKm = computeEarthOrbitalArcAltKm(
+            Math.max(2, gt.fromAltKm),
+            p2Start.curAltKm,
+            gt.angularSepRad ?? 0,
+            0.5
+          );
+          const arcMidPos = slerpUnitVectors(gt.fromDir, northStartDir, 0.5).multiplyScalar(
+            bodyR + (arcMidAltKm / planetRadiusKm) * bodyR
+          );
+          const p2StartTarget = this.tmpLandPosePos
+            .clone()
+            .addScaledVector(this.tmpLandPoseLook, Math.max(0.1, (p2Start.curAltKm / planetRadiusKm) * bodyR));
+          const qEnd = computeLookAtQuaternion(
+            this.tmpLandPosePos,
+            p2StartTarget,
+            this.tmpLandPoseUp,
+            this.tmpLaunchQuatB
+          );
+          const qFrom = gt.fromQuat ?? computeLookAtQuaternion(
+            this.camera.position,
+            this.camera.position.clone().add(gt.fromLookDir),
+            gt.fromUp,
+            this.tmpLaunchQuatA
+          );
+          computeOrbitalArcOrientation(qFrom, qEnd, this.camera.position, arcMidPos, p1, this.camera.quaternion);
+          this.camera.up.set(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+          const curFwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+          this.controls.target.copy(this.camera.position).addScaledVector(curFwd, Math.max(0.1, altUnits));
         } else if (k < phase2End) {
           // Phase 2: Steeper top-down descent over Northern Germany directly toward Falshöft Lighthouse (185 m above virtual dike crest P0)
-          // Leave the logarithmic descent moving at the entry speed of the coastal spline.
+          // Pause gently at crisp ~9.2 km aerial overview (z=15 Bing Aerial) before descending into the coastal spline.
           const descent = (k - phase1End) / (phase2End - phase1End);
-          const p2 = smoothstep01(descent) - 0.32 * descent * descent * (1 - descent);
+          const { progress: p2, hoverMix } = computeEarthDescentWithOverviewPause(descent, 0.51, 0.28);
+          this.earthOverviewHoverMix = hoverMix;
+          this.landmarkLandscapeMix = 0;
           const pose = computeGeltingPhase2CameraPose(
             {
               p2,
@@ -4909,6 +5235,8 @@ export class CameraController {
           const uRaw = clamp01((k - phase2End) / (1 - phase2End));
           const v = uRaw * (0.88 + uRaw * (1.24 - 1.12 * uRaw));
           this.groundMix = 1.0;
+          this.earthOverviewHoverMix = 0;
+          this.landmarkLandscapeMix = 0;
           this.handoffVeilOpacity = 0;
           this.solarScene.tileOverride = null;
 
@@ -5069,7 +5397,7 @@ export class CameraController {
     // gt.dir === 'launch': inverse planetary ascent from 1:1 ground view back to orbit
     if (!isMars) {
       const handoff = 0.18;
-      const mapEnd = 0.76;
+      const mapEnd = gt.hopAltKm ? 1.0 : 0.76;
       const nadirLook = enu.up.clone().multiplyScalar(-0.9994).addScaledVector(enu.north, 0.035).normalize();
 
       if (k < handoff) {
@@ -5098,7 +5426,7 @@ export class CameraController {
           this.camera.updateProjectionMatrix();
         }
 
-        const liftM = lerpLogRadius(1.67, 440, pH);
+        const liftM = lerpLogRadius(gt.fromLiftM ?? 1.67, 440, pH);
         const centerPull = smoothstep01((pH - 0.50) / 0.50);
         this.camera.position.copy(enu.up).multiplyScalar(liftM);
         const startCoast = gt.fromCoastPos ?? ORIGIN_VEC;
@@ -5115,12 +5443,15 @@ export class CameraController {
         this.camera.up.copy(curUp);
         this.controls.target.copy(this.camera.position).addScaledVector(lookDir, 100);
         this.camera.lookAt(this.controls.target);
-      } else if (k < mapEnd) {
+      } else if (k < mapEnd || gt.hopAltKm !== undefined) {
         // Phase 2: Slow, calm vertical top-down map pullback across Geltinger Bucht -> Schleswig-Holstein -> Norddeutschland
-        const p2 = smoothstep01((k - handoff) / (mapEnd - handoff));
-        const curAltKm = lerpLogRadius(0.45, 780, p2);
+        const targetAltKm = gt.hopAltKm ?? 780;
+        const p2 = gt.hopAltKm
+          ? smootherstep01((k - handoff) / Math.max(0.05, 1 - handoff))
+          : smoothstep01((k - handoff) / (mapEnd - handoff));
+        const curAltKm = lerpLogRadius(0.45, targetAltKm, p2);
         const altUnits = (curAltKm / planetRadiusKm) * bodyR;
-        const mapClar = 0.88 * (1 - smoothstep01((curAltKm - 420) / (780 - 420)));
+        const mapClar = 0.88 * (1 - smoothstep01((curAltKm - 420) / (Math.max(780, targetAltKm) - 420)));
 
         this.groundMix = 0;
         this.handoffVeilOpacity =

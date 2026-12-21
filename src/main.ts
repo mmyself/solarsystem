@@ -28,6 +28,7 @@ import {
   computeInterstellarParallaxVec,
   computeInterstellarSkyOptics,
   geltingApproachEyeMeters,
+  landmarkApproachEyeMeters,
 } from './controls/flightMath.ts';
 import { ScaleMode, ScaleSystem } from './core/scaleSystem.ts';
 import { NEBULA_KIND_LABELS } from './data/nebulaeData.ts';
@@ -179,6 +180,7 @@ const approachHeadingQuat = new THREE.Quaternion().setFromAxisAngle(approachUpAx
 const tmpApproachFalshoftOff = new THREE.Vector3();
 const coastalCamera = new THREE.PerspectiveCamera(50, 1, 0.25, 250_000);
 let approachFrame: THREE.FramebufferTexture | null = null;
+const precompiledGroundSites = new Set<string>();
 const approachMaterial = new THREE.ShaderMaterial({
   uniforms: { mapFrame: { value: null }, landscapeMix: { value: 0 } },
   depthTest: false, depthWrite: false, transparent: true, toneMapped: false,
@@ -767,7 +769,9 @@ const hud = new Hud({
   onCycleQuality: () => cycleQualityPreset(),
   onLandGeltingDike: () => {
     journeyCtrl.stop();
-    shiftToGeltingDaySky(4.5);
+    const hoppingFromEarthSite =
+      cameraCtrl.groundMode === 'standing' && cameraCtrl.isEarthGroundSite(cameraCtrl.groundSite);
+    shiftToGeltingDaySky(hoppingFromEarthSite ? 11.0 : 4.5);
     cameraCtrl.landOnGeltingDike(31.0);
   },
   onLaunchFromDike: () => {
@@ -831,15 +835,29 @@ const hud = new Hud({
   },
   onLandDustups: () => {
     journeyCtrl.stop();
+    const hoppingFromEarthSite =
+      cameraCtrl.groundMode === 'standing' && cameraCtrl.isEarthGroundSite(cameraCtrl.groundSite);
     const targetMs = computeSiteDayDate(new Date(simTimeMs), DUSTUPS_TEXAS_LOCATION).getTime();
-    smoothSimTimeTransition = { startMs: simTimeMs, targetMs, elapsed: 0, duration: 2.5 };
-    cameraCtrl.landOnEarthSite('dustups', 16.0);
+    smoothSimTimeTransition = {
+      startMs: simTimeMs,
+      targetMs,
+      elapsed: 0,
+      duration: hoppingFromEarthSite ? 11.0 : 2.5,
+    };
+    cameraCtrl.landOnEarthSite('dustups', 21.0);
   },
   onLandIrhoud: () => {
     journeyCtrl.stop();
+    const hoppingFromEarthSite =
+      cameraCtrl.groundMode === 'standing' && cameraCtrl.isEarthGroundSite(cameraCtrl.groundSite);
     const targetMs = computeSiteDayDate(new Date(simTimeMs), JEBEL_IRHOUD_LOCATION).getTime();
-    smoothSimTimeTransition = { startMs: simTimeMs, targetMs, elapsed: 0, duration: 2.5 };
-    cameraCtrl.landOnEarthSite('irhoud', 16.0);
+    smoothSimTimeTransition = {
+      startMs: simTimeMs,
+      targetMs,
+      elapsed: 0,
+      duration: hoppingFromEarthSite ? 11.0 : 2.5,
+    };
+    cameraCtrl.landOnEarthSite('irhoud', 21.0);
   },
   onLaunchFromEarthSite: (site) => {
     journeyCtrl.stop();
@@ -1598,6 +1616,60 @@ renderer.setAnimationLoop(() => {
   const approachAltKm =
     domain === 'solar-system' && !xrManager.inXr ? cameraCtrl.getGeltingApproachAltitudeKm() : null;
   const landscapeMix = approachAltKm !== null ? cameraCtrl.geltingLandscapeMix : 0;
+  const landmarkDissolveSite =
+    domain === 'solar-system' &&
+    !xrManager.inXr &&
+    (cameraCtrl.groundSite === 'dustups' || cameraCtrl.groundSite === 'irhoud') &&
+    cameraCtrl.landmarkLandscapeMix > 0
+      ? cameraCtrl.groundSite
+      : null;
+  const landmarkMix = landmarkDissolveSite ? cameraCtrl.landmarkLandscapeMix : 0;
+  const activeDissolveMix = landmarkMix > 0 ? landmarkMix : landscapeMix;
+  const hoveringForPreload =
+    !xrManager.inXr &&
+    cameraCtrl.groundMode === 'landing' &&
+    cameraCtrl.earthOverviewHoverMix > 0.05 &&
+    Boolean(earthBody);
+
+  // During the ~9.5 km aerial overview pause, finish tile uploads, allocate approachFrame, and GPU-compile the 3D scene
+  if (hoveringForPreload && earthBody) {
+    solarScene.pumpEarthTilePrewarm(8);
+    renderer.getDrawingBufferSize(drawBufSize);
+    if (approachFrame?.image.width !== drawBufSize.x || approachFrame.image.height !== drawBufSize.y) {
+      approachFrame?.dispose();
+      approachFrame = new THREE.FramebufferTexture(drawBufSize.x, drawBufSize.y);
+      approachMaterial.uniforms.mapFrame.value = approachFrame;
+    }
+    const gSite = cameraCtrl.groundSite;
+    if (!precompiledGroundSites.has(gSite) && (gSite === 'gelting' || gSite === 'dustups' || gSite === 'irhoud')) {
+      precompiledGroundSites.add(gSite);
+      coastalCamera.fov = camera.fov;
+      coastalCamera.aspect = camera.aspect;
+      coastalCamera.updateProjectionMatrix();
+      if (gSite === 'gelting') {
+        geltingDikeScene.ensureInitialized(qualityPreset === 'quest');
+        geltingDikeScene.update(
+          elapsed,
+          simDate,
+          earthBody.mesh.quaternion,
+          1,
+          solarScene.issElements,
+          cameraCtrl.getGeltingStandCoastPos(),
+          qualityPreset === 'quest'
+        );
+        geltingDikeScene.group.visible = true;
+        renderer.compile(geltingDikeScene.group, coastalCamera, scene);
+        geltingDikeScene.group.visible = false;
+      } else {
+        const targetScene = gSite === 'dustups' ? dustupsScene : irhoudScene;
+        targetScene.ensureInitialized();
+        targetScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1);
+        targetScene.group.visible = true;
+        renderer.compile(targetScene.group, coastalCamera, scene);
+        targetScene.group.visible = false;
+      }
+    }
+  }
   if (earthBody && approachAltKm !== null && approachAltKm < 12.0 && geltingMix < 0.015) {
     if (!approachFalshoftGroup) {
       approachFalshoftGroup = createApproachFalshoftLighthouseGroup(undefined, true);
@@ -1663,12 +1735,38 @@ renderer.setAnimationLoop(() => {
 
   if (showDustups && earthBody) {
     dustupsScene.update(elapsed, simDate, earthBody.mesh.quaternion, dustupsMix);
+  } else if (landmarkDissolveSite === 'dustups' && earthBody) {
+    const enu = computeLocalEnuFrame(
+      DUSTUPS_TEXAS_LOCATION.latDeg,
+      DUSTUPS_TEXAS_LOCATION.lonDeg,
+      earthBody.mesh.quaternion
+    );
+    landmarkApproachEyeMeters(camera.position, enu.up, Math.max(0.015, earthBody.currentRadius), coastalCamera.position);
+    coastalCamera.quaternion.copy(camera.quaternion);
+    coastalCamera.fov = camera.fov;
+    coastalCamera.aspect = camera.aspect;
+    coastalCamera.updateProjectionMatrix();
+    dustupsScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1);
+    dustupsScene.group.visible = false;
   } else {
     dustupsScene.group.visible = false;
   }
 
   if (showIrhoud && earthBody) {
     irhoudScene.update(elapsed, simDate, earthBody.mesh.quaternion, irhoudMix);
+  } else if (landmarkDissolveSite === 'irhoud' && earthBody) {
+    const enu = computeLocalEnuFrame(
+      JEBEL_IRHOUD_LOCATION.latDeg,
+      JEBEL_IRHOUD_LOCATION.lonDeg,
+      earthBody.mesh.quaternion
+    );
+    landmarkApproachEyeMeters(camera.position, enu.up, Math.max(0.015, earthBody.currentRadius), coastalCamera.position);
+    coastalCamera.quaternion.copy(camera.quaternion);
+    coastalCamera.fov = camera.fov;
+    coastalCamera.aspect = camera.aspect;
+    coastalCamera.updateProjectionMatrix();
+    irhoudScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1);
+    irhoudScene.group.visible = false;
   } else {
     irhoudScene.group.visible = false;
   }
@@ -1849,7 +1947,7 @@ renderer.setAnimationLoop(() => {
     ensureComposer().render();
   }
 
-  if (landscapeMix > 0) {
+  if (activeDissolveMix > 0) {
     // Blend two live, already tone-mapped views. Never share depth between orbital and metre scales.
     renderer.getDrawingBufferSize(drawBufSize);
     if (approachFrame?.image.width !== drawBufSize.x || approachFrame.image.height !== drawBufSize.y) {
@@ -1858,17 +1956,23 @@ renderer.setAnimationLoop(() => {
       approachMaterial.uniforms.mapFrame.value = approachFrame;
     }
     renderer.copyFramebufferToTexture(approachFrame);
-    approachMaterial.uniforms.landscapeMix.value = landscapeMix;
+    approachMaterial.uniforms.landscapeMix.value = activeDissolveMix;
     solarScene.solarRoot.visible = sunPoint.visible = beltAmbient.visible = false;
-    geltingDikeScene.group.visible = true;
+    const dissolveGroup =
+      landmarkDissolveSite === 'dustups'
+        ? dustupsScene.group
+        : landmarkDissolveSite === 'irhoud'
+          ? irhoudScene.group
+          : geltingDikeScene.group;
+    dissolveGroup.visible = true;
     skyDome.update(coastalCamera.position);
     renderer.render(scene, coastalCamera);
     renderer.autoClear = false;
     approachQuad.render(renderer);
     renderer.autoClear = true;
-    geltingDikeScene.group.visible = false;
+    dissolveGroup.visible = false;
     solarScene.solarRoot.visible = sunPoint.visible = beltAmbient.visible = true;
-  } else if (approachFrame) {
+  } else if (approachFrame && !hoveringForPreload) {
     approachFrame.dispose();
     approachFrame = approachMaterial.uniforms.mapFrame.value = null;
   }

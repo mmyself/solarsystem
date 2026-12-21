@@ -221,7 +221,7 @@ export class EarthTileLayer {
   public prewarmLocation(latDeg: number, lonDeg: number): void {
     const now = performance.now();
     const pyramid: Array<{ z: number; span: number }> = [
-      { z: 15, span: 1 },
+      { z: 15, span: 2 },
       { z: 13, span: 2 },
       { z: 11, span: 2 },
       { z: 9, span: 2 },
@@ -308,7 +308,7 @@ export class EarthTileLayer {
       lvlMask |= 64;
     }
     if (altitudeKm <= 12) {
-      detailLevels.push({ z: 15, halfSpan: 1, spanScale: 1.45 });
+      detailLevels.push({ z: 15, halfSpan: 2, spanScale: 1.45 });
       lvlMask |= 128;
     }
 
