@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { Selection, SpaceDomain } from '../controls/cameraController.ts';
+import type { GroundSite, Selection, SpaceDomain } from '../controls/cameraController.ts';
+import { clampDustupsWalk, clampIrhoudWalk, sampleDustupsHeightM, sampleIrhoudHeightM } from '../scene/earthLandmarkScene.ts';
 import type { JourneyPreset, JourneyStage } from '../controls/cosmicJourney.ts';
 import type { ScaleMode, ScaleSystem } from '../core/scaleSystem.ts';
 import {
@@ -46,7 +47,10 @@ export interface XrCallbacks {
   onJourneyReverse: () => void;
   onJourneySelectStage: (index: number) => void;
   onToggleJourneyPreset: () => void;
-  onGroundSiteChange: (site: 'none' | 'gelting' | 'mars') => void;
+  onGroundSiteChange: (site: GroundSite) => void;
+  onIrhoudTime: () => void;
+  onFindGrab: (ray: THREE.Ray, source: THREE.Object3D) => void;
+  onFindRelease: (source?: THREE.Object3D) => void;
   onSelect: (sel: Selection) => void;
   getPanelState: () => {
     domain: SpaceDomain;
@@ -68,6 +72,7 @@ export interface XrCallbacks {
     dikeSkyMode: 'day' | 'sunset' | 'night' | 'live';
     dikeWeather: string;
     marsSunset: boolean;
+    prehistoric: boolean;
     timeFactorLabel: string;
     info: XrInfoSummary | null;
   };
@@ -78,6 +83,7 @@ function createVignetteMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     uniforms: {
       uVignette: { value: 0.0 },
+      uFade: { value: 0.0 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vLocalDir;
@@ -88,13 +94,13 @@ function createVignetteMaterial(): THREE.ShaderMaterial {
     `,
     fragmentShader: /* glsl */ `
       uniform float uVignette;
+      uniform float uFade;
       varying vec3 vLocalDir;
       void main() {
-        if (uVignette <= 0.005) discard;
         // View direction in camera space is (0, 0, -1)
         float rad = acos(clamp(-vLocalDir.z, -1.0, 1.0));
         float edge = smoothstep(0.46, 0.92, rad);
-        float alpha = clamp(edge * uVignette, 0.0, 0.85);
+        float alpha = max(uFade, clamp(edge * uVignette, 0.0, 0.85));
         if (alpha <= 0.004) discard;
         gl_FragColor = vec4(0.0, 0.0, 0.02, alpha);
       }
@@ -153,6 +159,7 @@ export class XRManager {
   private readonly vignetteMesh: THREE.Mesh;
   private panelHidden = false;
   private vignetteLevel = 0;
+  private groundFade: { elapsed: number; change: (() => void) | null } | null = null;
   private toggleBtnLatch = [false, false];
   private prevShadowsEnabled = true;
   private panelSyncTimer = 0.2;
@@ -312,6 +319,8 @@ export class XRManager {
     this.reopenTab.visible = false;
     this.vignetteMesh.visible = false;
     this.camera.remove(this.vignetteMesh);
+    this.groundFade = null;
+    this.vignetteMat.uniforms.uFade.value = 0;
     this.callbacks.onGroundSiteChange('none');
 
     this.scene.add(this.camera);
@@ -356,6 +365,8 @@ export class XRManager {
       const controller = this.renderer.xr.getController(i);
       controller.add(new THREE.Line(rayGeo, rayMat));
       controller.addEventListener('selectstart', () => this.onRaySelect(controller));
+      controller.addEventListener('selectend', () => this.callbacks.onFindRelease(controller));
+      controller.addEventListener('disconnected', () => this.callbacks.onFindRelease(controller));
       controller.addEventListener('squeezestart', () => this.onSqueezeStart(i));
       controller.addEventListener('squeezeend', () => {
         this.squeezing[i] = false;
@@ -369,7 +380,7 @@ export class XRManager {
       this.grips.push(grip);
 
       const hand = this.renderer.xr.getHand(i);
-      hand.addEventListener('selectstart', () => this.onRaySelect(hand));
+      // The target-ray controller already receives select for tracked hands.
       this.xrRig.add(hand);
       this.hands.push(hand);
     }
@@ -379,16 +390,18 @@ export class XRManager {
     this.navMode = mode;
     if (!this.inXr) return;
 
-    if (mode === 'ground-gelting' || mode === 'ground-mars') {
+    if (mode !== 'hologram' && mode !== 'freeflight') {
+      this.xrFlight = null;
       this.callbacks.onSwitchDomain('solar-system');
-      this.callbacks.onGroundSiteChange(mode === 'ground-gelting' ? 'gelting' : 'mars');
+      this.callbacks.onGroundSiteChange(mode === 'ground-gelting' ? 'gelting'
+        : mode === 'ground-irhoud' ? 'irhoud' : mode === 'ground-dustups' ? 'dustups' : 'mars');
       this.scene.add(this.solarScene.solarRoot);
       this.scene.add(this.interstellarScene.root);
       this.solarScene.solarRoot.visible = false;
       this.interstellarScene.root.visible = false;
-      this.groundWalkX = 0;
+      this.groundWalkX = mode === 'ground-irhoud' ? 12.2 : 0;
       this.groundWalkZ = 0;
-      this.groundYawRad = 0;
+      this.groundYawRad = THREE.MathUtils.degToRad(mode === 'ground-irhoud' ? -96 : mode === 'ground-dustups' ? -18 : 0);
       this.xrDikeSpot = 'dike';
       this.xrRig.position.set(0, 0, 0);
       this.xrRig.rotation.set(0, 0, 0);
@@ -432,13 +445,15 @@ export class XRManager {
   }
 
   public syncGroundEnuFrame(enuBasisQuat: THREE.Quaternion): void {
-    if (!this.inXr || (this.navMode !== 'ground-gelting' && this.navMode !== 'ground-mars')) return;
+    if (!this.inXr || !this.navMode.startsWith('ground-')) return;
     this.tmpQuat1.setFromAxisAngle(this.tmpV0.set(0, 1, 0), this.groundYawRad);
     this.xrRig.quaternion.copy(enuBasisQuat).multiply(this.tmpQuat1);
     const groundY =
       this.navMode === 'ground-gelting'
         ? dikeHeightAtEnuXZ(this.groundWalkX, this.groundWalkZ)
-        : marsTerrainHeightM(this.groundWalkX, this.groundWalkZ);
+        : this.navMode === 'ground-irhoud' ? sampleIrhoudHeightM(this.groundWalkX, this.groundWalkZ)
+          : this.navMode === 'ground-dustups' ? sampleDustupsHeightM(this.groundWalkX, this.groundWalkZ)
+            : marsTerrainHeightM(this.groundWalkX, this.groundWalkZ);
     this.tmpV1.set(this.groundWalkX, groundY, this.groundWalkZ).applyQuaternion(enuBasisQuat);
     this.xrRig.position.copy(this.tmpV1);
   }
@@ -456,7 +471,7 @@ export class XRManager {
         this.applyNavMode('ground-mars');
         return;
       }
-      if (this.navMode === 'ground-gelting' || this.navMode === 'ground-mars') {
+      if (this.navMode.startsWith('ground-')) {
         this.applyNavMode('freeflight');
       } else if (this.callbacks.getPanelState().domain !== 'solar-system') {
         this.callbacks.onSwitchDomain('solar-system');
@@ -582,30 +597,41 @@ export class XRManager {
   }
 
   private handlePanelAction(id: string): void {
+    if (this.groundFade) return;
     if (id === 'panel:hide') {
       this.setPanelHidden(true);
       return;
     }
     if (id === 'domain:solar-system') {
       this.callbacks.onSwitchDomain('solar-system');
-      if (this.navMode === 'ground-gelting' || this.navMode === 'ground-mars') {
+      if (this.navMode.startsWith('ground-')) {
         this.applyNavMode('hologram');
       } else {
         this.applyNavMode(this.navMode);
       }
     } else if (id === 'domain:interstellar') {
       this.callbacks.onSwitchDomain('interstellar');
-      if (this.navMode === 'ground-gelting' || this.navMode === 'ground-mars') {
+      if (this.navMode.startsWith('ground-')) {
         this.applyNavMode('freeflight');
       } else {
         this.applyNavMode(this.navMode);
       }
-    } else if (id === 'mode:ground-gelting') {
-      this.applyNavMode('ground-gelting');
-    } else if (id === 'mode:ground-mars') {
-      this.applyNavMode('ground-mars');
+    } else if (id === 'mode:ground-gelting' || id === 'mode:ground-dustups' || id === 'mode:ground-irhoud' || id === 'mode:ground-mars') {
+      const mode = id === 'mode:ground-gelting' ? 'ground-gelting' : id === 'mode:ground-dustups' ? 'ground-dustups'
+        : id === 'mode:ground-irhoud' ? 'ground-irhoud' : 'ground-mars';
+      this.groundFade = { elapsed: 0, change: () => this.applyNavMode(mode) };
+    } else if (id === 'ground:excavation' || id === 'ground:plain') {
+      this.groundFade = { elapsed: 0, change: () => {
+        this.callbacks.onFindRelease();
+        this.groundWalkX = id === 'ground:plain' ? 12.2 : -.75;
+        this.groundWalkZ = id === 'ground:excavation' && this.callbacks.getPanelState().prehistoric ? -4 : 0;
+        this.groundYawRad = THREE.MathUtils.degToRad(id === 'ground:plain' ? -96 : -270);
+        this.setPanelHidden(true);
+      } };
+    } else if (id === 'ground:time') {
+      this.callbacks.onIrhoudTime();
     } else if (id === 'ground:exit') {
-      this.applyNavMode('freeflight');
+      this.groundFade = { elapsed: 0, change: () => this.applyNavMode('freeflight') };
     } else if (id === 'ground:aurora') {
       this.callbacks.onToggleDikeAurora();
     } else if (id === 'ground:dike-day') {
@@ -840,11 +866,15 @@ export class XRManager {
     if (!this.panelHidden && this.panel.mesh.visible) {
       const panelHits = this.raycaster.intersectObject(this.panel.mesh, false);
       if (panelHits.length > 0 && panelHits[0].uv) {
-        if (this.panel.handleHitUv(panelHits[0].uv)) return;
+        this.panel.handleHitUv(panelHits[0].uv);
+        return;
       }
     }
 
-    if (this.navMode === 'ground-gelting' || this.navMode === 'ground-mars') return;
+    if (this.navMode === 'ground-irhoud' && !this.groundFade) {
+      this.callbacks.onFindGrab(this.raycaster.ray, raySource);
+    }
+    if (this.navMode.startsWith('ground-')) return;
 
     const domain = this.callbacks.getPanelState().domain;
     if (domain === 'interstellar') {
@@ -1068,12 +1098,25 @@ export class XRManager {
     if (this.navMode === 'hologram') {
       this.updateHologramGrab();
       this.vignetteLevel += (0 - this.vignetteLevel) * Math.min(1, dt * 8);
-    } else if (this.navMode === 'ground-gelting' || this.navMode === 'ground-mars') {
+    } else if (this.navMode.startsWith('ground-')) {
       this.updateGroundWalk(dt);
     } else {
       this.updateFreeFlight(dt, this.lastPanelDomain);
     }
-    const showVig = !this.isAr && this.vignetteLevel > 0.005;
+    let fade = 0;
+    if (this.groundFade) {
+      const transition = this.groundFade;
+      transition.elapsed += Math.min(dt, .05);
+      fade = THREE.MathUtils.smoothstep(transition.elapsed, 0, .35)
+        * (1 - THREE.MathUtils.smoothstep(transition.elapsed, .53, 1.08));
+      if (transition.elapsed >= .4 && transition.change) {
+        transition.change();
+        transition.change = null;
+      }
+      if (transition.elapsed >= 1.08) this.groundFade = null;
+    }
+    this.vignetteMat.uniforms.uFade.value = fade;
+    const showVig = fade > 0 || (!this.isAr && this.vignetteLevel > 0.005);
     this.vignetteMesh.visible = showVig;
     if (showVig) {
       this.vignetteMat.uniforms.uVignette.value = this.vignetteLevel;
@@ -1093,7 +1136,7 @@ export class XRManager {
 
       if (src.handedness === 'left' && (axX !== 0 || axY !== 0)) {
         moving = true;
-        const speed = 3.2;
+        const speed = this.navMode === 'ground-irhoud' || this.navMode === 'ground-dustups' ? 1.55 : 3.2;
         const cs = Math.cos(this.groundYawRad);
         const sn = Math.sin(this.groundYawRad);
         const fwdX = -sn;
@@ -1110,6 +1153,11 @@ export class XRManager {
           const clamped = clampGeltingWalkPosition(uCoast, zCoast);
           this.groundWalkX = clamped.u * cosT + clamped.z * sinT;
           this.groundWalkZ = -clamped.u * sinT + clamped.z * cosT;
+        } else if (this.navMode === 'ground-dustups' || this.navMode === 'ground-irhoud') {
+          const walk = this.navMode === 'ground-dustups' ? clampDustupsWalk : clampIrhoudWalk;
+          const clamped = walk(nextX, nextZ);
+          this.groundWalkX = clamped.eastM;
+          this.groundWalkZ = clamped.southM;
         } else {
           this.groundWalkX = Math.max(-85, Math.min(85, nextX));
           this.groundWalkZ = Math.max(-85, Math.min(85, nextZ));

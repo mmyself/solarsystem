@@ -45,6 +45,7 @@ import {
   setApproachFalshoftOpacity,
 } from './scene/geltingDikeScene.ts';
 import { EarthLandmarkScene } from './scene/earthLandmarkScene.ts';
+import { IRHOUD_FINDS } from './scene/irhoudFinds.ts';
 import { projectDustupsBoundary } from './scene/dustupsBoundary.ts';
 import { InterstellarScene } from './scene/interstellarScene.ts';
 import { MarsSurfaceScene } from './scene/marsSurfaceScene.ts';
@@ -237,6 +238,7 @@ const cameraCtrl = new CameraController(
   skyDome,
   scaleSystem
 );
+scene.add(camera);
 
 let domain: SpaceDomain = 'solar-system';
 let simTimeMs = Date.now();
@@ -249,7 +251,7 @@ let gridVisible = true;
 let lastSelection: Selection = null;
 let dikeNightBaseMs: number | null = null;
 let dikeSkyMode: 'day' | 'sunset' | 'night' | 'live' = 'day';
-let xrGroundSite: 'none' | 'gelting' | 'mars' = 'none';
+let xrGroundSite: 'none' | 'gelting' | 'mars' | 'dustups' | 'irhoud' = 'none';
 let smoothSimTimeTransition: {
   startMs: number;
   targetMs: number;
@@ -257,14 +259,15 @@ let smoothSimTimeTransition: {
   duration: number;
 } | null = null;
 
+function nearestDayTime(target: Date): number {
+  return simTimeMs + THREE.MathUtils.euclideanModulo(target.getTime() - simTimeMs + 43_200_000, 86_400_000) - 43_200_000;
+}
+
 function shiftToGeltingDaySky(smoothDurationSec = 0): void {
   const dayDate = computeTodayDayDate(new Date(simTimeMs));
   let targetMs = dayDate.getTime();
   if (smoothDurationSec > 0) {
-    let deltaMs = targetMs - simTimeMs;
-    while (deltaMs > 43_200_000) deltaMs -= 86_400_000;
-    while (deltaMs < -43_200_000) deltaMs += 86_400_000;
-    targetMs = simTimeMs + deltaMs;
+    targetMs = nearestDayTime(dayDate);
     dikeNightBaseMs = targetMs;
     dikeSkyMode = 'day';
     smoothSimTimeTransition = {
@@ -372,6 +375,26 @@ function selectLandmark(landmarkId: string): void {
 }
 
 function buildXrInfoSummary(): XrInfoSummary | null {
+  if (xrGroundSite === 'irhoud') {
+    const find = IRHOUD_FINDS[irhoudScene.finds?.selection ?? -1];
+    return {
+      id: 'irhoud', title: 'Jebel Irhoud', subtitle: irhoudScene.isPrehistoric ? 'Savanne · Rekonstruktion' : 'Grabung · Repliken',
+      rows: [
+        ['Fundschicht 7', '315.000 ± 34.000 Jahre'],
+        ['Frühe Homo sapiens', 'Mindestens fünf Menschen'],
+        ['Häufigste Jagdbeute', 'Gazellen'],
+        ['Fund ansehen', find?.name ?? 'Laser auf Replik · Abzug halten'],
+        ['Ablegen', 'Abzug loslassen'],
+        ['Menü ein / aus', 'B oder Y'],
+      ],
+    };
+  }
+  if (xrGroundSite === 'dustups') {
+    return { id: 'dustups', title: 'DUSTUPS', subtitle: 'West-Texas', rows: [
+      ['Ranch', '320 Acres'], ['Am Wasserlauf', 'Steindämme halten Sediment zurück'],
+      ['Gehen', 'Linker Stick'], ['Menü ein / aus', 'B oder Y'],
+    ] };
+  }
   if (!lastSelection) return null;
   if (lastSelection.type === 'body') {
     if (
@@ -774,7 +797,7 @@ const hud = new Hud({
     journeyCtrl.stop();
     const hoppingFromEarthSite =
       cameraCtrl.groundMode === 'standing' && cameraCtrl.isEarthGroundSite(cameraCtrl.groundSite);
-    shiftToGeltingDaySky(hoppingFromEarthSite ? 11.0 : 4.5);
+    shiftToGeltingDaySky(hoppingFromEarthSite ? 17 : 4.5);
     cameraCtrl.landOnGeltingDike(31.0);
   },
   onLaunchFromDike: () => {
@@ -840,27 +863,34 @@ const hud = new Hud({
     journeyCtrl.stop();
     const hoppingFromEarthSite =
       cameraCtrl.groundMode === 'standing' && cameraCtrl.isEarthGroundSite(cameraCtrl.groundSite);
-    const targetMs = computeSiteDayDate(new Date(simTimeMs), DUSTUPS_TEXAS_LOCATION).getTime();
+    const targetMs = nearestDayTime(computeSiteDayDate(new Date(simTimeMs), DUSTUPS_TEXAS_LOCATION));
     smoothSimTimeTransition = {
       startMs: simTimeMs,
       targetMs,
       elapsed: 0,
-      duration: hoppingFromEarthSite ? 11.0 : 2.5,
+      duration: hoppingFromEarthSite ? 17 : 2.5,
     };
     cameraCtrl.landOnEarthSite('dustups', 21.0);
   },
-  onIrhoudTime: active => irhoudScene.setPrehistoric(active),
-  onIrhoudView: face => cameraCtrl.lookAcrossIrhoud(face),
+  onIrhoudTime: active => {
+    irhoudScene.setPrehistoric(active);
+    cameraCtrl.lookAcrossIrhoud(!active, active);
+  },
+  onIrhoudView: face => {
+    if (!irhoudScene.isPrehistoric) inspectFind(-1);
+    cameraCtrl.lookAcrossIrhoud(face, irhoudScene.isPrehistoric);
+  },
+  onIrhoudFind: inspectFind,
   onLandIrhoud: () => {
     journeyCtrl.stop();
     const hoppingFromEarthSite =
       cameraCtrl.groundMode === 'standing' && cameraCtrl.isEarthGroundSite(cameraCtrl.groundSite);
-    const targetMs = computeSiteDayDate(new Date(simTimeMs), JEBEL_IRHOUD_LOCATION).getTime();
+    const targetMs = nearestDayTime(computeSiteDayDate(new Date(simTimeMs), JEBEL_IRHOUD_LOCATION));
     smoothSimTimeTransition = {
       startMs: simTimeMs,
       targetMs,
       elapsed: 0,
-      duration: hoppingFromEarthSite ? 11.0 : 2.5,
+      duration: hoppingFromEarthSite ? 17 : 2.5,
     };
     cameraCtrl.landOnEarthSite('irhoud', 21.0);
   },
@@ -1093,6 +1123,44 @@ const journeyCtrl: CosmicJourneyController = new CosmicJourneyController({
   onStateChange: (snap) => hud.updateJourneyUI(snap, journeyCtrl.activeStageIndex),
 });
 
+function inspectFind(index: number): void {
+  const finds = irhoudScene.finds;
+  if (!finds || irhoudScene.isPrehistoric) return;
+  if (index < 0) finds.release();
+  else finds.take(index, camera, true);
+  hud.showIrhoudFind(index);
+}
+
+function canInspectFinds(): boolean {
+  return !xrManager.inXr && cameraCtrl.groundMode === 'standing' && cameraCtrl.groundSite === 'irhoud'
+    && !cameraCtrl.isGeltingDroneActive() && !irhoudScene.isPrehistoric;
+}
+
+const findRay = new THREE.Raycaster();
+const findPointer = new THREE.Vector2();
+let turningFind: number | null = null;
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (!canInspectFinds() || e.button !== 0 || !irhoudScene.finds) return;
+  if (irhoudScene.finds.selection < 0) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    findPointer.set(2 * (e.clientX - rect.left) / rect.width - 1, 1 - 2 * (e.clientY - rect.top) / rect.height);
+    findRay.setFromCamera(findPointer, camera);
+    const index = irhoudScene.finds.pick(findRay.ray);
+    if (index < 0) return;
+    inspectFind(index);
+  }
+  e.stopImmediatePropagation();
+  renderer.domElement.setPointerCapture(e.pointerId);
+  turningFind = e.pointerId;
+  findPointer.set(e.clientX, e.clientY);
+}, true);
+renderer.domElement.addEventListener('pointermove', e => {
+  if (turningFind !== e.pointerId) return;
+  irhoudScene.finds?.rotate(e.clientX - findPointer.x, e.clientY - findPointer.y);
+  findPointer.set(e.clientX, e.clientY);
+});
+renderer.domElement.addEventListener('lostpointercapture', () => { turningFind = null; });
+
 cameraCtrl.setUserInteractCallback(() => journeyCtrl.pauseOnUserInteraction());
 
 cameraCtrl.setCallbacks(
@@ -1107,7 +1175,14 @@ cameraCtrl.setCallbacks(
     scaleSystem.setMode('overview');
     hud.syncScaleUI(scaleSystem);
   },
-  (mode, site) => hud.setGroundState(mode, site)
+  (mode, site) => {
+    if (mode !== 'standing' || site !== 'irhoud' || cameraCtrl.isGeltingDroneActive()) {
+      irhoudScene.finds?.release();
+      if (site === 'irhoud' && !irhoudScene.isPrehistoric) hud.showIrhoudFind(-1);
+    }
+    hud.setGroundState(mode, site);
+    if (site === 'irhoud' && mode === 'standing') hud.syncIrhoudTime(irhoudScene.isPrehistoric);
+  }
 );
 
 const XR_TIME_PRESETS: Array<{ factor: number; label: string }> = [
@@ -1223,13 +1298,27 @@ const xrManager: XRManager = new XRManager(
       journeyCtrl.setPreset(journeyCtrl.preset === 'extended' ? 'compact' : 'extended');
     },
     onGroundSiteChange: (site) => {
+      irhoudScene.finds?.release();
       xrGroundSite = site;
       if (site === 'gelting') {
         shiftToGeltingDaySky();
       } else if (site === 'mars') {
         marsSurfaceScene.setSunsetMode(false);
+      } else if (site === 'irhoud' || site === 'dustups') {
+        const landmark = site === 'irhoud' ? irhoudScene : dustupsScene;
+        landmark.ensureInitialized();
+        smoothSimTimeTransition = null;
+        simTimeMs = computeSiteDayDate(new Date(simTimeMs), landmark.location).getTime();
       }
     },
+    onIrhoudTime: () => irhoudScene.setPrehistoric(!irhoudScene.isPrehistoric),
+    onFindGrab: (ray, source) => {
+      const finds = irhoudScene.finds;
+      if (!finds || irhoudScene.isPrehistoric || finds.selection >= 0) return;
+      const index = finds.pick(ray);
+      if (index >= 0) finds.take(index, source, false);
+    },
+    onFindRelease: source => irhoudScene.finds?.release(source),
     onSelect: (sel) => {
       lastSelection = sel;
       if (sel?.type === 'body') {
@@ -1261,6 +1350,7 @@ const xrManager: XRManager = new XRManager(
         dikeWeather: geltingDikeScene.forecast.label,
         dikeSkyMode,
         marsSunset: marsSurfaceScene.isSunsetMode(),
+        prehistoric: irhoudScene.isPrehistoric,
         timeFactorLabel: getTimeFactorLabel(timeFactor),
         info: buildXrInfoSummary(),
       };
@@ -1332,6 +1422,12 @@ applyQualityPreset();
 // Keyboard shortcuts
 window.addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement) return;
+  if (e.code === 'Escape' && e.repeat) return;
+  if (e.code === 'Escape' && canInspectFinds() && (irhoudScene.finds?.selection ?? -1) >= 0) {
+    e.preventDefault();
+    inspectFind(-1);
+    return;
+  }
   if (e.code === 'KeyH') {
     e.preventDefault();
     toggleCinemaMode();
@@ -1527,7 +1623,7 @@ renderer.setAnimationLoop(() => {
   const elapsed = timer.getElapsed();
 
   if (smoothSimTimeTransition) {
-    smoothSimTimeTransition.elapsed += dt;
+    smoothSimTimeTransition.elapsed += cameraCtrl.groundMode === 'launching' ? Math.min(dt, 1 / 30) : dt;
     const rawT = Math.min(1, smoothSimTimeTransition.elapsed / smoothSimTimeTransition.duration);
     const s = rawT * rawT * (3 - 2 * rawT);
     simTimeMs =
@@ -1608,8 +1704,10 @@ renderer.setAnimationLoop(() => {
     : cameraCtrl.groundSite === 'gelting'
       ? cameraCtrl.groundMix
       : 0;
-  const dustupsMix = !xrManager.inXr && cameraCtrl.groundSite === 'dustups' ? cameraCtrl.groundMix : 0;
-  const irhoudMix = !xrManager.inXr && cameraCtrl.groundSite === 'irhoud' ? cameraCtrl.groundMix : 0;
+  const activeSite = xrManager.inXr ? xrGroundSite : cameraCtrl.groundSite;
+  const siteMix = xrManager.inXr ? 1 : cameraCtrl.groundMix;
+  const dustupsMix = activeSite === 'dustups' ? siteMix : 0;
+  const irhoudMix = activeSite === 'irhoud' ? siteMix : 0;
   const marsMix = xrManager.inXr
     ? xrGroundSite === 'mars'
       ? 1.0
@@ -1668,7 +1766,7 @@ renderer.setAnimationLoop(() => {
       } else {
         const targetScene = gSite === 'dustups' ? dustupsScene : irhoudScene;
         targetScene.ensureInitialized();
-        targetScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1);
+        targetScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1, qualityPreset === 'quest');
         targetScene.group.visible = true;
         renderer.compile(targetScene.group, coastalCamera, scene);
         targetScene.group.visible = false;
@@ -1751,7 +1849,7 @@ renderer.setAnimationLoop(() => {
   }
 
   if (showDustups && earthBody) {
-    dustupsScene.update(elapsed, simDate, earthBody.mesh.quaternion, dustupsMix);
+    dustupsScene.update(elapsed, simDate, earthBody.mesh.quaternion, dustupsMix, xrManager.inXr || qualityPreset === 'quest');
   } else if (landmarkDissolveSite === 'dustups' && earthBody) {
     const enu = computeLocalEnuFrame(
       DUSTUPS_TEXAS_LOCATION.latDeg,
@@ -1763,14 +1861,14 @@ renderer.setAnimationLoop(() => {
     coastalCamera.fov = camera.fov;
     coastalCamera.aspect = camera.aspect;
     coastalCamera.updateProjectionMatrix();
-    dustupsScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1);
+    dustupsScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1, qualityPreset === 'quest');
     dustupsScene.group.visible = false;
   } else {
     dustupsScene.group.visible = false;
   }
 
   if (showIrhoud && earthBody) {
-    irhoudScene.update(elapsed, simDate, earthBody.mesh.quaternion, irhoudMix);
+    irhoudScene.update(elapsed, simDate, earthBody.mesh.quaternion, irhoudMix, xrManager.inXr || qualityPreset === 'quest');
   } else if (landmarkDissolveSite === 'irhoud' && earthBody) {
     const enu = computeLocalEnuFrame(
       JEBEL_IRHOUD_LOCATION.latDeg,
@@ -1782,7 +1880,7 @@ renderer.setAnimationLoop(() => {
     coastalCamera.fov = camera.fov;
     coastalCamera.aspect = camera.aspect;
     coastalCamera.updateProjectionMatrix();
-    irhoudScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1);
+    irhoudScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1, qualityPreset === 'quest');
     irhoudScene.group.visible = false;
   } else {
     irhoudScene.group.visible = false;
@@ -1801,6 +1899,8 @@ renderer.setAnimationLoop(() => {
   if (xrManager.inXr) {
     if (xrGroundSite === 'gelting' && geltingSky) {
       xrManager.syncGroundEnuFrame(geltingSky.enu.basisQuat);
+    } else if (showIrhoud || showDustups) {
+      xrManager.syncGroundEnuFrame((showIrhoud ? irhoudScene : dustupsScene).group.quaternion);
     } else if (xrGroundSite === 'mars' && marsSky) {
       xrManager.syncGroundEnuFrame(marsSky.enu.basisQuat);
     }
@@ -1842,7 +1942,8 @@ renderer.setAnimationLoop(() => {
         ? 1.0 - marsSurfaceScene.getStarDimFactor()
         : xrGroundSite === 'gelting'
           ? 1.0 - geltingDikeScene.getStarDimFactor()
-          : 1.0;
+          : showIrhoud ? 1 - irhoudScene.getStarDimFactor()
+            : showDustups ? 1 - dustupsScene.getStarDimFactor() : 1.0;
     skyDome.setGroundScintillation(elapsed, xrGroundSite === 'gelting' ? 1.0 : 0.0);
     skyDome.setTransitionOptics({
       parallaxWorldDir: null,

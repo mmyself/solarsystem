@@ -9,6 +9,9 @@ import {
 } from '../astronomy/groundObserver.ts';
 import { fbm2D, makePerm, makeRandom } from './proceduralTextures.ts';
 import { landmarkGrid, loadLandmarkRelief } from './landmarkRelief.ts';
+import { IrhoudFinds } from './irhoudFinds.ts';
+import { createSavanna } from './irhoudSavanna.ts';
+import { createCoastalCrown } from './coastalVegetation.ts';
 import { addDryScrub, buildExcavation, buildRockFace, detailCamp, plantCactus, weatherStone } from './landmarkDetails.ts';
 
 export type EarthLandmarkSiteId = 'dustups' | 'irhoud';
@@ -386,13 +389,13 @@ function createTerrainMaterial(
         vec3 goldenSavanna = vec3(0.51, 0.39, 0.14);
         vec3 oliveSteppe = vec3(0.28, 0.27, 0.10);
         vec3 sweepCol = mix(oliveSteppe, goldenSavanna, macroA * 0.65 + macroB * 0.35);
-        vec3 baseAlbedo = mix(vColor, sweepCol, uPrehistoric ? plainMask * .56 : 0.);
+        vec3 baseAlbedo = mix(vColor, sweepCol, uPrehistoric ? max(plainMask, smoothstep(16., 48., ground.x)) * .69 : 0.);
         vec2 northUp = ground * vec2(1., -1.);
         vec3 region = texture2D(uRegion, .5 + northUp / 16384., -.7).rgb;
         vec3 ranch = texture2D(uRanch, .5 + northUp / 2560.).rgb;
         region = mix(region, ranch, uRanchReady * (1. - smoothstep(1080., 1280., max(abs(ground.x), abs(ground.y)))));
         float cover = uTexas ? smoothstep(52., 122., radius) : smoothstep(48., 270., radius);
-        if (uPrehistoric) region = sweepCol * (.68 + .88 * region.g);
+        if (uPrehistoric) region = sweepCol * (.58 + .62 * mottling);
         baseAlbedo = mix(baseAlbedo, region, cover * uRegionReady);
         baseAlbedo *= mix(1., grit * (.64 + mottling * .6), 1. - smoothstep(24., 110., vCamDist));
         vec2 drift = texture2D(uGroundTex, ground * .00074).rg;
@@ -470,13 +473,15 @@ export class EarthLandmarkScene {
   private terrainMat!: THREE.ShaderMaterial;
   private readonly prehistoric = new THREE.Group();
   private readonly excavation = new THREE.Group();
+  public finds?: IrhoudFinds;
   private groundHeight: (e: number, s: number) => number;
   private sunLight!: THREE.DirectionalLight;
   private hemiLight!: THREE.HemisphereLight;
   private ambientLight!: THREE.AmbientLight;
   private emberLight?: THREE.PointLight;
   private emberMat?: THREE.MeshBasicMaterial;
-  private herdMeshes: Array<{ mesh: THREE.Group; baseE: number; baseS: number; phase: number }> = [];
+  private animateSavanna?: ReturnType<typeof createSavanna>;
+  private setDetail!: (lite: boolean) => void;
 
   constructor(site: EarthLandmarkSiteId) {
     this.site = site;
@@ -626,7 +631,7 @@ export class EarthLandmarkScene {
         plantings.push(new THREE.Vector3(e, y, s));
       }
     }
-    addDryScrub(this.group, sampleDustupsHeightM, plantings);
+    this.setDetail = addDryScrub(this.group, sampleDustupsHeightM, plantings);
     plantCactus(this.group, sampleDustupsHeightM);
 
     // Ocotillo cane fans with coral-red tips
@@ -817,7 +822,9 @@ export class EarthLandmarkScene {
 
     this.group.add(buildRockFace(), this.excavation, this.prehistoric);
     buildExcavation(this.excavation, sampleIrhoudHeightM);
-    addDryScrub(this.group, sampleIrhoudHeightM);
+    this.finds = new IrhoudFinds(sampleIrhoudHeightM(-3, 0));
+    this.excavation.add(this.finds.group);
+    const setScrubDetail = addDryScrub(this.group, sampleIrhoudHeightM);
     this.setPrehistoric(false);
 
     // Prehistoric hearth ember ring tucked warmly inside cave shelter mouth
@@ -830,11 +837,34 @@ export class EarthLandmarkScene {
       st.scale.set(1.2, 0.65, 1.0);
       this.prehistoric.add(st);
     }
-    this.emberMat = new THREE.MeshBasicMaterial({ color: 0xff8c2b, transparent: true, opacity: 0.88 });
-    const ember = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 8), this.emberMat);
-    ember.scale.set(1.25, 0.45, 1.25);
-    ember.position.set(hearthX, hearthY + 0.09, hearthZ);
-    this.prehistoric.add(ember);
+    const fire = makeRandom(315);
+    const ash = new THREE.Mesh(new THREE.SphereGeometry(.47, 20, 8), new THREE.MeshStandardMaterial({ color: 0x39332c }));
+    ash.scale.y = .12;
+    ash.position.set(hearthX, hearthY + .035, hearthZ);
+    this.prehistoric.add(ash);
+    const logs = new THREE.InstancedMesh(new THREE.CylinderGeometry(.025, .046, .62, 7),
+      weatherStone(new THREE.MeshStandardMaterial({ color: 0x453325 })), 7);
+    this.emberMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
+    const embers = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(.039), this.emberMat, 96);
+    const coal = new THREE.Object3D();
+    const tint = new THREE.Color();
+    for (let i = 0; i < embers.count; i++) {
+      const a = i * 2.4, r = .39 * Math.sqrt(fire());
+      coal.position.set(hearthX + r * Math.cos(a), hearthY + .085 + fire() * .04, hearthZ + r * Math.sin(a));
+      coal.rotation.set(fire(), a, fire());
+      coal.scale.setScalar(.38 + fire() * .82);
+      coal.updateMatrix();
+      embers.setMatrixAt(i, coal.matrix);
+      embers.setColorAt(i, tint.setHex(fire() < .35 ? 0xffbb44 : 0xe43006).multiplyScalar(.6 + fire() * 3));
+      if (i < logs.count) {
+        coal.position.set(hearthX + .14 * Math.sin(a), hearthY + .145 + .013*i, hearthZ + .14 * Math.cos(a));
+        coal.rotation.set(0, a, Math.PI/2 + (fire() - .5) * .35, 'YXZ');
+        coal.scale.setScalar(.7 + fire() * .44);
+        coal.updateMatrix();
+        logs.setMatrixAt(i, coal.matrix);
+      }
+    }
+    this.prehistoric.add(logs, embers);
     this.emberLight = new THREE.PointLight(0xff8a32, 3.2, 18, 1.6);
     this.emberLight.position.set(hearthX + 0.2, hearthY + 0.55, hearthZ);
     this.prehistoric.add(this.emberLight);
@@ -861,27 +891,32 @@ export class EarthLandmarkScene {
     boulderInst.instanceMatrix.needsUpdate = true;
     this.group.add(boulderInst);
 
-    // 96 sparse slender umbrella acacias scattered far across the open distant savanna (e >= 200 m)
+    // A few umbrella trees frame the browsing terrace, the others follow the distant relief.
     const trunkGeo = new THREE.CylinderGeometry(0.16, 0.28, 3.6, 6);
     trunkGeo.translate(0, 1.8, 0);
     const trunkMat = new THREE.MeshStandardMaterial({ color: 0x564331, roughness: 0.94 });
-    const canopyGeo = new THREE.CylinderGeometry(2.6, 1.4, 0.95, 9);
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, flatShading: true });
+    const { geometry: canopyGeo, liteCount } = createCoastalCrown(1, 88);
+    this.setDetail = lite => {
+      setScrubDetail(lite);
+      canopyGeo.setDrawRange(0, lite ? liteCount : Infinity);
+    };
+    canopyGeo.scale(2.3, .78, 2.3);
+    const canopyMat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: .94 });
 
     const treeCount = 96;
     const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
     const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCount);
-    const cCanopyNear = new THREE.Color('#626e3a');
+    const cCanopyNear = new THREE.Color('#abb667');
     const cCanopyFar = new THREE.Color('#9e9568');
     const cTree = new THREE.Color();
     for (let i = 0; i < treeCount; i++) {
-      const e = 200 + Math.pow(rnd(), 1.35) * 2400;
-      const s = (rnd() - 0.5) * 3200;
+      const e = i < 6 ? 23 + i * 1.9 : 200 + Math.pow(rnd(), 1.35) * 2400;
+      const s = i < 6 ? [-8.1, 9.3, -10.4, 13.7, -16, 4.6][i] : (rnd() - 0.5) * 3200;
       const y = sampleIrhoudHeightM(e, s);
       const sc = 0.72 + rnd() * 0.63;
       dummy.position.set(e, y, s);
       dummy.rotation.set((rnd() - 0.5) * 0.12, rnd() * Math.PI * 2, (rnd() - 0.5) * 0.12);
-      dummy.scale.set(sc * 0.82, sc * (0.95 + rnd() * 0.4), sc * 0.82);
+      dummy.scale.set(sc * .67, sc, sc * .67);
       dummy.updateMatrix();
       trunkInst.setMatrixAt(i, dummy.matrix);
 
@@ -912,34 +947,7 @@ export class EarthLandmarkScene {
       }
     });
 
-    // Subtle distant grazing herd silhouettes far out in two loose clusters on the background savanna
-    const bodyGeo = new THREE.BoxGeometry(1.15, 0.65, 0.42);
-    const legGeo = new THREE.BoxGeometry(0.11, 0.85, 0.11);
-    const neckGeo = new THREE.BoxGeometry(0.22, 0.58, 0.22);
-    const herdMat = new THREE.MeshStandardMaterial({ color: 0x6f5538, roughness: 0.9 });
-    const herdCenters: Array<[number, number]> = [[480, -140], [740, 190]];
-    for (let i = 0; i < 14; i++) {
-      const [ce, cs] = herdCenters[i < 7 ? 0 : 1];
-      const e = ce + (rnd() - 0.5) * 190;
-      const s = cs + (rnd() - 0.5) * 190;
-      const g = new THREE.Group();
-      const body = new THREE.Mesh(bodyGeo, herdMat);
-      body.position.y = 0.98;
-      g.add(body);
-      const neck = new THREE.Mesh(neckGeo, herdMat);
-      neck.position.set(0.55, 1.32, 0);
-      neck.rotation.z = -0.35;
-      g.add(neck);
-      for (const [lx, lz] of [[-0.42, -0.14], [-0.42, 0.14], [0.42, -0.14], [0.42, 0.14]]) {
-        const leg = new THREE.Mesh(legGeo, herdMat);
-        leg.position.set(lx, 0.42, lz);
-        g.add(leg);
-      }
-      g.position.set(e, sampleIrhoudHeightM(e, s), s);
-      g.rotation.y = rnd() * Math.PI * 2;
-      this.prehistoric.add(g);
-      this.herdMeshes.push({ mesh: g, baseE: e, baseS: s, phase: rnd() * Math.PI * 2 });
-    }
+    this.animateSavanna = createSavanna(this.prehistoric, sampleIrhoudHeightM);
   }
 
   public setShadows(active: boolean): void {
@@ -947,9 +955,15 @@ export class EarthLandmarkScene {
   }
 
   public setPrehistoric(active: boolean): void {
+    this.ensureInitialized();
+    this.finds?.release();
     this.prehistoric.visible = active;
     this.excavation.visible = !active;
     this.terrainMat.uniforms.uPrehistoric.value = active;
+  }
+
+  public get isPrehistoric(): boolean {
+    return this.initialized && this.prehistoric.visible;
   }
 
   public getStarDimFactor(): number {
@@ -960,7 +974,8 @@ export class EarthLandmarkScene {
     elapsedSec: number,
     simDate: Date,
     earthBodyQuat: THREE.Quaternion,
-    opacityMix: number
+    opacityMix: number,
+    lite = false
   ): EarthLandmarkSkyTelemetry | null {
     if (opacityMix <= 0.001) {
       this.group.visible = false;
@@ -968,6 +983,7 @@ export class EarthLandmarkScene {
     }
     this.ensureInitialized();
     this.group.visible = true;
+    this.setDetail(lite);
 
     const enu = computeLocalEnuFrame(this.location.latDeg, this.location.lonDeg, earthBodyQuat);
     this.group.quaternion.copy(enu.basisQuat);
@@ -1013,17 +1029,7 @@ export class EarthLandmarkScene {
     this.terrainMat.uniforms.uSunsetT.value = sunsetT;
     this.terrainMat.uniforms.uEmberIntensity.value = this.prehistoric.visible && this.emberLight ? this.emberLight.intensity : 0;
 
-    if (this.prehistoric.visible && this.herdMeshes.length > 0) {
-      for (const h of this.herdMeshes) {
-        const e = h.baseE + Math.sin(elapsedSec * 0.045 + h.phase) * 5.2;
-        const s = h.baseS + Math.cos(elapsedSec * 0.038 + h.phase) * 4.4;
-        h.mesh.position.set(e, this.groundHeight(e, s), s);
-        h.mesh.rotation.y = Math.atan2(
-          -Math.sin(elapsedSec * 0.038 + h.phase) * 4.4 * 0.038,
-          Math.cos(elapsedSec * 0.045 + h.phase) * 5.2 * 0.045
-        );
-      }
-    }
+    if (this.prehistoric.visible) this.animateSavanna?.(elapsedSec, this.groundHeight, lite);
 
     return { enu, bodies, sunAltDeg, moonAltDeg };
   }

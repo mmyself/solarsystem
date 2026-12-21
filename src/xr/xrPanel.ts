@@ -7,7 +7,7 @@ import {
 } from '../controls/cosmicJourney.ts';
 import type { ScaleMode } from '../core/scaleSystem.ts';
 
-export type XrNavMode = 'hologram' | 'freeflight' | 'ground-gelting' | 'ground-mars';
+export type XrNavMode = 'hologram' | 'freeflight' | 'ground-gelting' | 'ground-mars' | 'ground-dustups' | 'ground-irhoud';
 
 export interface XrInfoSummary {
   id: string;
@@ -38,6 +38,7 @@ export interface XrPanelState {
   dikeSkyMode: 'day' | 'sunset' | 'night' | 'live';
   dikeSpot: 'dike' | 'entrance';
   marsSunset: boolean;
+  prehistoric: boolean;
   timeFactorLabel: string;
   info: XrInfoSummary | null;
 }
@@ -234,11 +235,12 @@ export class XRPanel {
     // Hide panel button top right
     addRow(14, [{ id: 'panel:hide', label: '✕ Ausblenden', active: false }], 36, W - 142, W - 28);
 
-    // Row 1: Environments (Solar, Interstellar, Gelting Dike 1:1, Mars 1:1)
     addRow(64, [
-      { id: 'domain:solar-system', label: '☀️ Sonnensystem', active: state.domain === 'solar-system' && state.navMode !== 'ground-gelting' && state.navMode !== 'ground-mars' },
-      { id: 'domain:interstellar', label: '🌌 Sternenflug 3D', active: state.domain === 'interstellar' && state.navMode !== 'ground-gelting' && state.navMode !== 'ground-mars' },
+      { id: 'domain:solar-system', label: 'Sonnensystem', active: state.domain === 'solar-system' && !state.navMode.startsWith('ground-') },
+      { id: 'domain:interstellar', label: 'Sternenflug', active: state.domain === 'interstellar' },
       { id: 'mode:ground-gelting', label: '🌊 Deich 1:1', active: state.navMode === 'ground-gelting' },
+      { id: 'mode:ground-dustups', label: 'DUSTUPS', active: state.navMode === 'ground-dustups' },
+      { id: 'mode:ground-irhoud', label: 'Jebel Irhoud', active: state.navMode === 'ground-irhoud' },
       { id: 'mode:ground-mars', label: '🤖 Mars 1:1', active: state.navMode === 'ground-mars' },
     ]);
 
@@ -409,6 +411,15 @@ export class XRPanel {
         { id: 'ground:dike-weather', label: `☁️ ${state.dikeWeather}`, active: false },
         { id: 'toggle:constellations', label: '✨ Sternbilder', active: state.constellations },
         { id: 'ground:exit', label: '🚀 Zurück in Orbit', active: false },
+      ]);
+    } else if (state.navMode === 'ground-irhoud' || state.navMode === 'ground-dustups') {
+      addRow(176, [
+        ...(state.navMode === 'ground-irhoud' ? [
+          { id: 'ground:excavation', label: state.prehistoric ? 'Zur Feuerstelle' : 'Zur Fundstelle', active: false },
+          { id: 'ground:plain', label: 'Zur Ebene', active: false },
+          { id: 'ground:time', label: state.prehistoric ? 'Zur Grabung' : 'Steinzeit', active: state.prehistoric },
+        ] : []),
+        { id: 'ground:exit', label: 'Zurück in Orbit', active: false },
       ]);
     } else if (state.navMode === 'ground-mars') {
       addRow(176, [

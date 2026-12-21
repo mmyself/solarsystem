@@ -1032,7 +1032,7 @@ export function computeLandmarkPhase2CameraPose(
     enu,
   } = params;
 
-  const endAltKm = Math.max(0.18, (groundY0M + endAltM) / 1000);
+  const endAltKm = (groundY0M + endAltM) / 1000;
   const curAltKm = lerpLogRadius(highAltKm, endAltKm, p2);
   const aglKm = Math.max(0.05, curAltKm - groundY0M / 1000);
   const curHorizKm = lerpLogRadius(startHorizKm, endHorizM / 1000, p2);
@@ -1094,3 +1094,20 @@ export function landmarkApproachEyeMeters(
     .addScaledVector(up, -bodyRadius)
     .multiplyScalar(6_371_000 / bodyRadius);
 }
+
+/** One continuous metre-space climb; only the representation changes during the dissolve. */
+export function earthLiftPose(
+  progress: number, start: THREE.Vector3, liftM: number, targetKm: number,
+  fromLocal: THREE.Quaternion, eye: THREE.Vector3, rotation: THREE.Quaternion
+) {
+  const t = smoothstep01(progress);
+  const lift = lerpLogRadius(liftM, targetKm * 1000, t);
+  const pull = smoothstep01((lift - liftM) / 175);
+  eye.copy(start).multiplyScalar(1 - pull);
+  eye.y += lift;
+  rotation.slerpQuaternions(fromLocal, NORTH_UP_NADIR, smootherstep01(progress / .68));
+  if (liftM >= GELTING_DRONE_HANDOFF_M) return 0;
+  return 1 - THREE.MathUtils.smoothstep(Math.log(lift), Math.log(Math.max(225, liftM)), Math.log(1550));
+}
+
+const NORTH_UP_NADIR = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);

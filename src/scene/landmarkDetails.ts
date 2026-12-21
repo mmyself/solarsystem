@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { textureCache } from '../core/textureCache.ts';
 import { createCoastalCrown } from './coastalVegetation.ts';
+import { IRHOUD_FINDS, sedimentTop } from './irhoudFinds.ts';
 import { fbm2D, makePerm, makeRandom } from './proceduralTextures.ts';
 
 type Height = (east: number, south: number) => number;
@@ -26,7 +27,7 @@ function batch(parent: THREE.Object3D, geo: THREE.BufferGeometry, capacity: numb
   const tint = new THREE.Color();
   mesh.count = 0;
   parent.add(mesh);
-  return (x: number, y: number, z: number, w: number, h: number, d: number, color: number,
+  const place = (x: number, y: number, z: number, w: number, h: number, d: number, color: number,
     yaw = 0, tilt = 0, brightness = 1) => {
     if (mesh.count >= capacity) throw new RangeError(`Landmark geometry exceeds ${capacity} instances`);
     part.position.set(x, y, z);
@@ -36,6 +37,7 @@ function batch(parent: THREE.Object3D, geo: THREE.BufferGeometry, capacity: numb
     mesh.setMatrixAt(mesh.count, part.matrix);
     mesh.setColorAt(mesh.count++, tint.setHex(color).multiplyScalar(brightness));
   };
+  return Object.assign(place, { mesh });
 }
 
 export function detailCamp(camp: THREE.Group, panel: THREE.Mesh): void {
@@ -75,7 +77,7 @@ export function plantCactus(group: THREE.Group, height: Height): void {
   }
 }
 
-export function addDryScrub(group: THREE.Group, height: Height, plantings?: THREE.Vector3[]): void {
+export function addDryScrub(group: THREE.Group, height: Height, plantings?: THREE.Vector3[]) {
   const rnd = makeRandom(plantings ? 951 : 241);
   const stone = batch(group, new THREE.IcosahedronGeometry(1, 1), 4600,
     weatherStone(new THREE.MeshStandardMaterial({ roughness: 1, color: 0xfff8ed })));
@@ -136,6 +138,16 @@ export function addDryScrub(group: THREE.Group, height: Height, plantings?: THRE
   geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   group.add(new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+  const rocks = stone.mesh.geometry;
+  const coarseRocks = new THREE.IcosahedronGeometry(1, 0);
+  const coarseLeaves = new THREE.IcosahedronGeometry(1, 0);
+  const leafColor = new Float32Array(coarseLeaves.attributes.position.count * 3);
+  for (let i = 0; i < leafColor.length; i += 3) leafColor.set([.48, .59, .38], i);
+  coarseLeaves.setAttribute('color', new THREE.BufferAttribute(leafColor, 3));
+  return (lite: boolean) => {
+    stone.mesh.geometry = lite ? coarseRocks : rocks;
+    leaf.mesh.geometry = lite ? coarseLeaves : crown.geometry;
+  };
 }
 
 /** A recessed breccia face below tilted beds, folded back into the crest at the top. */
@@ -188,11 +200,15 @@ export function buildExcavation(group: THREE.Group, height: Height): void {
   const y = height(-3, 0);
   for (let level = 0; level < 3; level++) {
     for (let j = 0; j < 8; j++) {
-      const h = .24 + level * .29 + .055 * Math.sin(j);
+      const h = sedimentTop(level, j);
       if (level === 0 && (j === 0 || j === 3 || j === 4)) continue;
       sediment(-2.25 - level, y + h/2 - .09, j - 3.5, 1, h + .18, 1, 0xd9a776, 0, 0, .85 + rnd()*.33);
-      for (let i = 0; i < 5; i++) rock(-2.6 - level + rnd()*.7, y + h, j - 3.9 + rnd()*.8,
-        .06, .03, .04, 0x896756, rnd()*6);
+      for (let i = 0; i < 5; i++) {
+        const x = -2.6 - level + rnd()*.7, z = j - 3.9 + rnd()*.8, yaw = rnd()*6;
+        if (IRHOUD_FINDS.every(find => Math.hypot(find.x - x, find.z - z) > .18)) {
+          rock(x, y + h, z, .06, .03, .04, 0x896756, yaw);
+        }
+      }
     }
     box(-1.75 - level, y + .32 + level * .29, 0, .014, .014, 8, 0xfbe2ae);
   }

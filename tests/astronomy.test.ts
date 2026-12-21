@@ -42,6 +42,8 @@ import {
 } from '../src/scene/earthLandmarkScene.ts';
 import { dustupsBoundary, projectDustupsBoundary } from '../src/scene/dustupsBoundary.ts';
 import { reliefHeight } from '../src/scene/landmarkRelief.ts';
+import { IrhoudFinds } from '../src/scene/irhoudFinds.ts';
+import { createSavanna } from '../src/scene/irhoudSavanna.ts';
 import {
   FALLBACK_ISS_ELEMENTS,
   computeIssState,
@@ -81,6 +83,7 @@ import {
   computeSolarPreZoomProgress,
   computeTransitionDirection,
   computeWarpIntensity,
+  earthLiftPose,
   evaluateSmoothFlightCurve,
   geltingApproachEyeMeters,
   landmarkApproachEyeMeters,
@@ -3612,6 +3615,84 @@ test('Gelting Drone-Zoom: vertical hover phases, satellite prewarm, handoff & to
   assert.ok(htmlSrc.includes('id="dikeDroneBtn"') && hudSrc.includes('onToggleDikeDrone'));
   assert.ok(hudSrc.includes('Drohnen-Zoom · Höhe'));
   assert.ok(GELTING_DRONE_TOUCHDOWN_M < GELTING_DRONE_START_ALT_M);
+});
+
+test('Irhoud replicas can be picked in a rotated ENU scene and returned by the holding controller only', () => {
+  const finds = new IrhoudFinds(42);
+  finds.group.rotation.set(.3, 1.7, -.77);
+  const source = new THREE.Group();
+  for (const [index, anchor] of finds.group.children.entries()) {
+    const model = anchor.children[0];
+    const target = anchor.getWorldPosition(new THREE.Vector3());
+    const origin = finds.group.localToWorld(new THREE.Vector3(-.75, 43.5, 0));
+    const ray = new THREE.Ray(origin, target.clone().sub(origin).normalize());
+    assert.equal(finds.pick(ray), index);
+    assert.equal(finds.pick(ray.clone().recast(-10)), -1);
+    finds.take(index, source, false);
+    assert.equal(anchor.children.length, 0);
+    finds.rotate(45, -70);
+    finds.release(new THREE.Group());
+    assert.equal(finds.selection, index);
+    finds.release(source);
+    assert.equal(source.children.length, 0);
+    assert.equal(model.parent, anchor);
+    assert.ok(model.getWorldPosition(new THREE.Vector3()).distanceTo(target) < 1e-9);
+    assert.ok(model.quaternion.angleTo(new THREE.Quaternion()) < 1e-9);
+  }
+});
+
+test('Savanna herds move with the terrain, retaining valid instance data across quality changes', () => {
+  const scene = new THREE.Group();
+  const update = createSavanna(scene, sampleIrhoudHeightM);
+  const herd = scene.children[0] as THREE.InstancedMesh;
+  update(0, sampleIrhoudHeightM, true);
+  const liteCount = herd.count;
+  const start = new THREE.Matrix4(), moved = new THREE.Matrix4();
+  herd.getMatrixAt(0, start);
+  update(4, sampleIrhoudHeightM, false);
+  herd.getMatrixAt(0, moved);
+  assert.notEqual(start.elements[14], moved.elements[14]);
+  assert.ok(herd.count > liteCount && herd.count <= herd.instanceMatrix.count);
+  update(4, (x, z) => sampleIrhoudHeightM(x, z) - 8, true);
+  herd.getMatrixAt(0, start);
+  assert.ok(Math.abs(moved.elements[13] - start.elements[13] - 8) < .0001);
+  assert.ok(herd.instanceMatrix.array.every(Number.isFinite));
+});
+
+test('Earth lift keeps a local view at takeoff, dissolves continuously and ends north-up', () => {
+  const eye = new THREE.Vector3(), rotation = new THREE.Quaternion();
+  const from = new THREE.Quaternion().setFromEuler(new THREE.Euler(-.25, 1.54, 0, 'YXZ'));
+  for (const start of [new THREE.Vector3(12.2, 42, 0), new THREE.Vector3(-5, -.3, 6)]) {
+    let previous = from.clone(), prevMix = 1, lastY = -Infinity;
+    for (let i = 0; i <= 1080; i++) {
+      const mix = earthLiftPose(i / 1080, start, 1.67, 1750, from, eye, rotation);
+      if (!i) {
+        assert.ok(eye.distanceTo(start.clone().add(new THREE.Vector3(0, 1.67, 0))) < 1e-10);
+        assert.ok(rotation.angleTo(from) < 1e-7);
+      }
+      assert.ok(eye.y > lastY && mix <= prevMix && prevMix - mix < .02);
+      assert.ok(previous.angleTo(rotation) < THREE.MathUtils.degToRad(.35));
+      previous.copy(rotation);
+      prevMix = mix;
+      lastY = eye.y;
+    }
+    assert.ok(eye.distanceTo(new THREE.Vector3(0, 1_750_000, 0)) < 1e-6);
+    assert.ok(new THREE.Vector3(0, 0, -1).applyQuaternion(rotation).y < -.999999);
+    assert.ok(new THREE.Vector3(0, 1, 0).applyQuaternion(rotation).z < -.999999);
+  }
+});
+
+test('DUSTUPS map descent reaches the same 175 m eye as the local glide', () => {
+  const enu = computeLocalEnuFrame(30.817, -105.0899, new THREE.Quaternion());
+  const eye = new THREE.Vector3(), ground = sampleDustupsHeightM(0, 0);
+  const bodyR = .32;
+  computeLandmarkPhase2CameraPose({
+    p2: 1, bodyR, enu, targetEastM: 0, groundY0M: ground,
+    approachFromEastUnit: -Math.sin(Math.PI / 10), approachFromNorthUnit: -Math.cos(Math.PI / 10),
+  }, eye, new THREE.Vector3(), new THREE.Vector3());
+  const local = landmarkApproachEyeMeters(eye, enu.up, bodyR, new THREE.Vector3());
+  assert.ok(Math.abs(local.dot(enu.up) - (ground + 175)) < 1e-6);
+  assert.ok(Math.abs(local.clone().projectOnPlane(enu.up).length() - 460) < 1e-6);
 });
 
 test('DUSTUPS approach frames the complete CAD footprint at the overview and fades before touchdown', () => {

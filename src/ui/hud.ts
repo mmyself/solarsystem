@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { getBodyLiveInfo } from '../astronomy/ephemeris.ts';
 import { formatCompassDirDe } from '../astronomy/groundObserver.ts';
+import { IRHOUD_FINDS } from '../scene/irhoudFinds.ts';
 import {
   type IssOrbitOverrides,
   type IssOrbitalElements,
@@ -119,6 +120,7 @@ export interface HudCallbacks {
   onLandIrhoud: () => void;
   onIrhoudView: (face: boolean) => void;
   onIrhoudTime: (prehistoric: boolean) => void;
+  onIrhoudFind: (index: number) => void;
   onLaunchFromEarthSite: (site: 'dustups' | 'irhoud') => void;
   onEarthSiteDayMode: (site: 'dustups' | 'irhoud') => void;
   onEarthSiteSunsetMode: (site: 'dustups' | 'irhoud') => void;
@@ -305,6 +307,8 @@ export class Hud {
   private readonly siteInfoBtn = document.getElementById('siteInfoBtn')!;
   private readonly journal = document.getElementById('siteJournal') as HTMLDialogElement;
   private readonly irhoudTimeBtn = document.getElementById('irhoudTimeBtn')!;
+  private readonly irhoudObjects = document.getElementById('irhoudObjects')!;
+  private readonly irhoudCaption = document.getElementById('irhoudCaption')!;
   private readonly earthSiteTitle = document.getElementById('earthSiteTitle')!;
   private readonly earthSiteCoords = document.getElementById('earthSiteCoords')!;
   private readonly earthSiteTelemetry = document.getElementById('earthSiteTelemetry')!;
@@ -625,13 +629,34 @@ export class Hud {
     this.journal.addEventListener('keydown', e => {
       if (e.code !== 'KeyH') e.stopPropagation();
     });
-    document.getElementById('irhoudFaceBtn')!.addEventListener('click', () => this.callbacks.onIrhoudView(true));
-    document.getElementById('irhoudPlainBtn')!.addEventListener('click', () => this.callbacks.onIrhoudView(false));
+    for (const [i, find] of IRHOUD_FINDS.entries()) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = find.name;
+      button.addEventListener('click', () => this.callbacks.onIrhoudFind(i));
+      this.irhoudObjects.append(button);
+    }
+    const putBack = document.createElement('button');
+    putBack.type = 'button';
+    putBack.textContent = 'Zurücklegen (Esc)';
+    putBack.addEventListener('click', () => this.callbacks.onIrhoudFind(-1));
+    this.irhoudObjects.append(putBack);
+    document.getElementById('irhoudFaceBtn')!.addEventListener('click', () => {
+      this.callbacks.onIrhoudView(true);
+      const ancient = this.irhoudTimeBtn.getAttribute('aria-pressed') === 'true';
+      this.irhoudObjects.classList.toggle('hidden', ancient);
+      if (ancient) this.irhoudCaption.textContent = 'Feuer am Fels · Die Hitze setzte die innere Uhr der Feuersteine zurück. Ihr letztes Erhitzen ließ sich rund 315.000 Jahre später datieren.';
+    });
+    document.getElementById('irhoudPlainBtn')!.addEventListener('click', () => {
+      this.callbacks.onIrhoudView(false);
+      this.irhoudObjects.classList.add('hidden');
+      if (this.irhoudTimeBtn.getAttribute('aria-pressed') === 'true') this.syncIrhoudTime(true);
+    });
     this.irhoudTimeBtn.addEventListener('click', () => {
       const active = this.irhoudTimeBtn.getAttribute('aria-pressed') !== 'true';
       this.callbacks.onIrhoudTime(active);
-      this.irhoudTimeBtn.setAttribute('aria-pressed', String(active));
-      this.irhoudTimeBtn.textContent = active ? 'Zurück zur Grabung' : 'Steinzeit rekonstruieren';
+      this.syncIrhoudTime(active);
+      this.irhoudObjects.classList.toggle('hidden', active);
     });
     this.earthSiteDayBtn.addEventListener('click', () => {
       if (this.groundSite === 'dustups' || this.groundSite === 'irhoud') {
@@ -1372,6 +1397,27 @@ export class Hud {
     this.syncBottomPanels();
   }
 
+  public syncIrhoudTime(active: boolean): void {
+    document.getElementById('irhoudFaceBtn')!.textContent = active ? 'Zur Feuerstelle' : 'Zur Fundstelle';
+    this.irhoudTimeBtn.setAttribute('aria-pressed', String(active));
+    this.irhoudTimeBtn.textContent = active ? 'Zurück zur Grabung' : 'Steinzeit rekonstruieren';
+    this.irhoudObjects.classList.add('hidden');
+    this.showIrhoudFind(-1);
+    if (active) {
+      this.irhoudCaption.classList.remove('hidden');
+      this.irhoudCaption.textContent = 'Rekonstruktion · Am Hang wechseln Gazellen zwischen Grasen und Wachehalten. Ihre Knochen sind die häufigsten Tierfunde in der Höhle. Über ihnen nutzen Vögel den Aufwind.';
+    }
+  }
+
+  public showIrhoudFind(index: number): void {
+    const find = IRHOUD_FINDS[index];
+    this.irhoudObjects.classList.toggle('inspecting', Boolean(find));
+    this.irhoudCaption.classList.toggle('hidden', !find);
+    this.irhoudCaption.textContent = find ? `Replik · ${find.name} · ${find.note} Ziehen zum Drehen.` : '';
+    if (find) this.irhoudObjects.classList.remove('hidden');
+    this.irhoudObjects.lastElementChild?.classList.toggle('hidden', !find);
+  }
+
   public setCinemaMode(active: boolean): void {
     if (active) this.journal.close();
     document.body.classList.toggle('cinema-mode', active);
@@ -1778,6 +1824,10 @@ export class Hud {
     this.irhoudLandBtn.textContent = onIrhoud ? '🚀 In den Orbit' : '⛰️ Jebel Irhoud';
     this.irhoudLandBtn.classList.toggle('airborne', onIrhoud);
     document.getElementById('irhoudViews')!.classList.toggle('hidden', site !== 'irhoud');
+    if (mode !== 'standing' || site !== 'irhoud') {
+      this.irhoudObjects.classList.add('hidden');
+      this.showIrhoudFind(-1);
+    }
     this.siteInfoBtn.textContent = site === 'irhoud' ? 'Warum dieser Ort?' : 'Zur Ranch';
 
     if (site === 'dustups') {
@@ -1848,8 +1898,9 @@ export class Hud {
           : sunAltDeg > -6 ? 'Dämmerung' : sunAltDeg > -12 ? 'Blaue Stunde' : 'Nachthimmel';
         this.earthSiteTelemetry.textContent = `Blick: ${comp} ${Math.round(tel.azDeg)}° · Höhe ${elSign}${Math.round(tel.elDeg)}° · ${skyLabel}`;
         if (this.domain === 'solar-system') {
-          this.hintEl.textContent =
-            'Ziehen = Umschauen · WASD/Pfeile = Gehen · F oder Alt+Scroll = Drohnen-Zoom · Esc = Start in den Orbit';
+          this.hintEl.textContent = this.irhoudObjects.classList.contains('inspecting')
+            ? 'Ziehen = Fund drehen · Scrollen = Zoom · Esc = Zurücklegen'
+            : 'Ziehen = Umschauen · WASD/Pfeile = Gehen · F oder Alt+Scroll = Drohnen-Zoom · Esc = Start in den Orbit';
         }
       }
       const isDay = sunAltDeg > 5;

@@ -1435,6 +1435,9 @@ input[type="range"]::-webkit-slider-thumb {
 }
 #ranchOverlay small { display: block; color: #e0dacf; font-weight: 400; }
 #siteInfoBtn { border-color: #edbd78a6; color: #ffd99e; }
+#irhoudCaption { color: #f7d5a7; font-size: 12px; line-height: 1.45; }
+#irhoudObjects button { font-size: 11px; padding: 5px 7px; }
+#irhoudObjects button:last-child { color: #ffdbac; }
 #siteJournal {
   box-sizing: border-box;
   width: min(560px, 94vw);
