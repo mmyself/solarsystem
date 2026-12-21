@@ -2669,7 +2669,7 @@ export class CameraController {
     this.groundStandCoastTarget.set(startEast, startY, 0);
     this.groundStandCoastCur.set(startEast, startY, 0);
     this.groundAzRad = THREE.MathUtils.degToRad(site === 'dustups' ? 18 : 96);
-    this.groundElRad = THREE.MathUtils.degToRad(site === 'dustups' ? 3 : -5.5);
+    this.groundElRad = THREE.MathUtils.degToRad(site === 'dustups' ? -6 : -10);
     this.groundAzCur = this.groundAzRad;
     this.groundElCur = this.groundElRad;
     this.groundFov = BASE_FOV_DEG;
@@ -2854,6 +2854,16 @@ export class CameraController {
   public getGeltingStandCoastPos(): { x: number; z: number } | null {
     if (this.groundSite !== 'gelting' || this.groundMode === 'none') return null;
     return { x: this.groundStandCoastCur.x, z: this.groundStandCoastCur.z };
+  }
+
+  public lookAcrossIrhoud(face: boolean): void {
+    if (this.groundSite !== 'irhoud' || this.groundMode !== 'standing') return;
+    if (this.isGeltingDroneActive()) this.toggleGeltingDroneMode();
+    const east = face ? 8 : 12.2;
+    this.groundStandCoastTarget.set(east, sampleIrhoudHeightM(east, 0), 0);
+    const delta = THREE.MathUtils.degToRad(face ? 272 : 96) - this.groundAzCur;
+    this.groundAzRad = this.groundAzCur + Math.atan2(Math.sin(delta), Math.cos(delta));
+    this.groundElRad = THREE.MathUtils.degToRad(face ? 8 : -10);
   }
 
   public getGeltingApproachAltitudeKm(): number | null {
@@ -4804,7 +4814,7 @@ export class CameraController {
         const endAltM = 175;
         const endHorizM = 460;
         const targetAz = THREE.MathUtils.degToRad(gt.site === 'dustups' ? 18 : 96);
-        const targetEl = THREE.MathUtils.degToRad(gt.site === 'dustups' ? 3 : -5.5);
+        const targetEl = THREE.MathUtils.degToRad(gt.site === 'dustups' ? -6 : -10);
         const targetEast = gt.site === 'irhoud' ? 12.2 : 0;
         const groundY0 = gt.site === 'dustups' ? sampleDustupsHeightM(0, 0) : sampleIrhoudHeightM(targetEast, 0);
         // DUSTUPS: glide NNE from SSW over the arroyo check dams; Jebel Irhoud: glide NNW from SSE over open savanna
@@ -4901,7 +4911,7 @@ export class CameraController {
         } else if (k < p2End) {
           const { progress: p2, hoverMix } = computeEarthDescentWithOverviewPause(
             (k - p1End) / (p2End - p1End),
-            0.57,
+            gt.site === 'dustups' ? 0.65 : 0.57,
             0.24
           );
           const pose = computeLandmarkPhase2CameraPose(

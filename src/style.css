@@ -1404,6 +1404,67 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 #marsSurfacePanel,
+#ranchOverlay, #ranchOverlay svg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+#ranchPath {
+  fill: rgba(255, 197, 88, .11);
+  stroke: #ffe192;
+  stroke-linejoin: round;
+  stroke-width: 2px;
+  filter: drop-shadow(0 1px 2px #221409);
+}
+#ranchOverlay span {
+  position: absolute;
+  left: 50%;
+  top: 22%;
+  transform: translateX(-50%);
+  text-align: center;
+  background: #161812dc;
+  border: 1px solid #ffe19299;
+  border-radius: 9px;
+  padding: 7px 14px;
+  color: #ffe192;
+  font: 600 13px system-ui;
+  white-space: nowrap;
+}
+#ranchOverlay small { display: block; color: #e0dacf; font-weight: 400; }
+#siteInfoBtn { border-color: #edbd78a6; color: #ffd99e; }
+#siteJournal {
+  box-sizing: border-box;
+  width: min(560px, 94vw);
+  max-height: 86dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 clamp(16px, 4vw, 28px) 22px;
+  background: linear-gradient(155deg, #252829, #121a22 68%);
+  border: 1px solid #ffdaaa55;
+  border-radius: 18px;
+  color: #e6e4dc;
+  font: 14px/1.55 system-ui, sans-serif;
+  box-shadow: 0 24px 80px #0009;
+  pointer-events: auto;
+}
+#siteJournal::backdrop { background: #02081088; backdrop-filter: blur(3px); }
+#siteJournal form { position: sticky; top: 10px; float: right; }
+#siteJournal button { width: 36px; height: 36px; font-size: 21px; padding: 0; background: #16202b; }
+#siteJournal h2 { margin: 20px 40px 16px 0; font: 600 15px system-ui; letter-spacing: .07em; }
+#siteJournal figure { margin: 0; }
+#siteJournal img { display: block; width: 100%; border-radius: 10px; }
+#siteJournal figcaption, #siteJournal details { color: #b2bbc5; margin-top: 6px; font-size: 11px; }
+#siteJournal summary { cursor: pointer; padding-top: 10px; }
+#siteJournal h3 { font: 500 clamp(24px, 5vw, 32px)/1.12 Georgia, serif; color: #ffd49c; margin: 18px 0 10px; }
+#siteJournal h4 { color: #f7d5a7; margin: 16px 0 4px; }
+#siteJournal p { margin: 0 0 12px; }
+#siteJournal .journal-note { padding: 0 12px; border-left: 2px solid #dda771; color: #bfcad3; font-size: 13px; }
+#siteJournal nav { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
+#siteJournal a { color: #9fd5ef; }
+
 #earthSitePanel {
   position: fixed;
   bottom: 30px;

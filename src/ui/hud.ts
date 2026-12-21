@@ -117,6 +117,8 @@ export interface HudCallbacks {
   onMarsSunsetMode: () => void;
   onLandDustups: () => void;
   onLandIrhoud: () => void;
+  onIrhoudView: (face: boolean) => void;
+  onIrhoudTime: (prehistoric: boolean) => void;
   onLaunchFromEarthSite: (site: 'dustups' | 'irhoud') => void;
   onEarthSiteDayMode: (site: 'dustups' | 'irhoud') => void;
   onEarthSiteSunsetMode: (site: 'dustups' | 'irhoud') => void;
@@ -300,6 +302,9 @@ export class Hud {
   private readonly dustupsLandBtn = document.getElementById('dustupsLandBtn') as HTMLButtonElement;
   private readonly irhoudLandBtn = document.getElementById('irhoudLandBtn') as HTMLButtonElement;
   private readonly earthSitePanel = document.getElementById('earthSitePanel')!;
+  private readonly siteInfoBtn = document.getElementById('siteInfoBtn')!;
+  private readonly journal = document.getElementById('siteJournal') as HTMLDialogElement;
+  private readonly irhoudTimeBtn = document.getElementById('irhoudTimeBtn')!;
   private readonly earthSiteTitle = document.getElementById('earthSiteTitle')!;
   private readonly earthSiteCoords = document.getElementById('earthSiteCoords')!;
   private readonly earthSiteTelemetry = document.getElementById('earthSiteTelemetry')!;
@@ -609,6 +614,24 @@ export class Hud {
       } else {
         this.callbacks.onLandIrhoud();
       }
+    });
+    this.siteInfoBtn.addEventListener('click', () => {
+      document.getElementById('journalTitle')!.textContent = this.earthSiteTitle.textContent;
+      document.getElementById('dustupsNotes')!.hidden = this.groundSite !== 'dustups';
+      document.getElementById('irhoudNotes')!.hidden = this.groundSite !== 'irhoud';
+      this.journal.showModal();
+      this.journal.scrollTop = 0;
+    });
+    this.journal.addEventListener('keydown', e => {
+      if (e.code !== 'KeyH') e.stopPropagation();
+    });
+    document.getElementById('irhoudFaceBtn')!.addEventListener('click', () => this.callbacks.onIrhoudView(true));
+    document.getElementById('irhoudPlainBtn')!.addEventListener('click', () => this.callbacks.onIrhoudView(false));
+    this.irhoudTimeBtn.addEventListener('click', () => {
+      const active = this.irhoudTimeBtn.getAttribute('aria-pressed') !== 'true';
+      this.callbacks.onIrhoudTime(active);
+      this.irhoudTimeBtn.setAttribute('aria-pressed', String(active));
+      this.irhoudTimeBtn.textContent = active ? 'Zurück zur Grabung' : 'Steinzeit rekonstruieren';
     });
     this.earthSiteDayBtn.addEventListener('click', () => {
       if (this.groundSite === 'dustups' || this.groundSite === 'irhoud') {
@@ -972,6 +995,7 @@ export class Hud {
   }
 
   private syncBottomPanels(): void {
+    if (this.inXr || this.groundMode !== 'standing') this.journal.close();
     if (this.inXr) {
       this.dock.classList.add('hidden');
       this.issOrbitPanel.classList.add('hidden');
@@ -1349,6 +1373,7 @@ export class Hud {
   }
 
   public setCinemaMode(active: boolean): void {
+    if (active) this.journal.close();
     document.body.classList.toggle('cinema-mode', active);
     this.cinemaModeBtn.classList.toggle('active', active);
     this.cinemaExitBtn.classList.toggle('hidden', !active);
@@ -1752,13 +1777,15 @@ export class Hud {
     const onIrhoud = site === 'irhoud' && (mode === 'standing' || mode === 'landing');
     this.irhoudLandBtn.textContent = onIrhoud ? '🚀 In den Orbit' : '⛰️ Jebel Irhoud';
     this.irhoudLandBtn.classList.toggle('airborne', onIrhoud);
+    document.getElementById('irhoudViews')!.classList.toggle('hidden', site !== 'irhoud');
+    this.siteInfoBtn.textContent = site === 'irhoud' ? 'Warum dieser Ort?' : 'Zur Ranch';
 
     if (site === 'dustups') {
       this.earthSiteTitle.textContent = 'DUSTUPS Ranch · West-Texas';
-      this.earthSiteCoords.textContent = '30,82° N · 105,10° W';
+      this.earthSiteCoords.textContent = '30,82° N · 105,09° W';
     } else if (site === 'irhoud') {
       this.earthSiteTitle.textContent = 'Jebel Irhoud · Marokko';
-      this.earthSiteCoords.textContent = '31,86° N · 8,87° W';
+      this.earthSiteCoords.textContent = '31,88° N · 8,87° W';
     }
 
     if (mode === 'standing') {

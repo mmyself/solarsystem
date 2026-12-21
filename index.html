@@ -399,12 +399,18 @@
       </div>
     </section>
 
+    <div id="ranchOverlay" hidden aria-hidden="true">
+      <svg viewBox="0 0 1000 1000" preserveAspectRatio="none">
+        <path id="ranchPath" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <span>DUSTUPS · 320 Acres <small>Hudspeth CAD · Kartengrenze</small></span>
+    </div>
     <section id="earthSitePanel" class="glass-panel hidden" aria-label="Erd-Landepunkt Ansicht">
       <div class="iss-head">
         <div class="iss-title">
           <span class="earth-site-dot"></span>
           <strong id="earthSiteTitle">DUSTUPS Ranch · West-Texas</strong>
-          <span id="earthSiteCoords" class="earth-site-badge">30,82° N · 105,10° W</span>
+          <span id="earthSiteCoords" class="earth-site-badge">30,82° N · 105,09° W</span>
         </div>
         <div id="earthSiteTelemetry" class="iss-telemetry">Blick: NNO 18° · Höhe +3° · Taghimmel</div>
         <div class="iss-actions">
@@ -417,8 +423,73 @@
         <button id="earthSiteNightBtn" type="button" title="Lokaler Nachthimmel mit Sternen & Milchstraße">🌙 Nacht</button>
         <button id="earthSiteLiveBtn" type="button" title="Aktuelle Echtzeit-Uhrzeit">🕒 Live</button>
         <button id="earthSiteDroneBtn" type="button" title="Drohnen-Zoom (Taste F oder Alt+Scroll)">🚁 Drohne (F)</button>
+        <button id="siteInfoBtn" type="button" aria-haspopup="dialog" aria-controls="siteJournal">Zur Ranch</button>
+      </div>
+      <div class="dike-primary-bar hidden" id="irhoudViews">
+        <button id="irhoudFaceBtn" type="button">Zur Fundstelle</button>
+        <button id="irhoudPlainBtn" type="button">Über die Ebene</button>
+        <button id="irhoudTimeBtn" type="button" aria-pressed="false">Steinzeit rekonstruieren</button>
       </div>
     </section>
+
+    <dialog id="siteJournal" aria-labelledby="journalTitle">
+      <form method="dialog"><button aria-label="Schließen" autofocus>×</button></form>
+      <h2 id="journalTitle">Jebel Irhoud</h2>
+      <article id="irhoudNotes">
+        <figure>
+          <img src="/textures/irhoud-grabung.jpg" loading="lazy" alt="Grabung am Fuß der rötlichen, schräg geschichteten Kalksteinwand mit Blick über die Ebene">
+          <figcaption>Grabungsfoto · © Shannon McPherron, MPI EVA Leipzig ·
+            <a href="https://creativecommons.org/licenses/by-sa/2.0/" target="_blank" rel="noopener noreferrer">CC BY-SA 2.0</a> · verkleinert</figcaption>
+        </figure>
+        <h3>Vor rund 315.000 Jahren</h3>
+        <p>Was sich heute am Hang als Steinbruch öffnet, war einst eine Höhle. Hier hinterließen frühe
+          <i>Homo sapiens</i> Steinwerkzeuge und Knochen erlegter Tiere. Die menschlichen Fossilien stammen von
+          mindestens fünf Menschen, darunter einem Kind.</p>
+        <h4>Ein vertrautes Gesicht, ein anderer Schädel</h4>
+        <p>Die Gesichter ähnelten unseren schon stark. Der Hirnschädel war dagegen noch länglicher und weniger rund.
+          Die Merkmale unserer Art entstanden offenbar nicht alle gleichzeitig.</p>
+        <h4>Wie Feuer die Zeit verrät</h4>
+        <p>1961 stießen Bergleute auf einen Schädel. Erst die neuen Grabungen ab 2004 lieferten den entscheidenden Zusammenhang:
+          In derselben Schicht wie die Fossilien lagen erhitzte Feuersteine. Mittels Thermolumineszenz bestimmten Forschende,
+          wann sie zuletzt stark erhitzt wurden: vor <b>315.000 ± 34.000 Jahren</b>.</p>
+        <h4>Mehr als ein Ursprungsort</h4>
+        <p>Die 2017 veröffentlichten Ergebnisse verschoben die bekannte Geschichte unserer Art um rund 100.000 Jahre zurück.
+          Der Fund in Nordafrika spricht dafür, dass Populationen in mehreren Regionen Afrikas zur Entstehung des
+          <i>Homo sapiens</i> beitrugen. Er belegt keine einzelne „Wiege der Menschheit“.</p>
+        <p class="journal-note">Das Foto zeigt die wirkliche Grabung. Standort am Osthang, Felsprofil und Grabungsraster
+          sind angenähert. Die Steinzeitansicht interpretiert Feuerstelle, Vegetation und Tierwelt auf demselben Relief.</p>
+        <nav aria-label="Forschung">
+          <a href="https://www.mpg.de/11820357/mpi_evan_jb_2017" target="_blank" rel="noopener noreferrer">Max-Planck-Bericht &amp; Foto</a>
+          <a href="https://doi.org/10.1038/nature22336" target="_blank" rel="noopener noreferrer">Fossilien · Nature</a>
+          <a href="https://doi.org/10.1038/nature22335" target="_blank" rel="noopener noreferrer">Datierung · Nature</a>
+        </nav>
+      </article>
+      <article id="dustupsNotes">
+        <h3>Regen in der Wüste halten</h3>
+        <p>Am Fuß der Eagle Mountains bremst das Team von DUSTUPS das Wasser kurzer Regengüsse.
+          Kleine Steindämme im trockenen Bachbett halten Sediment zurück. Terrassen und Mulden sollen Wasser
+          versickern lassen, damit junge Pflanzen die nächste Trockenzeit überstehen.</p>
+        <p>Die Linie im Anflug zeigt die beiden zusammengefassten Flurstücke des Hudspeth County Appraisal District
+          (105692 und 53054, je 160 Acres). Der Straßenkorridor bleibt ausgespart.
+          Die vereinfachte GIS-Karte ersetzt keine Vermessung; ihre geometrische Fläche weicht von den eingetragenen 320 Acres ab.</p>
+        <p class="journal-note">Luftbild: USDA NAIP, 23.10.2024. Pflanzungen, Dämme und Camp sind beispielhaft nachgebildet.</p>
+        <nav aria-label="Ranch und Kartendaten">
+          <a href="https://teamdustups.com/welcome" target="_blank" rel="noopener noreferrer">Team DUSTUPS</a>
+          <a href="https://www.youtube.com/watch?v=2aKRpbouKYk" target="_blank" rel="noopener noreferrer">Drohnenkartierung</a>
+          <a href="https://services6.arcgis.com/TCoMB3SwAXtBwSdM/arcgis/rest/services/HudspethCADWebService/FeatureServer/0" target="_blank" rel="noopener noreferrer">Hudspeth CAD</a>
+        </nav>
+      </article>
+      <details>
+        <summary>Geodaten &amp; Lizenzen</summary>
+        Gestein und Kies: <a href="https://polyhaven.com/a/quarry_wall_02" target="_blank" rel="noopener noreferrer">Quarry Wall 02</a>,
+        <a href="https://polyhaven.com/a/dry_ground_rocks" target="_blank" rel="noopener noreferrer">Dry Ground Rocks</a> · Poly Haven (CC0).<br>
+        Contains modified Copernicus Sentinel data (2024, 2025). Relief produced using Copernicus WorldDEM-30
+        © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+        Keine Haftung der Lizenzgeber oder der am Copernicus-Programm und der Bereitstellung beteiligten Stellen.
+        Bei Weitergabe gelten dieselben Pflichten laut
+        <a href="https://documentation.dataspace.copernicus.eu/APIs/SentinelHub/Data/DEM/resources/license/License-COPDEM-30.pdf" target="_blank" rel="noopener noreferrer">DEM-Lizenz</a>.
+      </details>
+    </dialog>
 
     <p id="hint">
       Ziehen = drehen · Scrollen = zoomen · Klick = Fokus · P / Leertaste = Reise-Pause · H = Kino · Doppelklick Erde = ISS-Orbit · Esc = Übersicht

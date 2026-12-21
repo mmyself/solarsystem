@@ -45,6 +45,7 @@ import {
   setApproachFalshoftOpacity,
 } from './scene/geltingDikeScene.ts';
 import { EarthLandmarkScene } from './scene/earthLandmarkScene.ts';
+import { projectDustupsBoundary } from './scene/dustupsBoundary.ts';
 import { InterstellarScene } from './scene/interstellarScene.ts';
 import { MarsSurfaceScene } from './scene/marsSurfaceScene.ts';
 import { GALACTIC_LANDMARKS, type GalacticLandmarkId } from './scene/milkyWay3D.ts';
@@ -202,6 +203,8 @@ const approachMaterial = new THREE.ShaderMaterial({
 const approachQuad = new FullScreenQuad(approachMaterial);
 const marsSurfaceScene = new MarsSurfaceScene(renderer);
 const dustupsScene = new EarthLandmarkScene('dustups');
+const ranchOverlay = document.getElementById('ranchOverlay')!;
+const ranchPath = document.getElementById('ranchPath')!;
 const irhoudScene = new EarthLandmarkScene('irhoud');
 const interstellarScene = new InterstellarScene();
 const warpStreaks = new WarpStreaks();
@@ -846,6 +849,8 @@ const hud = new Hud({
     };
     cameraCtrl.landOnEarthSite('dustups', 21.0);
   },
+  onIrhoudTime: active => irhoudScene.setPrehistoric(active),
+  onIrhoudView: face => cameraCtrl.lookAcrossIrhoud(face),
   onLandIrhoud: () => {
     journeyCtrl.stop();
     const hoppingFromEarthSite =
@@ -1716,6 +1721,18 @@ renderer.setAnimationLoop(() => {
   const showMars = domain === 'solar-system' && Boolean(marsBody) && marsMix > 0.0005;
   const showGround = showGelting || showDustups || showIrhoud || showMars;
 
+  const boundary = domain === 'solar-system' && !xrManager.inXr && earthBody &&
+    cameraCtrl.groundSite === 'dustups' && cameraCtrl.groundMode === 'landing' && !showGround
+    ? projectDustupsBoundary(camera, earthBody.mesh.quaternion, earthBody.currentRadius)
+    : null;
+  if (boundary) {
+    ranchOverlay.hidden = false;
+    ranchOverlay.style.opacity = String(boundary.alpha);
+    ranchPath.setAttribute('d', boundary.path);
+  } else if (!ranchOverlay.hidden) {
+    ranchOverlay.hidden = true;
+  }
+
   let geltingSky = null;
   if ((showGelting || landscapeMix > 0) && earthBody) {
     geltingSky = geltingDikeScene.update(
@@ -1923,6 +1940,8 @@ renderer.setAnimationLoop(() => {
   beltAmbient.visible = !inGroundScene;
 
   const wantShadows = !xrManager.inXr && qualityPreset !== 'quest' && inGroundScene;
+  if (showDustups) dustupsScene.setShadows(wantShadows);
+  if (showIrhoud) irhoudScene.setShadows(wantShadows);
   if (wantShadows) {
     shadowTimer += dt;
     if (!wasShadowGround || shadowTimer >= 0.35) {

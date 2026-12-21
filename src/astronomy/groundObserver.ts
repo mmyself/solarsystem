@@ -25,26 +25,26 @@ export const GELTING_DIKE_LOCATION: GroundObserverLocation = {
 
 /**
  * Shaun Overton's DUSTUPS Ranch desert restoration project in the foothills of the Eagle Mountains, Hudspeth County, West Texas.
- * Coordinates approximate the public regional foothills footprint (exact private parcel kept unexposed by project owner).
+ * Terrace complex in the October 2024 USDA NAIP orthophoto.
  */
 export const DUSTUPS_TEXAS_LOCATION: GroundObserverLocation = {
   name: 'DUSTUPS Ranch · West-Texas',
   subtitle: 'Ausläufer der Eagle Mountains · Chihuahua-Wüste',
-  latDeg: 30.818,
-  lonDeg: -105.095,
-  elevationM: 1220,
+  latDeg: 30.817,
+  lonDeg: -105.0899,
+  elevationM: 1200,
 };
 
 /**
  * Jebel Irhoud archaeological limestone cave hill overlooking the savanna-steppe plain, Youssoufia Province, Morocco.
- * Site of the oldest known Homo sapiens fossils (~315,000 years ago).
+ * Approximate eastern quarry face at the 562 m contour, not the village of Ighoud.
  */
 export const JEBEL_IRHOUD_LOCATION: GroundObserverLocation = {
   name: 'Jebel Irhoud · Marokko',
   subtitle: 'Höhlenhügel (Homo sapiens, ~315.000 J.) · Blick über die Steppe',
-  latDeg: 31.855,
-  lonDeg: -8.8725,
-  elevationM: 592,
+  latDeg: 31.87972,
+  lonDeg: -8.8691,
+  elevationM: 562,
 };
 
 export interface LocalEnuFrame {

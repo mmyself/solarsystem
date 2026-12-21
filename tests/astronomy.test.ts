@@ -40,6 +40,8 @@ import {
   sampleDustupsHeightM,
   sampleIrhoudHeightM,
 } from '../src/scene/earthLandmarkScene.ts';
+import { dustupsBoundary, projectDustupsBoundary } from '../src/scene/dustupsBoundary.ts';
+import { reliefHeight } from '../src/scene/landmarkRelief.ts';
 import {
   FALLBACK_ISS_ELEMENTS,
   computeIssState,
@@ -3612,12 +3614,52 @@ test('Gelting Drone-Zoom: vertical hover phases, satellite prewarm, handoff & to
   assert.ok(GELTING_DRONE_TOUCHDOWN_M < GELTING_DRONE_START_ALT_M);
 });
 
+test('DUSTUPS approach frames the complete CAD footprint at the overview and fades before touchdown', () => {
+  const area = dustupsBoundary.reduce((total, ring) => total + Math.abs(ring.reduce((sum, p, i) => {
+    const q = ring[(i + 1) % ring.length];
+    return sum + (p.x * q.z - p.z * q.x) / 2;
+  }, 0)), 0);
+  // The mapped area (UTM 13N) differs from the nominal 320 acres.
+  assert.ok(Math.abs(area - 1_328_378) < 4000);
+  const earth = new THREE.Quaternion().setFromEuler(new THREE.Euler(.4, -.88, .02));
+  const enu = computeLocalEnuFrame(DUSTUPS_TEXAS_LOCATION.latDeg, DUSTUPS_TEXAS_LOCATION.lonDeg, earth);
+  const cam = new THREE.PerspectiveCamera(50, 4 / 3);
+  const look = new THREE.Vector3();
+  const project = (p2: number) => {
+    computeLandmarkPhase2CameraPose({
+      p2, bodyR: 6.371, targetEastM: 0, groundY0M: sampleDustupsHeightM(0, 0),
+      approachFromEastUnit: -Math.sin(Math.PI / 10), approachFromNorthUnit: -Math.cos(Math.PI / 10), enu,
+    }, cam.position, look, cam.up);
+    cam.lookAt(look.add(cam.position));
+    return projectDustupsBoundary(cam, earth, 6.371);
+  };
+  assert.equal(project(0), null);
+  const overview = project(.65);
+  assert.ok(overview && overview.alpha === 1);
+  assert.equal(overview.path.match(/Z/g)?.length, 2, 'do not fill in the road');
+  const pixels = overview.path.split(/[MLZ ]/).filter(Boolean).map(Number);
+  assert.ok(pixels.every(v => v > 0 && v < 1000));
+  assert.equal(project(1), null);
+});
+
+test('Delivered north-up terrain grids place the observer at the terraces and high above the Moroccan plain', () => {
+  for (const [site, location] of [['irhoud', JEBEL_IRHOUD_LOCATION], ['dustups', DUSTUPS_TEXAS_LOCATION]] as const) {
+    const bytes = fs.readFileSync(path.resolve('public/textures', `${site}.dem`));
+    const dem = new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2);
+    assert.equal(dem.length, 512 * 512);
+    const center = reliefHeight(dem, 0, 0);
+    assert.ok(Math.abs(center - location.elevationM) < 3);
+    if (site === 'irhoud') assert.ok(center - reliefHeight(dem, 1200, 0) > 220);
+    else assert.ok(reliefHeight(dem, 6000, 0) > center + 140);
+  }
+});
+
 test('DUSTUPS Ranch (West Texas) & Jebel Irhoud (Morocco): coordinates, local solar presets, terrain & wiring', () => {
   // 1. Real regional coordinates
   assert.ok(DUSTUPS_TEXAS_LOCATION.latDeg > 30 && DUSTUPS_TEXAS_LOCATION.latDeg < 31.5);
   assert.ok(DUSTUPS_TEXAS_LOCATION.lonDeg > -106 && DUSTUPS_TEXAS_LOCATION.lonDeg < -104);
-  assert.ok(Math.abs(JEBEL_IRHOUD_LOCATION.latDeg - 31.855) < 0.01);
-  assert.ok(Math.abs(JEBEL_IRHOUD_LOCATION.lonDeg + 8.8725) < 0.01);
+  assert.ok(Math.abs(JEBEL_IRHOUD_LOCATION.latDeg - 31.87972) < 0.002);
+  assert.ok(Math.abs(JEBEL_IRHOUD_LOCATION.lonDeg + 8.87055) < 0.002);
 
   // 2. Longitude-aware day, golden-hour sunset & night presets yield physically right Sun altitudes
   const ref = new Date('2026-12-20T12:00:00Z');
@@ -3636,7 +3678,7 @@ test('DUSTUPS Ranch (West Texas) & Jebel Irhoud (Morocco): coordinates, local so
   const cDust = clampDustupsWalk(120, 0);
   assert.ok(Math.hypot(cDust.eastM, cDust.southM) <= 72.01);
 
-  // 4. Jebel Irhoud terrain: elevated cave terrace (~42 m) overlooking endless flat savanna-steppe plain (< 6 m, no mountains)
+  // 4. Walkable terrace and low plain in the procedural fallback before the DEM arrives.
   const terraceY = sampleIrhoudHeightM(0, 0);
   const plainY = sampleIrhoudHeightM(200, 0);
   const farPlainY = sampleIrhoudHeightM(1200, 0);
