@@ -18,6 +18,9 @@ export const SPACECRAFT_GLB_PATHS: Partial<Record<string, string>> = {
   'voyager-1': '/models/voyager.glb',
   'voyager-2': '/models/voyager.glb',
   'europa-clipper': '/models/europa-clipper.glb',
+  euclid: '/models/euclid.glb',
+  gaia: '/models/gaia.glb',
+  hera: '/models/hera.glb',
 };
 
 const GLB_STRIP_NODE_PATTERNS: Partial<Record<string, RegExp>> = {

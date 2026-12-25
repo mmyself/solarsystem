@@ -2922,6 +2922,7 @@ export class GeltingDikeScene {
     // 2h. Calm Baltic harbor porpoises (Schweinswale) & plunge-diving coastal terns (Seeschwalben) offshore
     this.buildBalticPorpoises();
     this.buildBalticTerns();
+    this.loadGeltingWildlifeGlb();
 
     this.beaconMat = new THREE.MeshBasicMaterial({
       color: 0xfff8e8,
@@ -5570,6 +5571,103 @@ export class GeltingDikeScene {
       companionMoving: false,
       gait: 0,
     };
+  }
+
+  private loadGeltingWildlifeGlb(): void {
+    const gen = this.initialized;
+    if (!gen) return;
+    void loadRawGlbTemplate('/models/gelting_wildlife.glb', true)
+      .then((raw) => {
+        if (!this.initialized) return;
+        const prep = (nodeName: string, castShadow: boolean, renderOrder: number): THREE.Object3D | null => {
+          const src = raw.getObjectByName(nodeName);
+          if (!src) return null;
+          const clone = src.clone(true);
+          clone.traverse((o) => {
+            const m = o as THREE.Mesh;
+            if (!m.isMesh) return;
+            m.castShadow = castShadow;
+            m.receiveShadow = true;
+            m.renderOrder = renderOrder;
+          });
+          return clone;
+        };
+        const hideDirectMeshes = (group: THREE.Object3D) => {
+          for (const ch of group.children) {
+            if ((ch as THREE.Mesh).isMesh) ch.visible = false;
+          }
+        };
+
+        // 1. Piebald Miniature Dachshund (preserve neckPivot, leftEarPivot, rightEarPivot, legs & contact shadow)
+        if (this.dachshund) {
+          const dBody = prep('Gelting_Dachshund_Body', true, 3);
+          const dHead = prep('Gelting_Dachshund_Head', true, 3);
+          const dTail = prep('Gelting_Dachshund_Tail', true, 3);
+          if (dBody) {
+            hideDirectMeshes(this.dachshund.bodyPivot);
+            this.dachshund.bodyPivot.add(dBody);
+          }
+          if (dHead) {
+            hideDirectMeshes(this.dachshund.headPivot);
+            this.dachshund.headPivot.add(dHead);
+          }
+          if (dTail) {
+            hideDirectMeshes(this.dachshund.tailPivot);
+            this.dachshund.tailPivot.add(dTail);
+          }
+        }
+
+        // 2. Grey Heron (preserve articulated neck, lowerBillPivot, caughtFishPivot, legs & flight wings)
+        if (this.pondHeron) {
+          const hBody = prep('Gelting_Heron_Body', true, 3);
+          const hHead = prep('Gelting_Heron_Head', true, 3);
+          if (hBody) {
+            hideDirectMeshes(this.pondHeron.bodyPivot);
+            this.pondHeron.bodyPivot.add(hBody);
+          }
+          if (hHead) {
+            hideDirectMeshes(this.pondHeron.headPivot);
+            this.pondHeron.headPivot.add(hHead);
+          }
+        }
+
+        // 3. Baltic Terns (keep all pivot refs intact for dive/hover animation, swap only visuals)
+        for (const t of this.balticTerns) {
+          const tBody = prep('Gelting_Tern_Body', false, 3);
+          const tWL = prep('Gelting_Tern_WingL', false, 3);
+          const tWR = prep('Gelting_Tern_WingR', false, 3);
+          if (tBody) {
+            hideDirectMeshes(t.bodyPivot);
+            t.headPivot.visible = false;
+            t.tailPivot.visible = false;
+            t.bodyPivot.add(tBody);
+          }
+          if (tWL) {
+            hideDirectMeshes(t.leftWingPivot);
+            t.leftOuterWing.visible = false;
+            t.leftWingPivot.add(tWL);
+          }
+          if (tWR) {
+            hideDirectMeshes(t.rightWingPivot);
+            t.rightOuterWing.visible = false;
+            t.rightWingPivot.add(tWR);
+          }
+        }
+
+        // 4. Baltic Harbor Porpoises (swap streamlined Phocoena phocoena mesh)
+        for (const pod of this.porpoisePods) {
+          for (const member of pod.members) {
+            const pMesh = prep('Gelting_Porpoise', false, 2);
+            if (pMesh) {
+              hideDirectMeshes(member.bodyPivot);
+              member.bodyPivot.add(pMesh);
+            }
+          }
+        }
+      })
+      .catch(() => {
+        // Keep synchronous fallback meshes if GLB fails to load
+      });
   }
 
   private buildBalticPorpoises(): void {

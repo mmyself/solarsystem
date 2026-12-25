@@ -1498,13 +1498,13 @@ test('Spacecraft fleet catalog (18 probes), L2/Comet/Didymos metadata, and Mars 
     assert.equal(hdr.toString('ascii'), 'glTF', `Invalid GLB header in ${file}`);
   }
   const glbKeys = Object.entries(SPACECRAFT_GLB_PATHS);
-  assert.equal(glbKeys.length, 11);
+  assert.equal(glbKeys.length, 14);
   for (const [id, urlPath] of glbKeys) {
     assert.ok(typeof urlPath === 'string' && urlPath.startsWith('/models/'));
     const abs = path.resolve(process.cwd(), 'public', urlPath.slice(1));
     assert.ok(fs.existsSync(abs), `SPACECRAFT_GLB_PATHS[${id}] missing at ${abs}`);
   }
-  for (const extraGlb of ['europa-clipper.glb', 'falshoft_lighthouse.glb', 'gelting_strandkorb.glb', 'gelting_motorhomes.glb']) {
+  for (const extraGlb of ['europa-clipper.glb', 'euclid.glb', 'gaia.glb', 'hera.glb', 'falshoft_lighthouse.glb', 'gelting_strandkorb.glb', 'gelting_motorhomes.glb']) {
     const abs = path.resolve(process.cwd(), 'public/models', extraGlb);
     assert.ok(fs.existsSync(abs), `Missing Blender GLB ${abs}`);
     const fd = fs.openSync(abs, 'r');
@@ -4117,4 +4117,35 @@ test('Mars Jezero Crater props GLB and clampMarsWalk are valid', async () => {
   const dRover = Math.hypot(clamped.x + 0.6, clamped.z + 8.5);
   assert.ok(dRover >= 2.79, `Expected Perseverance exclusion >= 2.79 m, got ${dRover.toFixed(3)}`);
   assert.ok(Number.isFinite(clamped.y));
+});
+
+test('ESA flagship probes (Euclid, Gaia, Hera) & Gelting wildlife GLB pack are compact and wired', () => {
+  for (const probe of ['euclid.glb', 'gaia.glb', 'hera.glb']) {
+    const p = path.resolve(process.cwd(), 'public/models', probe);
+    assert.ok(fs.existsSync(p), `Missing public/models/${probe}`);
+    const b = fs.readFileSync(p);
+    assert.ok(b.byteLength > 20_000 && b.byteLength < 500_000, `Unexpected ${probe} size: ${b.byteLength}`);
+    assert.equal(b.subarray(0, 4).toString('ascii'), 'glTF');
+  }
+  const gwPath = path.resolve(process.cwd(), 'public/models/gelting_wildlife.glb');
+  assert.ok(fs.existsSync(gwPath), 'Missing public/models/gelting_wildlife.glb');
+  const gwBuf = fs.readFileSync(gwPath);
+  assert.ok(gwBuf.byteLength > 20_000 && gwBuf.byteLength < 500_000, `Unexpected gelting_wildlife GLB size: ${gwBuf.byteLength}`);
+  assert.equal(gwBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const gwText = gwBuf.toString('latin1');
+  for (const name of [
+    'Gelting_Porpoise',
+    'Gelting_Tern_Body',
+    'Gelting_Tern_WingL',
+    'Gelting_Tern_WingR',
+    'Gelting_Heron_Body',
+    'Gelting_Heron_Head',
+    'Gelting_Dachshund_Body',
+    'Gelting_Dachshund_Head',
+    'Gelting_Dachshund_Tail',
+  ]) {
+    assert.ok(gwText.includes(name), `Missing ${name} in gelting_wildlife.glb`);
+  }
+  const src = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/geltingDikeScene.ts'), 'utf8');
+  assert.ok(src.includes("loadRawGlbTemplate('/models/gelting_wildlife.glb'"));
 });
