@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { getSharedKtx2Loader } from '../core/ktx2Loader.ts';
 import { getSpacecraftPbrTextures } from './spacecraftPbrTextures.ts';
 
 export const SPACECRAFT_GLB_PATHS: Partial<Record<string, string>> = {
@@ -40,9 +42,47 @@ function getLoader(): GLTFLoader {
     draco.setDecoderPath('/draco/');
     const loader = new GLTFLoader();
     loader.setDRACOLoader(draco);
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    const ktx2 = getSharedKtx2Loader();
+    if (ktx2) loader.setKTX2Loader(ktx2);
     sharedLoader = loader;
+  } else {
+    const ktx2 = getSharedKtx2Loader();
+    if (ktx2) sharedLoader.setKTX2Loader(ktx2);
   }
   return sharedLoader;
+}
+
+function markSharedSubtree(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    if (mesh.geometry) mesh.geometry.userData.sharedResource = true;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      if (!mat) continue;
+      mat.userData.sharedResource = true;
+      for (const value of Object.values(mat as unknown as Record<string, unknown>)) {
+        if (value && (value as THREE.Texture).isTexture) {
+          (value as THREE.Texture).userData.sharedResource = true;
+        }
+      }
+    }
+  });
+}
+
+function ensureFloat32Attribute(geo: THREE.BufferGeometry, name: string): void {
+  const attr = geo.getAttribute(name);
+  if (!attr || !('array' in attr) || attr.array instanceof Float32Array) return;
+  const src = attr as THREE.BufferAttribute;
+  const out = new Float32Array(src.count * src.itemSize);
+  for (let i = 0; i < src.count; i++) {
+    out[i * src.itemSize] = src.getX(i);
+    if (src.itemSize >= 2) out[i * src.itemSize + 1] = src.getY(i);
+    if (src.itemSize >= 3) out[i * src.itemSize + 2] = src.getZ(i);
+    if (src.itemSize >= 4) out[i * src.itemSize + 3] = src.getW(i);
+  }
+  geo.setAttribute(name, new THREE.BufferAttribute(out, src.itemSize, false));
 }
 
 export function mergeStaticMeshesByMaterial(root: THREE.Group): THREE.Group {
@@ -75,6 +115,9 @@ export function mergeStaticMeshesByMaterial(root: THREE.Group): THREE.Group {
       buckets.set(mesh.material, list);
     }
     const g = mesh.geometry.clone();
+    ensureFloat32Attribute(g, 'position');
+    ensureFloat32Attribute(g, 'normal');
+    ensureFloat32Attribute(g, 'uv');
     g.applyMatrix4(mesh.matrixWorld);
     list.push(g);
   });
@@ -197,7 +240,9 @@ function loadRawTemplate(url: string): Promise<THREE.Group> {
           }
         }
         ensureBoxUvs(scene);
-        return mergeStaticMeshesByMaterial(scene);
+        const merged = mergeStaticMeshesByMaterial(scene);
+        markSharedSubtree(merged);
+        return merged;
       });
     templateCache.set(url, pending);
   }

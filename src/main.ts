@@ -31,6 +31,7 @@ import {
   landmarkApproachEyeMeters,
 } from './controls/flightMath.ts';
 import { ScaleMode, ScaleSystem } from './core/scaleSystem.ts';
+import { initSharedKtx2Loader } from './core/ktx2Loader.ts';
 import { NEBULA_KIND_LABELS } from './data/nebulaeData.ts';
 import { COMET_INFO } from './scene/cometScene.ts';
 import { DIDYMOS_INFO } from './scene/detailAsteroidScene.ts';
@@ -69,9 +70,9 @@ const camera = new THREE.PerspectiveCamera(
 
 const renderer = new THREE.WebGLRenderer({
   antialias: true,
-  alpha: true,
+  alpha: false,
   powerPreference: 'high-performance',
-  logarithmicDepthBuffer: true,
+  reversedDepthBuffer: true,
 });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -82,6 +83,7 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.type = THREE.PCFShadowMap;
+initSharedKtx2Loader(renderer);
 document.body.appendChild(renderer.domElement);
 
 type QualityPreset = 'auto' | 'high' | 'quest';
@@ -183,6 +185,12 @@ const tmpApproachFalshoftOff = new THREE.Vector3();
 const coastalCamera = new THREE.PerspectiveCamera(50, 1, 0.25, 250_000);
 let approachFrame: THREE.FramebufferTexture | null = null;
 const precompiledGroundSites = new Set<string>();
+const GROUND_IDLE_EVICT_MS = 20_000;
+const groundLastActiveMs: Record<'dustups' | 'irhoud' | 'mars', number> = {
+  dustups: 0,
+  irhoud: 0,
+  mars: 0,
+};
 const approachMaterial = new THREE.ShaderMaterial({
   uniforms: { mapFrame: { value: null }, landscapeMix: { value: 0 } },
   depthTest: false, depthWrite: false, transparent: true, toneMapped: false,
@@ -1599,6 +1607,7 @@ let smoothCpuMs = 0;
   lastGpuMs: +lastGpuMs.toFixed(2),
   cpuMs: +smoothCpuMs.toFixed(2),
   timerExt: Boolean(timerExt),
+  reversedDepth: renderer.capabilities.reversedDepthBuffer,
 });
 
 renderer.setAnimationLoop(() => {
@@ -1818,6 +1827,25 @@ renderer.setAnimationLoop(() => {
   const showIrhoud = domain === 'solar-system' && Boolean(earthBody) && irhoudMix > 0.0005;
   const showMars = domain === 'solar-system' && Boolean(marsBody) && marsMix > 0.0005;
   const showGround = showGelting || showDustups || showIrhoud || showMars;
+  const nowResidencyMs = performance.now();
+  if (showDustups || landmarkDissolveSite === 'dustups' || (hoveringForPreload && cameraCtrl.groundSite === 'dustups')) {
+    groundLastActiveMs.dustups = nowResidencyMs;
+  } else if (dustupsScene.isInitialized() && nowResidencyMs - groundLastActiveMs.dustups > GROUND_IDLE_EVICT_MS) {
+    dustupsScene.dispose();
+    precompiledGroundSites.delete('dustups');
+  }
+  if (showIrhoud || landmarkDissolveSite === 'irhoud' || (hoveringForPreload && cameraCtrl.groundSite === 'irhoud')) {
+    groundLastActiveMs.irhoud = nowResidencyMs;
+  } else if (irhoudScene.isInitialized() && nowResidencyMs - groundLastActiveMs.irhoud > GROUND_IDLE_EVICT_MS) {
+    irhoudScene.dispose();
+    precompiledGroundSites.delete('irhoud');
+  }
+  if (showMars) {
+    groundLastActiveMs.mars = nowResidencyMs;
+  } else if (marsSurfaceScene.isInitialized() && nowResidencyMs - groundLastActiveMs.mars > GROUND_IDLE_EVICT_MS) {
+    marsSurfaceScene.dispose();
+    precompiledGroundSites.delete('mars');
+  }
 
   const boundary = domain === 'solar-system' && !xrManager.inXr && earthBody &&
     cameraCtrl.groundSite === 'dustups' && cameraCtrl.groundMode === 'landing' && !showGround

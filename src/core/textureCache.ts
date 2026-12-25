@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { KTX2_TEXTURE_MANIFEST } from '../data/ktx2Manifest.ts';
+import { getSharedKtx2Loader } from './ktx2Loader.ts';
 
 export interface TextureLoadOptions {
   srgb?: boolean;
@@ -7,6 +9,8 @@ export interface TextureLoadOptions {
   wrapT?: THREE.Wrapping;
   /** Optional max width/height in px; oversized images are downscaled via 2D canvas before GPU upload. */
   maxDim?: number;
+  /** Skip KTX2 compressed texture lookup when CPU 2D-canvas pixel readback is required (e.g. DEM heightmaps). */
+  bypassKtx2?: boolean;
 }
 
 interface CacheEntry {
@@ -63,7 +67,10 @@ class TextureCache {
     const anisotropy = opts?.anisotropy ?? this.defaultAnisotropy;
 
     let entry: CacheEntry;
-    const promise = new Promise<THREE.Texture>((resolve, reject) => {
+    const loadImageFallback = (
+      resolve: (tex: THREE.Texture) => void,
+      reject: (err: unknown) => void
+    ): void => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.src = url;
@@ -96,6 +103,7 @@ class TextureCache {
           tex.anisotropy = anisotropy;
           if (opts?.wrapS !== undefined) tex.wrapS = opts.wrapS;
           if (opts?.wrapT !== undefined) tex.wrapT = opts.wrapT;
+          tex.userData.sharedResource = true;
           tex.needsUpdate = true;
           entry.texture = tex;
           if (onLoaded) onLoaded(tex);
@@ -106,6 +114,37 @@ class TextureCache {
           if (onError) onError(err);
           reject(err);
         });
+    };
+
+    const normalizedUrl = url.split(/[?#]/, 1)[0];
+    const ktx2Loader = !opts?.bypassKtx2 ? getSharedKtx2Loader() : null;
+    const useKtx2 =
+      Boolean(ktx2Loader) &&
+      KTX2_TEXTURE_MANIFEST.has(normalizedUrl) &&
+      /\.(jpe?g|png|webp)$/i.test(normalizedUrl);
+
+    const promise = new Promise<THREE.Texture>((resolve, reject) => {
+      if (useKtx2 && ktx2Loader) {
+        const ktxUrl = normalizedUrl.replace(/\.(jpe?g|png|webp)$/i, '.ktx2');
+        ktx2Loader
+          .loadAsync(ktxUrl)
+          .then((tex) => {
+            tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+            tex.anisotropy = anisotropy;
+            if (opts?.wrapS !== undefined) tex.wrapS = opts.wrapS;
+            if (opts?.wrapT !== undefined) tex.wrapT = opts.wrapT;
+            tex.userData.sharedResource = true;
+            tex.needsUpdate = true;
+            entry.texture = tex;
+            if (onLoaded) onLoaded(tex);
+            resolve(tex);
+          })
+          .catch(() => {
+            loadImageFallback(resolve, reject);
+          });
+        return;
+      }
+      loadImageFallback(resolve, reject);
     });
 
     entry = {

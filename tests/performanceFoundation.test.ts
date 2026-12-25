@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import * as THREE from 'three';
+import { disposeObject3DTree } from '../src/core/sceneDisposal.ts';
+
+test('disposeObject3DTree disposes owned GPU resources while sparing sharedResource entries', () => {
+  const root = new THREE.Group();
+  let ownedGeoDisposed = 0;
+  let sharedGeoDisposed = 0;
+  let ownedMatDisposed = 0;
+  let sharedMatDisposed = 0;
+  let ownedTexDisposed = 0;
+  let sharedTexDisposed = 0;
+
+  const ownedGeo = new THREE.BoxGeometry(1, 1, 1);
+  ownedGeo.addEventListener('dispose', () => ownedGeoDisposed++);
+
+  const sharedGeo = new THREE.SphereGeometry(1, 8, 8);
+  sharedGeo.userData.sharedResource = true;
+  sharedGeo.addEventListener('dispose', () => sharedGeoDisposed++);
+
+  const ownedTex = new THREE.Texture();
+  ownedTex.addEventListener('dispose', () => ownedTexDisposed++);
+
+  const sharedTex = new THREE.Texture();
+  sharedTex.userData.sharedResource = true;
+  sharedTex.addEventListener('dispose', () => sharedTexDisposed++);
+
+  const ownedMat = new THREE.MeshStandardMaterial({ map: ownedTex, normalMap: sharedTex });
+  ownedMat.addEventListener('dispose', () => ownedMatDisposed++);
+
+  const sharedMat = new THREE.MeshBasicMaterial({ map: ownedTex });
+  sharedMat.userData.sharedResource = true;
+  sharedMat.addEventListener('dispose', () => sharedMatDisposed++);
+
+  const uniformTex = new THREE.Texture();
+  uniformTex.addEventListener('dispose', () => ownedTexDisposed++);
+  const shaderMat = new THREE.ShaderMaterial({ uniforms: { uTex: { value: uniformTex } } });
+  shaderMat.addEventListener('dispose', () => ownedMatDisposed++);
+
+  root.add(new THREE.Mesh(ownedGeo, ownedMat));
+  root.add(new THREE.Mesh(sharedGeo, sharedMat));
+  root.add(new THREE.Mesh(ownedGeo, shaderMat));
+
+  const stats = disposeObject3DTree(root);
+  assert.equal(stats.geometries, 1);
+  assert.equal(stats.materials, 2);
+  assert.equal(stats.textures, 2);
+  assert.equal(ownedGeoDisposed, 1);
+  assert.equal(sharedGeoDisposed, 0);
+  assert.equal(ownedMatDisposed, 2);
+  assert.equal(sharedMatDisposed, 0);
+  assert.equal(ownedTexDisposed, 2);
+  assert.equal(sharedTexDisposed, 0);
+  assert.equal(root.children.length, 0);
+});
+
+test('Self-hosted Basis transcoder assets exist in public/basis/', () => {
+  assert.ok(fs.existsSync(path.resolve('public/basis/basis_transcoder.js')));
+  assert.ok(fs.existsSync(path.resolve('public/basis/basis_transcoder.wasm')));
+});

@@ -9,6 +9,7 @@ import {
 } from '../astronomy/groundObserver.ts';
 import { fbm2D, makePerm, makeRandom } from './proceduralTextures.ts';
 import { landmarkGrid, loadLandmarkRelief } from './landmarkRelief.ts';
+import { disposeObject3DTree } from '../core/sceneDisposal.ts';
 import { IrhoudFinds } from './irhoudFinds.ts';
 import { createSavanna } from './irhoudSavanna.ts';
 import { createCoastalCrown } from './coastalVegetation.ts';
@@ -508,6 +509,7 @@ export class EarthLandmarkScene {
   public lastSunAltDeg = 28;
 
   private initialized = false;
+  private generationId = 0;
   private skyMat!: THREE.ShaderMaterial;
   private terrainMat!: THREE.ShaderMaterial;
   private readonly prehistoric = new THREE.Group();
@@ -607,7 +609,9 @@ export class EarthLandmarkScene {
     const dustupsRockCaps: Array<{ mesh: THREE.InstancedMesh; full: number; lite: number }> = [];
     const dustupsFloraCaps: Array<{ mesh: THREE.InstancedMesh; full: number; lite: number }> = [];
 
+    const gen = this.generationId;
     loadLandmarkRelief('dustups', geo, this.terrainMat, sampleDustupsHeightM, sample => {
+      if (gen !== this.generationId) return;
       this.groundHeight = sample;
       for (const fn of dustupsRockGrounders) fn();
       for (const fn of dustupsFloraGrounders) fn();
@@ -747,6 +751,7 @@ export class EarthLandmarkScene {
       envMapIntensity: 0.72,
     })
       .then((group) => {
+        if (gen !== this.generationId) return;
         const inner = group.children[0] ?? group;
         inner.position.set(0, 0, 0);
         inner.scale.set(1, 1, 1);
@@ -874,6 +879,7 @@ export class EarthLandmarkScene {
       envMapIntensity: 0.72,
     })
       .then((group) => {
+        if (gen !== this.generationId) return;
         const inner = group.children[0] ?? group;
         inner.position.set(0, 0, 0);
         inner.scale.set(1, 1, 1);
@@ -1440,6 +1446,7 @@ export class EarthLandmarkScene {
       }
     };
 
+    const gen = this.generationId;
     loadNormalizedGlb('/models/irhoud_flora.glb', {
       targetMaxDim: 1.5,
       groundBase: false,
@@ -1448,6 +1455,7 @@ export class EarthLandmarkScene {
       envMapIntensity: 0.72,
     })
       .then((group) => {
+        if (gen !== this.generationId) return;
         const inner = group.children[0] ?? group;
         inner.position.set(0, 0, 0);
         inner.scale.set(1, 1, 1);
@@ -1505,6 +1513,7 @@ export class EarthLandmarkScene {
       envMapIntensity: 0.78,
     })
       .then((group) => {
+        if (gen !== this.generationId) return;
         // Reset wrapper inner normalization so each variant keeps raw 1:1 metre proportions with root collar at y = 0
         const inner = group.children[0] ?? group;
         inner.position.set(0, 0, 0);
@@ -1573,6 +1582,7 @@ export class EarthLandmarkScene {
       .catch(() => {});
 
     loadLandmarkRelief('irhoud', geo, this.terrainMat, sampleIrhoudHeightM, sample => {
+      if (gen !== this.generationId) return;
       this.groundHeight = sample;
       applyAcaciaGround(sample);
       applyFloraGround(sample);
@@ -1593,7 +1603,28 @@ export class EarthLandmarkScene {
   }
 
   public setShadows(active: boolean): void {
+    if (!this.initialized) return;
     this.sunLight.castShadow = active;
+  }
+
+  public isInitialized(): boolean {
+    return this.initialized;
+  }
+
+  public dispose(): void {
+    if (!this.initialized) return;
+    this.generationId++;
+    this.finds?.release();
+    this.finds = undefined;
+    this.prehistoric.clear();
+    this.excavation.clear();
+    this.animateSavanna = undefined;
+    this.emberLight = undefined;
+    this.emberMat = undefined;
+    this.groundHeight = this.site === 'dustups' ? sampleDustupsHeightM : sampleIrhoudHeightM;
+    disposeObject3DTree(this.group);
+    this.group.visible = false;
+    this.initialized = false;
   }
 
   public setPrehistoric(active: boolean): void {

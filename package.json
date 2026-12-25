@@ -6,20 +6,27 @@
   "scripts": {
     "fetch-assets": "node scripts/fetch-assets.mjs",
     "fetch-cosmos": "node scripts/fetch-cosmos-data.mjs",
+    "optimize:assets": "node scripts/optimize-assets.mjs",
     "dev": "vite --host",
     "dev:quest": "VITE_HTTPS=true vite --host",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
-    "test": "node --experimental-strip-types --test tests/astronomy.test.ts"
+    "test": "node --experimental-strip-types --test tests/astronomy.test.ts tests/performanceFoundation.test.ts"
   },
   "dependencies": {
     "astronomy-engine": "^2.1.19",
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@gltf-transform/core": "^4.5.1",
+    "@gltf-transform/extensions": "^4.5.1",
+    "@gltf-transform/functions": "^4.5.1",
     "@types/node": "^26.6.11",
     "@types/three": "^0.187.0",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "draco3dgltf": "^1.5.9",
+    "meshoptimizer": "^1.3.0",
+    "sharp": "^0.35.6",
     "typescript": "^5.7.2",
     "vite": "^6.2.0"
   }

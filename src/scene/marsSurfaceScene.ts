@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { type LocalEnuFrame, computeLocalEnuFrame } from '../astronomy/groundObserver.ts';
 import { textureCache } from '../core/textureCache.ts';
 import { MARS_ROVER_SITES } from './marsRoverLayer.ts';
+import { disposeObject3DTree } from '../core/sceneDisposal.ts';
 import { loadNormalizedGlb } from './modelLoader.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
@@ -156,6 +157,7 @@ export interface MarsSkyTelemetry {
 export class MarsSurfaceScene {
   public readonly group = new THREE.Group();
   private initialized = false;
+  private generationId = 0;
 
   private atmoMat!: THREE.ShaderMaterial;
   private terrainMat!: THREE.MeshStandardMaterial;
@@ -562,6 +564,7 @@ export class MarsSurfaceScene {
       contactShadow.receiveShadow = false;
     }
 
+    const gen = this.generationId;
     // Lazy-swap official NASA 3D GLB for Perseverance (high-res chassis, rocker-bogie, mast & arm)
     void loadNormalizedGlb('/models/perseverance.glb', {
       targetMaxDim: 3.15,
@@ -571,6 +574,7 @@ export class MarsSurfaceScene {
       envMapIntensity: 1.15,
     })
       .then((glbRover) => {
+        if (gen !== this.generationId) return;
         rover.clear();
         if (contactShadow) rover.add(contactShadow);
         rover.add(glbRover);
@@ -592,6 +596,7 @@ export class MarsSurfaceScene {
       envMapIntensity: 1.25,
     })
       .then((glbHeli) => {
+        if (gen !== this.generationId) return;
         this.heliGroup.clear();
         this.heliGroup.add(glbHeli);
         const blurMat = new THREE.MeshBasicMaterial({
@@ -638,6 +643,20 @@ export class MarsSurfaceScene {
     this.rotorWashPoints.position.set(5.4, marsTerrainHeightM(5.4, -7.2), -7.2);
     this.rotorWashPoints.renderOrder = 3;
     this.group.add(this.rotorWashPoints);
+  }
+
+  public isInitialized(): boolean {
+    return this.initialized;
+  }
+
+  public dispose(): void {
+    if (!this.initialized) return;
+    this.generationId++;
+    this.roverGlbLoaded = false;
+    this.heliGlbLoaded = false;
+    disposeObject3DTree(this.group);
+    this.group.visible = false;
+    this.initialized = false;
   }
 
   public update(

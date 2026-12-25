@@ -421,7 +421,7 @@ export class MarsRoverLayer {
         patchMat.uniforms.uColorMap.value = tex;
       });
 
-      void textureCache.load(site.demUrl, { srgb: false, anisotropy: 2 }, (tex) => {
+      void textureCache.load(site.demUrl, { srgb: false, anisotropy: 2, bypassKtx2: true }, (tex) => {
         patchMat.uniforms.uDemMap.value = tex;
         const img = tex.image as HTMLImageElement | undefined;
         if (img && img.width > 0 && img.height > 0) {

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { getGalacticToSceneMatrix } from '../astronomy/ephemeris.ts';
+import { getSharedKtx2Loader } from '../core/ktx2Loader.ts';
 import { textureCache } from '../core/textureCache.ts';
+import { KTX2_CUBEMAP_MANIFEST } from '../data/ktx2Manifest.ts';
 import { NEBULAE, type NebulaDefinition } from '../data/nebulaeData.ts';
 import { createNebulaPhotoMaterial } from '../shaders/nebulaPhotoShader.ts';
 import { createNebulaMaterial } from '../shaders/nebulaShader.ts';
@@ -107,7 +109,11 @@ export class SkyDome {
         void main() {
           vLocalDir = position;
           vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          gl_Position = vec4(clip.x, clip.y, clip.w * 0.999999, clip.w);
+          #ifdef USE_REVERSED_DEPTH_BUFFER
+            gl_Position = vec4(clip.x, clip.y, 0.0, clip.w);
+          #else
+            gl_Position = vec4(clip.x, clip.y, clip.w * 0.999999, clip.w);
+          #endif
         }
       `,
       fragmentShader: /* glsl */ `
@@ -179,10 +185,8 @@ export class SkyDome {
     }
 
     const basePath = style === 'gaia' ? '/textures/milkyway-gaia/' : '/textures/milkyway-eso/';
-    const loader = new THREE.CubeTextureLoader().setPath(basePath);
-    loader.load(['px.jpg', 'nx.jpg', 'py.jpg', 'ny.jpg', 'pz.jpg', 'nz.jpg'], (cubeTex) => {
+    const applyLoadedCubemap = (cubeTex: THREE.Texture) => {
       cubeTex.colorSpace = THREE.SRGBColorSpace;
-      cubeTex.generateMipmaps = true;
       cubeTex.minFilter = THREE.LinearMipmapLinearFilter;
       cubeTex.magFilter = THREE.LinearFilter;
       if (this.milkyWayStyle === style) {
@@ -192,14 +196,28 @@ export class SkyDome {
             this.cubemaps.delete(k);
           }
         }
-        this.cubemaps.set(style, cubeTex);
+        this.cubemaps.set(style, cubeTex as THREE.CubeTexture);
         this.cubemapMaterial.uniforms.uCubeMap.value = cubeTex;
         this.cubemapReady = true;
         this.syncVisibility();
       } else {
         cubeTex.dispose();
       }
-    });
+    };
+    const loadJpgCubemap = () => {
+      const loader = new THREE.CubeTextureLoader().setPath(basePath);
+      loader.load(['px.jpg', 'nx.jpg', 'py.jpg', 'ny.jpg', 'pz.jpg', 'nz.jpg'], (cubeTex) => {
+        cubeTex.generateMipmaps = true;
+        applyLoadedCubemap(cubeTex);
+      });
+    };
+    const ktx2Url = style === 'gaia' ? '/textures/milkyway-gaia.ktx2' : '/textures/milkyway-eso.ktx2';
+    const ktx2 = getSharedKtx2Loader();
+    if (ktx2 && KTX2_CUBEMAP_MANIFEST.has(ktx2Url)) {
+      ktx2.loadAsync(ktx2Url).then(applyLoadedCubemap).catch(loadJpgCubemap);
+    } else {
+      loadJpgCubemap();
+    }
   }
 
   public setMilkyWayStyle(style: MilkyWayStyle): void {
