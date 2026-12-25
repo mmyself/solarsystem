@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
+import { loadRawGlbTemplate, mergeStaticMeshesByMaterial } from './modelLoader.ts';
 
 export type MotorhomeVariant = 'semi-integrated' | 'alcove' | 'campervan';
 
@@ -211,6 +211,8 @@ export function buildMotorhomeFleet(
 ): THREE.Group {
   const fleet = new THREE.Group();
   fleet.name = 'OstseesonneMotorhomeFleet';
+  const placeholder = new THREE.Group();
+  placeholder.name = 'OstseesonneMotorhomePlaceholder';
 
   const mats = createSharedMaterials(nightWindowMat, solidMaterials);
 
@@ -499,8 +501,100 @@ export function buildMotorhomeFleet(
       }
     }
 
-    fleet.add(rv);
+    placeholder.add(rv);
   }
 
-  return mergeStaticMeshesByMaterial(fleet);
+  const mergedPlaceholder = mergeStaticMeshesByMaterial(placeholder);
+  fleet.add(mergedPlaceholder);
+
+  // Upgrade all 10 vehicles asynchronously to sculpted Blender 5.3.1 GLB models (keeps instant fallback)
+  if (typeof window !== 'undefined') {
+    void loadRawGlbTemplate('/models/gelting_motorhomes.glb', true)
+      .then((raw) => {
+        if (!fleet.parent) return;
+        const semiSrc = raw.getObjectByName('Motorhome_Semi');
+        const alcoveSrc = raw.getObjectByName('Motorhome_Alcove');
+        const vanSrc = raw.getObjectByName('Motorhome_Van');
+        const awningSrc = raw.getObjectByName('Motorhome_AwningSet');
+        const popTopSrc = raw.getObjectByName('Motorhome_PopTop');
+        const srcMap: Record<MotorhomeVariant, THREE.Object3D | undefined> = {
+          'semi-integrated': semiSrc,
+          alcove: alcoveSrc,
+          campervan: vanSrc,
+        };
+        if (!semiSrc && !alcoveSrc && !vanSrc) return;
+
+        const glbFleet = new THREE.Group();
+        const sharedGlassMat = mats.glass;
+        const applyMatSwaps = (
+          obj: THREE.Object3D,
+          bodyMat: THREE.MeshStandardMaterial,
+          accentMat: THREE.MeshStandardMaterial,
+          winLitMat: THREE.Material
+        ) => {
+          obj.traverse((child) => {
+            const m = child as THREE.Mesh;
+            if (!m.isMesh) return;
+            m.castShadow = true;
+            m.receiveShadow = true;
+            m.renderOrder = 2;
+            const swapOne = (mat: THREE.Material): THREE.Material => {
+              if (mat.name === 'MH_Body') return bodyMat;
+              if (mat.name === 'MH_Accent') return accentMat;
+              if (mat.name === 'MH_WindowLit') return winLitMat;
+              return mat;
+            };
+            m.material = Array.isArray(m.material) ? m.material.map(swapOne) : swapOne(m.material);
+          });
+        };
+
+        for (const spot of OSTSEESONNE_MOTORHOMES) {
+          const src = srcMap[spot.variant];
+          if (!src) continue;
+          const spec = variantSpecs[spot.variant];
+          const bodyMat = getCachedMaterial(mats.bodyCache, spot.bodyHex, 0.38, 0.14, solidMaterials);
+          const accentMat = getCachedMaterial(mats.accentCache, spot.accentHex, 0.40, 0.22, solidMaterials);
+          const winLitMat = spot.lit ? mats.nightWindow : sharedGlassMat;
+
+          const rv = new THREE.Group();
+          rv.position.set(spot.u, -3.55, spot.z);
+          rv.rotation.y = spot.yawRad;
+
+          const veh = src.clone(true);
+          applyMatSwaps(veh, bodyMat, accentMat, winLitMat);
+          rv.add(veh);
+
+          if (spot.awningOut && awningSrc) {
+            const aw = awningSrc.clone(true);
+            aw.position.set(spec.w * 0.5, 0, 0.58);
+            applyMatSwaps(aw, bodyMat, accentMat, winLitMat);
+            rv.add(aw);
+          }
+
+          if (spot.variant === 'campervan' && spot.popTop && popTopSrc) {
+            const pt = popTopSrc.clone(true);
+            pt.position.set(0, 2.46, 0.35);
+            applyMatSwaps(pt, bodyMat, accentMat, winLitMat);
+            rv.add(pt);
+          }
+
+          glbFleet.add(rv);
+        }
+
+        const mergedGlb = mergeStaticMeshesByMaterial(glbFleet);
+        fleet.remove(mergedPlaceholder);
+        mergedPlaceholder.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (m.isMesh && m.geometry && !m.geometry.userData.sharedResource) {
+            m.geometry.dispose();
+          }
+        });
+        fleet.add(mergedGlb);
+      })
+      .catch(() => {
+        // Keep synchronous procedural fallback on load failure
+      });
+  }
+
+  return fleet;
 }

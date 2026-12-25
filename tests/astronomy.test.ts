@@ -1504,7 +1504,7 @@ test('Spacecraft fleet catalog (18 probes), L2/Comet/Didymos metadata, and Mars 
     const abs = path.resolve(process.cwd(), 'public', urlPath.slice(1));
     assert.ok(fs.existsSync(abs), `SPACECRAFT_GLB_PATHS[${id}] missing at ${abs}`);
   }
-  for (const extraGlb of ['europa-clipper.glb', 'falshoft_lighthouse.glb', 'gelting_strandkorb.glb']) {
+  for (const extraGlb of ['europa-clipper.glb', 'falshoft_lighthouse.glb', 'gelting_strandkorb.glb', 'gelting_motorhomes.glb']) {
     const abs = path.resolve(process.cwd(), 'public/models', extraGlb);
     assert.ok(fs.existsSync(abs), `Missing Blender GLB ${abs}`);
     const fd = fs.openSync(abs, 'r');

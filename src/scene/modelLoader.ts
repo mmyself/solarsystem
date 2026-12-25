@@ -235,12 +235,13 @@ function ensureBoxUvs(root: THREE.Group): void {
   });
 }
 
-export function loadRawGlbTemplate(url: string): Promise<THREE.Group> {
-  return loadRawTemplate(url);
+export function loadRawGlbTemplate(url: string, skipMerge = false): Promise<THREE.Group> {
+  return loadRawTemplate(url, skipMerge);
 }
 
-function loadRawTemplate(url: string): Promise<THREE.Group> {
-  let pending = templateCache.get(url);
+function loadRawTemplate(url: string, skipMerge = false): Promise<THREE.Group> {
+  const cacheKey = skipMerge ? `${url}#unmerged` : url;
+  let pending = templateCache.get(cacheKey);
   if (!pending) {
     pending = getLoader()
       .loadAsync(url)
@@ -259,11 +260,11 @@ function loadRawTemplate(url: string): Promise<THREE.Group> {
           }
         }
         ensureBoxUvs(scene);
-        const merged = mergeStaticMeshesByMaterial(scene);
-        markSharedSubtree(merged);
-        return merged;
+        const out = skipMerge ? scene : mergeStaticMeshesByMaterial(scene);
+        markSharedSubtree(out);
+        return out;
       });
-    templateCache.set(url, pending);
+    templateCache.set(cacheKey, pending);
   }
   return pending;
 }
