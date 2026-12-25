@@ -57,6 +57,7 @@ import { IRHOUD_FINDS } from './scene/irhoudFinds.ts';
 import { projectDustupsBoundary } from './scene/dustupsBoundary.ts';
 import { InterstellarScene } from './scene/interstellarScene.ts';
 import { MarsSurfaceScene } from './scene/marsSurfaceScene.ts';
+import { MoonSurfaceScene } from './scene/moonSurfaceScene.ts';
 import { GALACTIC_LANDMARKS, type GalacticLandmarkId } from './scene/milkyWay3D.ts';
 import { SkyDome } from './scene/skyDome.ts';
 import { SolarSystemScene } from './scene/solarSystemScene.ts';
@@ -176,10 +177,11 @@ const approachMapNode = createSwappableTextureNode(approachPlaceholder);
 const approachMixU = uniform(0);
 const precompiledGroundSites = new Set<string>();
 const GROUND_IDLE_EVICT_MS = 20_000;
-const groundLastActiveMs: Record<'dustups' | 'irhoud' | 'mars', number> = {
+const groundLastActiveMs: Record<'dustups' | 'irhoud' | 'mars' | 'moon', number> = {
   dustups: 0,
   irhoud: 0,
   mars: 0,
+  moon: 0,
 };
 const approachMaterial = new MeshBasicNodeMaterial({
   depthTest: false,
@@ -195,6 +197,7 @@ const approachMaterial = new MeshBasicNodeMaterial({
 }
 const approachQuad = new QuadMesh(approachMaterial);
 const marsSurfaceScene = new MarsSurfaceScene(renderer);
+const moonSurfaceScene = new MoonSurfaceScene(renderer);
 const dustupsScene = new EarthLandmarkScene('dustups');
 const ranchOverlay = document.getElementById('ranchOverlay')!;
 const ranchPath = document.getElementById('ranchPath')!;
@@ -208,6 +211,7 @@ scene.add(
   dustupsScene.group,
   irhoudScene.group,
   marsSurfaceScene.group,
+  moonSurfaceScene.group,
   interstellarScene.root,
   warpStreaks.group
 );
@@ -851,6 +855,20 @@ const hud = new Hud({
     journeyCtrl.stop();
     cameraCtrl.landOnMarsRover(8.5);
   },
+  onLandMoonSite: (siteId) => {
+    journeyCtrl.stop();
+    moonSurfaceScene.setSite(siteId);
+    cameraCtrl.landOnMoonSite(siteId, 7.5);
+  },
+  onLaunchFromMoon: () => {
+    journeyCtrl.stop();
+    cameraCtrl.launchFromMoonToOrbit(5.5);
+  },
+  onSelectMoonSurfaceSite: (siteId) => {
+    journeyCtrl.stop();
+    moonSurfaceScene.setSite(siteId);
+    cameraCtrl.setMoonSurfaceSite(siteId);
+  },
   onLandDustups: () => {
     journeyCtrl.stop();
     const hoppingFromEarthSite =
@@ -1291,7 +1309,7 @@ const xrManager: XRManager = new XRManager(
     },
     onGroundSiteChange: (site) => {
       irhoudScene.finds?.release();
-      xrGroundSite = site;
+      xrGroundSite = site === 'moon' ? 'none' : site;
       if (site === 'gelting') {
         shiftToGeltingDaySky();
       } else if (site === 'mars') {
@@ -1440,6 +1458,7 @@ window.addEventListener('keydown', (e) => {
   } else if (e.code === 'Escape') {
     if (cameraCtrl.groundMode === 'standing' || cameraCtrl.groundMode === 'landing') {
       if (cameraCtrl.groundSite === 'mars') cameraCtrl.launchFromMarsToOrbit(6.5);
+      else if (cameraCtrl.groundSite === 'moon') cameraCtrl.launchFromMoonToOrbit(5.5);
       else if (cameraCtrl.groundSite === 'dustups' || cameraCtrl.groundSite === 'irhoud') {
         cameraCtrl.launchFromEarthSiteToOrbit(cameraCtrl.groundSite, 14.0);
       } else cameraCtrl.launchFromGeltingDikeToOrbit(26.0);
@@ -1490,6 +1509,8 @@ const camGalPos = new THREE.Vector3();
 const skyParallaxGal = new THREE.Vector3();
 const drawBufSize = new THREE.Vector2();
 const tmpSunFromMars = new THREE.Vector3();
+const tmpSunFromMoon = new THREE.Vector3();
+const tmpEarthFromMoon = new THREE.Vector3();
 const handoffVeilEl = document.getElementById('handoffVeil') as HTMLElement | null;
 let uiTimer = 0;
 let shadowTimer = 0;
@@ -1614,12 +1635,16 @@ renderer.setAnimationLoop(() => {
     (cameraCtrl.groundSite === 'gelting' ||
       cameraCtrl.groundSite === 'dustups' ||
       cameraCtrl.groundSite === 'irhoud' ||
-      cameraCtrl.groundSite === 'mars') &&
+      cameraCtrl.groundSite === 'mars' ||
+      cameraCtrl.groundSite === 'moon') &&
     !cameraCtrl.isGeltingDroneHighAlt();
 
   if (domain === 'solar-system') {
     if (standingOnGround) {
-      solarScene.updateHostBodyOnly(cameraCtrl.groundSite === 'mars' ? 'mars' : 'earth', simDate);
+      solarScene.updateHostBodyOnly(
+        cameraCtrl.groundSite === 'mars' ? 'mars' : cameraCtrl.groundSite === 'moon' ? 'moon' : 'earth',
+        simDate
+      );
     } else {
       const focusedForOrigin = xrManager.inXr && xrManager.navMode === 'hologram' ? null : cameraCtrl.focusedId;
       solarScene.update(
@@ -1644,6 +1669,7 @@ renderer.setAnimationLoop(() => {
   const domainBeforeCtrl = domain;
   const earthBody = solarScene.bodyById.get('earth');
   const marsBody = solarScene.bodyById.get('mars');
+  const moonBody = solarScene.bodyById.get('moon');
 
   if (xrManager.inXr) {
     xrManager.update(dt);
@@ -1664,6 +1690,10 @@ renderer.setAnimationLoop(() => {
       } else if (cameraCtrl.groundSite === 'mars') {
         marsSurfaceScene.ensureInitialized();
         groundLastActiveMs.mars = nowPrewarmMs;
+      } else if (cameraCtrl.groundSite === 'moon') {
+        moonSurfaceScene.setSite(cameraCtrl.getMoonSurfaceSite());
+        moonSurfaceScene.ensureInitialized();
+        groundLastActiveMs.moon = nowPrewarmMs;
       }
     }
   }
@@ -1686,6 +1716,7 @@ renderer.setAnimationLoop(() => {
     : cameraCtrl.groundSite === 'mars'
       ? cameraCtrl.groundMix
       : 0;
+  const moonMix = !xrManager.inXr && cameraCtrl.groundSite === 'moon' ? cameraCtrl.groundMix : 0;
 
   const approachAltKm =
     domain === 'solar-system' && !xrManager.inXr ? cameraCtrl.getGeltingApproachAltitudeKm() : null;
@@ -1788,7 +1819,8 @@ renderer.setAnimationLoop(() => {
   const showDustups = domain === 'solar-system' && Boolean(earthBody) && dustupsMix > 0.0005;
   const showIrhoud = domain === 'solar-system' && Boolean(earthBody) && irhoudMix > 0.0005;
   const showMars = domain === 'solar-system' && Boolean(marsBody) && marsMix > 0.0005;
-  const showGround = showGelting || showDustups || showIrhoud || showMars;
+  const showMoon = domain === 'solar-system' && Boolean(moonBody) && moonMix > 0.0005;
+  const showGround = showGelting || showDustups || showIrhoud || showMars || showMoon;
   const nowResidencyMs = performance.now();
   if (
     showDustups ||
@@ -1815,6 +1847,12 @@ renderer.setAnimationLoop(() => {
   } else if (marsSurfaceScene.isInitialized() && nowResidencyMs - groundLastActiveMs.mars > GROUND_IDLE_EVICT_MS) {
     marsSurfaceScene.dispose();
     precompiledGroundSites.delete('mars');
+  }
+  if (showMoon || (cameraCtrl.groundMode === 'landing' && cameraCtrl.groundSite === 'moon')) {
+    groundLastActiveMs.moon = nowResidencyMs;
+  } else if (moonSurfaceScene.isInitialized() && nowResidencyMs - groundLastActiveMs.moon > GROUND_IDLE_EVICT_MS) {
+    moonSurfaceScene.dispose();
+    precompiledGroundSites.delete('moon');
   }
 
   const boundary = domain === 'solar-system' && !xrManager.inXr && earthBody &&
@@ -1894,6 +1932,24 @@ renderer.setAnimationLoop(() => {
     marsSurfaceScene.group.visible = false;
   }
 
+  let moonSky = null;
+  if (showMoon && moonBody) {
+    tmpSunFromMoon.set(-moonBody.worldPos.x, -moonBody.worldPos.y, -moonBody.worldPos.z);
+    if (tmpSunFromMoon.lengthSq() < 1e-8) tmpSunFromMoon.set(1, 0, 0);
+    tmpSunFromMoon.normalize();
+    if (earthBody) {
+      tmpEarthFromMoon.subVectors(earthBody.worldPos, moonBody.worldPos);
+      if (tmpEarthFromMoon.lengthSq() < 1e-8) tmpEarthFromMoon.set(0, 0, -1);
+      else tmpEarthFromMoon.normalize();
+    } else {
+      tmpEarthFromMoon.set(0, 0.36, -0.93).normalize();
+    }
+    moonSurfaceScene.setSite(cameraCtrl.getMoonSurfaceSite());
+    moonSky = moonSurfaceScene.update(elapsed, moonBody.mesh.quaternion, tmpSunFromMoon, tmpEarthFromMoon, moonMix);
+  } else {
+    moonSurfaceScene.group.visible = false;
+  }
+
   if (xrManager.inXr) {
     if (xrGroundSite === 'gelting' && geltingSky) {
       xrManager.syncGroundEnuFrame(geltingSky.enu.basisQuat);
@@ -1956,11 +2012,13 @@ renderer.setAnimationLoop(() => {
       domain === 'solar-system'
         ? cameraCtrl.groundSite === 'mars'
           ? 1.0 - marsSurfaceScene.getStarDimFactor() * marsMix
-          : cameraCtrl.groundSite === 'dustups'
-            ? 1.0 - dustupsScene.getStarDimFactor() * dustupsMix
-            : cameraCtrl.groundSite === 'irhoud'
-              ? 1.0 - irhoudScene.getStarDimFactor() * irhoudMix
-              : 1.0 - geltingDikeScene.getStarDimFactor() * geltingMix
+          : cameraCtrl.groundSite === 'moon'
+            ? 1.0 - moonSurfaceScene.getStarDimFactor() * moonMix
+            : cameraCtrl.groundSite === 'dustups'
+              ? 1.0 - dustupsScene.getStarDimFactor() * dustupsMix
+              : cameraCtrl.groundSite === 'irhoud'
+                ? 1.0 - irhoudScene.getStarDimFactor() * irhoudMix
+                : 1.0 - geltingDikeScene.getStarDimFactor() * geltingMix
         : 1.0;
     skyDome.setGroundScintillation(elapsed, domain === 'solar-system' ? geltingMix : 0);
     skyDome.setTransitionOptics({
@@ -2011,17 +2069,20 @@ renderer.setAnimationLoop(() => {
     const groundSunAlt =
       cameraCtrl.groundSite === 'mars'
         ? marsSurfaceScene.lastSunAltDeg
-        : cameraCtrl.groundSite === 'dustups'
-          ? dustupsScene.lastSunAltDeg
-          : cameraCtrl.groundSite === 'irhoud'
-            ? irhoudScene.lastSunAltDeg
-            : geltingDikeScene.lastSunAltDeg;
+        : cameraCtrl.groundSite === 'moon'
+          ? moonSurfaceScene.lastSunAltDeg
+          : cameraCtrl.groundSite === 'dustups'
+            ? dustupsScene.lastSunAltDeg
+            : cameraCtrl.groundSite === 'irhoud'
+              ? irhoudScene.lastSunAltDeg
+              : geltingDikeScene.lastSunAltDeg;
     hud.updateGroundTelemetry(
       cameraCtrl.getGroundTelemetry(),
       groundSunAlt,
       simDate,
       geltingDikeScene.forecast.mode,
-      geltingDikeScene.forecast.label
+      geltingDikeScene.forecast.label,
+      moonSky?.siteId
     );
   }
 

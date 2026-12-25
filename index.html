@@ -108,6 +108,7 @@
             <button id="dustupsLandBtn" class="dike-action-btn earth-site-btn" type="button" title="In der texanischen Wüste bei Shaun Overtons DUSTUPS Ranch (Eagle Mountains) landen">🏜️ DUSTUPS · TX</button>
             <button id="irhoudLandBtn" class="dike-action-btn earth-site-btn" type="button" title="Auf dem Höhlenhügel Jebel Irhoud (Marokko, ältester Homo sapiens) landen">⛰️ Jebel Irhoud</button>
           </div>
+          <button id="moonLandBtn" class="dike-action-btn" type="button" title="1:1 auf dem Mond landen (Apollo 11 · Tranquility Base, Apollo 15, Apollo 17 &amp; Artemis III)">🌕 Mond · Apollo 11</button>
           <div id="journeyStagesDrawer" class="journey-stages-drawer hidden">
             <div class="journey-preset-row" role="group" aria-label="Reise-Umfang">
               <button id="journeyPresetCompact" class="preset-pill active" type="button">Kompakt (19)</button>
@@ -396,6 +397,26 @@
           <button id="marsSunsetBtn" title="Blauer Mars-Sonnenuntergang">🌅 Mars-Abend</button>
           <button id="marsLaunchBtn" class="dike-launch-btn" title="Zurück in den Mars-Orbit starten">🚀 Mars-Orbit</button>
         </div>
+      </div>
+    </section>
+
+    <section id="moonSurfacePanel" class="glass-panel hidden" aria-label="Mond-Landeplätze 1:1 Ansicht">
+      <div class="iss-head">
+        <div class="iss-title">
+          <span class="moon-dot"></span>
+          <strong id="moonSiteTitle">Apollo 11 · Tranquility Base</strong>
+          <span id="moonSiteCoords" class="moon-badge">0,67° N · 23,47° O</span>
+        </div>
+        <div id="moonTelemetry" class="iss-telemetry">Blick: N 0° · Höhe +7° · Mondtag</div>
+        <div class="iss-actions">
+          <button id="moonLaunchBtn" class="dike-launch-btn" type="button" title="Zurück in den Mond-Orbit starten">🚀 Mond-Orbit</button>
+        </div>
+      </div>
+      <div class="dike-primary-bar moon-sites-bar" role="group" aria-label="Mond-Landeplätze">
+        <button class="moon-site-pill active" data-moon-site="apollo-11" type="button" title="Mare Tranquillitatis · LM-5 „Eagle“ (1969)">Apollo 11</button>
+        <button class="moon-site-pill" data-moon-site="apollo-15" type="button" title="Palus Putredinis · LM-10 „Falcon“ + LRV-1 (1971)">Apollo 15</button>
+        <button class="moon-site-pill" data-moon-site="apollo-17" type="button" title="Taurus-Littrow · LM-12 „Challenger“ + LRV-3 (1972)">Apollo 17</button>
+        <button class="moon-site-pill" data-moon-site="artemis-3" type="button" title="Shackleton-Kraterrand · Südpol (Streiflicht)">Südpol (Artemis)</button>
       </div>
     </section>
 

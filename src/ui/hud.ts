@@ -33,6 +33,7 @@ import { INTERSTELLAR_LANDMARKS, type InterstellarScene } from '../scene/interst
 import { LUNAR_LANDING_SITES, type LunarLandingSite } from '../scene/lunarSitesLayer.ts';
 import { latLonToSphereLocal } from '../scene/earthTileMath.ts';
 import type { MarsSkyTelemetry } from '../scene/marsSurfaceScene.ts';
+import { MOON_SURFACE_SITES, type MoonSurfaceSiteId } from '../scene/moonSurfaceScene.ts';
 import {
   GALACTIC_LANDMARKS,
   type GalacticLandmarkId,
@@ -116,6 +117,9 @@ export interface HudCallbacks {
   onLaunchFromMars: () => void;
   onMarsDayMode: () => void;
   onMarsSunsetMode: () => void;
+  onLandMoonSite: (siteId: MoonSurfaceSiteId) => void;
+  onLaunchFromMoon: () => void;
+  onSelectMoonSurfaceSite: (siteId: MoonSurfaceSiteId) => void;
   onLandDustups: () => void;
   onLandIrhoud: () => void;
   onIrhoudView: (face: boolean) => void;
@@ -300,6 +304,17 @@ export class Hud {
   private readonly marsDayBtn = document.getElementById('marsDayBtn') as HTMLButtonElement;
   private readonly marsSunsetBtn = document.getElementById('marsSunsetBtn') as HTMLButtonElement;
   private readonly marsLaunchBtn = document.getElementById('marsLaunchBtn') as HTMLButtonElement;
+
+  private readonly moonLandBtn = document.getElementById('moonLandBtn') as HTMLButtonElement;
+  private readonly moonSurfacePanel = document.getElementById('moonSurfacePanel')!;
+  private readonly moonSiteTitle = document.getElementById('moonSiteTitle')!;
+  private readonly moonSiteCoords = document.getElementById('moonSiteCoords')!;
+  private readonly moonTelemetry = document.getElementById('moonTelemetry')!;
+  private readonly moonLaunchBtn = document.getElementById('moonLaunchBtn') as HTMLButtonElement;
+  private readonly moonSiteBtns = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('#moonSurfacePanel .moon-site-pill')
+  );
+  private activeMoonSurfaceSite: MoonSurfaceSiteId = 'apollo-11';
 
   private readonly dustupsLandBtn = document.getElementById('dustupsLandBtn') as HTMLButtonElement;
   private readonly irhoudLandBtn = document.getElementById('irhoudLandBtn') as HTMLButtonElement;
@@ -519,6 +534,11 @@ export class Hud {
       if (this.currentSelection.type === 'body' && this.currentSelection.id === 'mars') {
         if (this.groundSite === 'mars' && this.groundMode !== 'none') this.callbacks.onLaunchFromMars();
         else this.callbacks.onLandMarsRover();
+        return;
+      }
+      if (this.currentSelection.type === 'body' && this.currentSelection.id === 'moon') {
+        if (this.groundSite === 'moon' && this.groundMode !== 'none') this.callbacks.onLaunchFromMoon();
+        else this.callbacks.onLandMoonSite(this.activeMoonSurfaceSite);
         return;
       }
       this.callbacks.onFlyToSelection(this.currentSelection);
@@ -786,6 +806,23 @@ export class Hud {
     });
     this.marsLaunchBtn.addEventListener('click', () => this.callbacks.onLaunchFromMars());
 
+    this.moonLandBtn.addEventListener('click', () => {
+      if (this.groundSite === 'moon' && (this.groundMode === 'standing' || this.groundMode === 'landing')) {
+        this.callbacks.onLaunchFromMoon();
+      } else {
+        this.callbacks.onLandMoonSite(this.activeMoonSurfaceSite);
+      }
+    });
+    this.moonLaunchBtn.addEventListener('click', () => this.callbacks.onLaunchFromMoon());
+    for (const btn of this.moonSiteBtns) {
+      btn.addEventListener('click', () => {
+        const sid = btn.dataset.moonSite as MoonSurfaceSiteId | undefined;
+        if (!sid || !MOON_SURFACE_SITES[sid]) return;
+        this.syncMoonSurfaceSiteUi(sid);
+        this.callbacks.onSelectMoonSurfaceSite(sid);
+      });
+    }
+
     // Close open submenu drawers cleanly when interacting with the 3D scene outside HUD docks
     window.addEventListener('pointerdown', (e) => {
       const target = e.target as HTMLElement | null;
@@ -1026,11 +1063,13 @@ export class Hud {
       this.issOrbitPanel.classList.add('hidden');
       this.geltingDikePanel.classList.add('hidden');
       this.marsSurfacePanel.classList.add('hidden');
+      this.moonSurfacePanel.classList.add('hidden');
       this.earthSitePanel.classList.add('hidden');
       return;
     }
     const standingGelting = this.groundMode === 'standing' && this.groundSite === 'gelting';
     const standingMars = this.groundMode === 'standing' && this.groundSite === 'mars';
+    const standingMoon = this.groundMode === 'standing' && this.groundSite === 'moon';
     const standingEarthSite =
       this.groundMode === 'standing' && (this.groundSite === 'dustups' || this.groundSite === 'irhoud');
     const showIss =
@@ -1040,6 +1079,7 @@ export class Hud {
 
     this.geltingDikePanel.classList.toggle('hidden', !standingGelting);
     this.marsSurfacePanel.classList.toggle('hidden', !standingMars);
+    this.moonSurfacePanel.classList.toggle('hidden', !standingMoon);
     this.earthSitePanel.classList.toggle('hidden', !standingEarthSite);
     this.issOrbitPanel.classList.toggle('hidden', !showIss);
     this.dock.classList.toggle('hidden', !showDock);
@@ -1789,6 +1829,12 @@ export class Hud {
           ? 'Zurück in Mars-Orbit →'
           : '🤖 Bei Perseverance landen →';
       this.infoActionBtn.classList.remove('hidden');
+    } else if (sel.id === 'moon') {
+      this.infoActionBtn.textContent =
+        this.groundSite === 'moon' && this.groundMode !== 'none'
+          ? 'Zurück in Mond-Orbit →'
+          : '🌕 Auf dem Mond landen (1:1) →';
+      this.infoActionBtn.classList.remove('hidden');
     } else {
       this.infoActionBtn.classList.add('hidden');
     }
@@ -1823,6 +1869,11 @@ export class Hud {
     const onIrhoud = site === 'irhoud' && (mode === 'standing' || mode === 'landing');
     this.irhoudLandBtn.textContent = onIrhoud ? '🚀 In den Orbit' : '⛰️ Jebel Irhoud';
     this.irhoudLandBtn.classList.toggle('airborne', onIrhoud);
+
+    const onMoon = site === 'moon' && (mode === 'standing' || mode === 'landing');
+    this.moonLandBtn.textContent = onMoon ? '🚀 Mond-Orbit' : '🌕 Mond · Apollo 11';
+    this.moonLandBtn.classList.toggle('airborne', onMoon);
+    if (onMoon) this.syncMoonSurfaceSiteUi(this.activeMoonSurfaceSite);
     document.getElementById('irhoudViews')!.classList.toggle('hidden', site !== 'irhoud');
     if (mode !== 'standing' || site !== 'irhoud') {
       this.irhoudObjects.classList.add('hidden');
@@ -1862,20 +1913,47 @@ export class Hud {
         mode === 'standing'
           ? site === 'mars'
             ? 'Ziehen = Im Jezero-Krater umschauen · Scrollen = Zoom · Esc = Start in den Mars-Orbit'
-            : 'Ziehen = Umschauen · WASD/Pfeile = Gehen · F oder Alt+Scroll = Drohnen-Zoom · Esc = Start in den Orbit'
+            : site === 'moon'
+              ? 'Ziehen = Umschauen · WASD/Pfeile = Mondspaziergang · Scrollen = Zoom · Esc = Mond-Orbit'
+              : 'Ziehen = Umschauen · WASD/Pfeile = Gehen · F oder Alt+Scroll = Drohnen-Zoom · Esc = Start in den Orbit'
           : this.earthOrbitActive
             ? 'Ziehen = in Kuppel umschauen · Scrollen = Flughöhe (weit heraus = verlassen) · Esc = ISS-Orbit verlassen'
             : 'Ziehen = drehen · Scrollen = zoomen · Klick auf Planet/Nebel/Stern = Fokus · Doppelklick Erde = ISS-Orbit · Esc = Übersicht';
     }
   }
 
-  public updateGroundTelemetry(tel: GroundTelemetry, sunAltDeg: number, simDate: Date, weather: WeatherMode, weatherText: string): void {
+  private syncMoonSurfaceSiteUi(siteId: MoonSurfaceSiteId): void {
+    this.activeMoonSurfaceSite = siteId;
+    const cfg = MOON_SURFACE_SITES[siteId];
+    this.moonSiteTitle.textContent = cfg.title;
+    this.moonSiteCoords.textContent = cfg.coordsBadge;
+    for (const btn of this.moonSiteBtns) {
+      btn.classList.toggle('active', btn.dataset.moonSite === siteId);
+    }
+  }
+
+  public updateGroundTelemetry(
+    tel: GroundTelemetry,
+    sunAltDeg: number,
+    simDate: Date,
+    weather: WeatherMode,
+    weatherText: string,
+    moonSiteId?: MoonSurfaceSiteId
+  ): void {
     if (this.groundMode !== 'standing') return;
     const comp = formatCompassDirDe(tel.azDeg);
     const elSign = tel.elDeg >= 0 ? '+' : '';
     if (tel.site === 'mars') {
       const mSky = sunAltDeg < 11 ? 'Blauer Mars-Abend' : 'Butterscotch-Himmel (Sol)';
       this.marsTelemetry.textContent = `Blick: ${comp} ${Math.round(tel.azDeg)}° · Höhe ${elSign}${Math.round(tel.elDeg)}° · ${mSky}`;
+      return;
+    }
+    if (tel.site === 'moon') {
+      if (moonSiteId && moonSiteId !== this.activeMoonSurfaceSite) {
+        this.syncMoonSurfaceSiteUi(moonSiteId);
+      }
+      const lightLabel = sunAltDeg < 8 ? 'Polar-Streiflicht' : 'Mondtag';
+      this.moonTelemetry.textContent = `Blick: ${comp} ${Math.round(tel.azDeg)}° · Höhe ${elSign}${Math.round(tel.elDeg)}° · ${lightLabel} (${sunAltDeg.toFixed(1).replace('.', ',')}°)`;
       return;
     }
     if (tel.site === 'dustups' || tel.site === 'irhoud') {
@@ -2279,7 +2357,8 @@ export class Hud {
         (this.groundMode === 'standing' &&
           (this.groundSite === 'gelting' ||
             this.groundSite === 'dustups' ||
-            this.groundSite === 'irhoud')))
+            this.groundSite === 'irhoud' ||
+            this.groundSite === 'moon')))
     ) {
       for (const el of this.solarPinEls.values()) this.hidePin(el);
       for (const el of this.lunarSitePinEls.values()) this.hidePin(el);

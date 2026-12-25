@@ -3414,7 +3414,7 @@ test('Cloud-free Bing Aerial tiles, low-altitude atmosphere fade & flash-free Ge
   // 4. Gelting landing Phase 2 -> Phase 3 does not spike #handoffVeil with a pale white flash
   const ctrlSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/controls/cameraController.ts'), 'utf8');
   const geltingLandingMatch = ctrlSrc.match(
-    /if \(gt\.dir === 'land'\) \{\s*if \(!isMars\) \{[\s\S]*?onGroundStateChange\('standing', gt\.site\);/
+    /if \(gt\.dir === 'land'\) \{\s*if \(!(?:isMars|isOrbitalSite)\) \{[\s\S]*?onGroundStateChange\('standing', gt\.site\);/
   );
   assert.ok(geltingLandingMatch, 'Missing Gelting landing branch');
   assert.ok(
@@ -4055,4 +4055,40 @@ test('DUSTUPS Eagle Mountains rocks & Chihuahuan Desert flora GLBs are compact a
   assert.ok(src.includes("loadNormalizedGlb('/models/dustups_rocks.glb'"));
   assert.ok(src.includes("loadNormalizedGlb('/models/dustups_flora.glb'"));
   assert.ok(src.includes("loadRawGlbTemplate('/models/dustups_camp.glb'"));
+});
+
+test('Apollo 11/15/17 & Artemis III lunar landing GLB and terrain helpers are valid', async () => {
+  const glbPath = path.resolve(process.cwd(), 'public/models/apollo_landing.glb');
+  assert.ok(fs.existsSync(glbPath), 'Missing public/models/apollo_landing.glb');
+  const glbBuf = fs.readFileSync(glbPath);
+  assert.ok(glbBuf.byteLength > 20_000 && glbBuf.byteLength < 600_000, `Unexpected apollo_landing GLB size: ${glbBuf.byteLength}`);
+  assert.equal(glbBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const glbText = glbBuf.toString('latin1');
+  for (const name of ['Apollo_LM', 'Apollo_Flag', 'Apollo_LRV', 'Apollo_Experiments']) {
+    assert.ok(glbText.includes(name), `Missing ${name} in apollo_landing.glb`);
+  }
+
+  const { MOON_SURFACE_SITE_ORDER, MOON_SURFACE_SITES, clampMoonWalk, moonTerrainHeightM } = await import(
+    '../src/scene/moonSurfaceScene.ts'
+  );
+  assert.equal(MOON_SURFACE_SITE_ORDER.length, 4);
+  for (const siteId of MOON_SURFACE_SITE_ORDER) {
+    assert.ok(MOON_SURFACE_SITES[siteId], `Missing site config for ${siteId}`);
+    const h0 = moonTerrainHeightM(0, 0, siteId);
+    const hLm = moonTerrainHeightM(0, -11.5, siteId);
+    assert.ok(Number.isFinite(h0) && Number.isFinite(hLm), `Non-finite terrain height for ${siteId}`);
+    // Walking straight into the LM at (0, -11.5) must be clamped outside the descent-stage clearance radius
+    const clamped = clampMoonWalk(0, -11.5, siteId);
+    const distFromLm = Math.hypot(clamped.x, clamped.z + 11.5);
+    assert.ok(distFromLm >= 5.19, `Expected LM exclusion >= 5.19 m for ${siteId}, got ${distFromLm.toFixed(3)}`);
+  }
+  // Apollo 15 Mons Hadley Delta & Apollo 17 Taurus-Littrow Massifs must rise steeply in the distance
+  assert.ok(
+    moonTerrainHeightM(500, -1500, 'apollo-15') > 100 || moonTerrainHeightM(-1200, -1400, 'apollo-15') > 100,
+    'Expected Apollo 15 Hadley mountain relief > 100 m'
+  );
+  assert.ok(
+    moonTerrainHeightM(0, -1600, 'apollo-17') > 100 || moonTerrainHeightM(-1200, -1300, 'apollo-17') > 100,
+    'Expected Apollo 17 Taurus-Littrow massif relief > 100 m'
+  );
 });

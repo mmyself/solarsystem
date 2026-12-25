@@ -1130,9 +1130,10 @@ export class SolarSystemScene {
     this.setVrLabelsVisible(inXr);
   }
 
-  public updateHostBodyOnly(bodyId: 'earth' | 'mars', simDate: Date): void {
+  public updateHostBodyOnly(bodyId: 'earth' | 'mars' | 'moon', simDate: Date): void {
     this.lastSimDate = simDate;
     this.lastEphemerisMs = -Infinity;
+    if (bodyId === 'moon') return;
     const b = this.bodyById.get(bodyId);
     if (!b || !b.planetDef) return;
     const ms = simDate.getTime();

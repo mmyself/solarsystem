@@ -1403,7 +1403,6 @@ input[type="range"]::-webkit-slider-thumb {
   text-overflow: ellipsis;
 }
 
-#marsSurfacePanel,
 #ranchOverlay, #ranchOverlay svg {
   position: fixed;
   inset: 0;
@@ -1468,13 +1467,15 @@ input[type="range"]::-webkit-slider-thumb {
 #siteJournal nav { display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
 #siteJournal a { color: #9fd5ef; }
 
+#marsSurfacePanel,
+#moonSurfacePanel,
 #earthSitePanel {
   position: fixed;
   bottom: 30px;
   left: calc(50% + var(--bottom-shift));
   transform: translateX(-50%);
   z-index: 25;
-  width: min(760px, var(--bottom-max-w));
+  width: min(860px, var(--bottom-max-w));
   max-width: var(--bottom-max-w);
   padding: 10px 14px;
   display: flex;
@@ -1519,6 +1520,31 @@ input[type="range"]::-webkit-slider-thumb {
   border: 1px solid rgba(255, 142, 90, 0.42);
   color: #ffd3bd;
   font-variant-numeric: tabular-nums;
+}
+
+.moon-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #dce3f0;
+  box-shadow: 0 0 8px #dce3f0;
+}
+
+.moon-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: rgba(210, 222, 240, 0.14);
+  border: 1px solid rgba(210, 222, 240, 0.42);
+  color: #edf2fa;
+  font-variant-numeric: tabular-nums;
+}
+
+#moonSurfacePanel .moon-sites-bar button.active {
+  border-color: rgba(255, 214, 128, 0.85);
+  background: rgba(255, 210, 118, 0.22);
+  color: #fff6df;
 }
 
 .planet-pin.constellation-pin {
@@ -1591,6 +1617,7 @@ input[type="range"]::-webkit-slider-thumb {
   #geltingDikePanel,
   #issOrbitPanel,
   #marsSurfacePanel,
+  #moonSurfacePanel,
   #earthSitePanel {
     left: 50%;
     max-width: calc(100vw - 20px);
@@ -1633,6 +1660,7 @@ body.cinema-mode #hint,
 body.cinema-mode #issOrbitPanel,
 body.cinema-mode #geltingDikePanel,
 body.cinema-mode #marsSurfacePanel,
+body.cinema-mode #moonSurfacePanel,
 body.cinema-mode #earthSitePanel,
 body.cinema-mode #pins-layer {
   opacity: 0 !important;
