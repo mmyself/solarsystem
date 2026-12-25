@@ -1,12 +1,13 @@
 import * as THREE from 'three';
+import { loadNormalizedGlb } from './modelLoader.ts';
 import { fbm2D, makePerm, makeRandom } from './proceduralTextures.ts';
 
 // Relative arrangement after the MPI EVA in-situ photograph, not survey coordinates.
 export const IRHOUD_FINDS = [
-  { name: 'Irhoud 10 · Schädeldach', note: 'Die Schädeldecke lag zerdrückt im Sediment. Hier siehst du die Bruchstücke in angenäherter Wölbung.', x: -3.12, z: -.48, lift: .024 },
-  { name: 'Irhoud 11 · Unterkiefer', note: 'Der fast vollständige Unterkiefer eines Erwachsenen ist kräftig gebaut. Besonders gut erhalten sind die Zähne.', x: -3.44, z: -.18, lift: .025 },
-  { name: 'Irhoud 13 · Oberschenkel', note: 'Ein Teil des Oberschenkelknochens lag hinter dem Schädeldach an der Rückwand.', x: -4.16, z: -.55, lift: .018 },
-  { name: 'Levallois-Spitze', note: 'Abschlag aus Feuerstein. Der Kern wurde vorbereitet, um die Form der Spitze zu bestimmen. Beispiel für die Werkzeugtechnik der Fundschicht.', x: -3.05, z: .62, lift: .009 },
+  { name: 'Irhoud 10 · Schädeldach', note: 'Die Schädeldecke lag zerdrückt im Sediment. Hier siehst du die Bruchstücke in angenäherter Wölbung (Blender-Rekonstruktion nach MPI-EVA).', x: -3.12, z: -.48, lift: .028 },
+  { name: 'Irhoud 11 · Unterkiefer', note: 'Fast vollständiger Unterkiefer eines Erwachsenen (~315.000 Jahre) mit gut erhaltenen Zähnen. 3D-Scan: CC-BY 4.0 Adrian Evans / MPI-EVA CT.', x: -3.44, z: -.18, lift: .035 },
+  { name: 'Irhoud 13 · Oberschenkel', note: 'Teil eines menschlichen Oberschenkelknochens (Diaphyse mit Linea aspera), hinter dem Schädeldach an der Rückwand gefunden (Blender-Rekonstruktion).', x: -4.16, z: -.55, lift: .020 },
+  { name: 'Levallois-Kern', note: 'Vorbereiteter Feuersteinkern der Levallois-Technik zur gezielten Abschlag-Herstellung. 3D-Scan: CC-BY 4.0 Dr. C. S. Hoggard / Univ. Southampton.', x: -3.05, z: .62, lift: .028 },
 ] as const;
 
 export function sedimentTop(level: number, row: number): number {
@@ -159,6 +160,55 @@ export class IrhoudFinds {
       this.group.add(anchor);
       return anchor;
     });
+
+    // Progressively swap synchronous fallbacks with real Zenodo CC-BY-4.0 scans + Blender-sculpted finds
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      const meshNames = ['Find0_Irhoud10', 'Find1_Irhoud11', 'Find2_Irhoud13', 'Find3_Levallois'];
+      loadNormalizedGlb('/models/irhoud_finds.glb', {
+        targetMaxDim: 0.24,
+        groundBase: false,
+        castShadow: true,
+        receiveShadow: true,
+        envMapIntensity: 0.85,
+      })
+        .then((group) => {
+          const inner = group.children[0] ?? group;
+          inner.position.set(0, 0, 0);
+          inner.scale.set(1, 1, 1);
+          inner.updateMatrixWorld(true);
+          meshNames.forEach((mName, idx) => {
+            const matched: THREE.Mesh[] = [];
+            inner.traverse((obj) => {
+              const mesh = obj as THREE.Mesh;
+              if (mesh.isMesh && ((mesh.name || '').startsWith(mName) || (mesh.parent?.name || '').startsWith(mName))) {
+                matched.push(mesh);
+              }
+            });
+            if (!matched.length) return;
+            const modelGroup = this.models[idx];
+            while (modelGroup.children.length > 0) modelGroup.remove(modelGroup.children[0]);
+            for (const src of matched) {
+              const geo = src.geometry.clone();
+              geo.applyMatrix4(src.matrixWorld);
+              const mat = Array.isArray(src.material) ? src.material[0] : src.material;
+              if (mat && 'isMeshStandardMaterial' in mat) {
+                const std = mat as THREE.MeshStandardMaterial;
+                std.transparent = false;
+                std.alphaTest = 0;
+                std.depthWrite = true;
+                std.side = THREE.DoubleSide;
+                std.needsUpdate = true;
+              }
+              const hiMesh = new THREE.Mesh(geo, mat);
+              hiMesh.name = src.name || mName;
+              hiMesh.castShadow = true;
+              hiMesh.receiveShadow = true;
+              modelGroup.add(hiMesh);
+            }
+          });
+        })
+        .catch(() => {});
+    }
   }
 
   get selection() { return this.held; }

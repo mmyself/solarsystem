@@ -1405,7 +1405,7 @@ export class Hud {
     this.showIrhoudFind(-1);
     if (active) {
       this.irhoudCaption.classList.remove('hidden');
-      this.irhoudCaption.textContent = 'Rekonstruktion · Am Hang wechseln Gazellen zwischen Grasen und Wachehalten. Ihre Knochen sind die häufigsten Tierfunde in der Höhle. Über ihnen nutzen Vögel den Aufwind.';
+      this.irhoudCaption.textContent = 'Rekonstruktion (~315.000 Jahre) · Unten in der Savanne ziehen Gazellen, Zebras, Gnus und Strauße zwischen den Akazien. Wo die Geier dicht kreisen, liegt Beute – erste Spuren von Ursache und Wirkung. Mit W/↑ kannst du noch näher an die Felskante treten.';
     }
   }
 

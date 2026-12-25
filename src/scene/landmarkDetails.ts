@@ -77,7 +77,12 @@ export function plantCactus(group: THREE.Group, height: Height): void {
   }
 }
 
-export function addDryScrub(group: THREE.Group, height: Height, plantings?: THREE.Vector3[]) {
+export function addDryScrub(
+  group: THREE.Group,
+  height: Height,
+  plantings?: THREE.Vector3[],
+  skipBushes = false
+) {
   const rnd = makeRandom(plantings ? 951 : 241);
   const stone = batch(group, new THREE.IcosahedronGeometry(1, 1), 4600,
     weatherStone(new THREE.MeshStandardMaterial({ roughness: 1, color: 0xfff8ed })));
@@ -102,7 +107,7 @@ export function addDryScrub(group: THREE.Group, height: Height, plantings?: THRE
     const x = eye + Math.sin(a) * r, z = Math.cos(a) * r;
     if (plantings ? Math.hypot(x - 38, z + 26) < 9 : x < 6 && Math.abs(z) < 10) continue;
     const y = height(x, z);
-    if (i < (plantings ? 460 : 110)) {
+    if (!skipBushes && i < (plantings ? 460 : 110)) {
       const h = .13 + rnd() ** 2 * .56;
       for (let j = 0; j < 7; j++) {
         const yaw = j * 2.4, tilt = .3 + rnd();

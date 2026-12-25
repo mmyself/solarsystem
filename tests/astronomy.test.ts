@@ -43,7 +43,7 @@ import {
 import { dustupsBoundary, projectDustupsBoundary } from '../src/scene/dustupsBoundary.ts';
 import { reliefHeight } from '../src/scene/landmarkRelief.ts';
 import { IrhoudFinds } from '../src/scene/irhoudFinds.ts';
-import { createSavanna } from '../src/scene/irhoudSavanna.ts';
+import { createSavanna, savannaHeading } from '../src/scene/irhoudSavanna.ts';
 import {
   FALLBACK_ISS_ELEMENTS,
   computeIssState,
@@ -3657,6 +3657,24 @@ test('Savanna herds move with the terrain, retaining valid instance data across 
   herd.getMatrixAt(0, start);
   assert.ok(Math.abs(moved.elements[13] - start.elements[13] - 8) < .0001);
   assert.ok(herd.instanceMatrix.array.every(Number.isFinite));
+  const faunaNames = scene.children.map((c) => c.name);
+  assert.ok(faunaNames.includes('IrhoudPleistoceneFauna'), 'Missing Pleistocene megafauna InstancedMesh');
+  assert.ok(faunaNames.includes('IrhoudVultureKettle'), 'Missing vulture kettle InstancedMesh');
+  const mega = scene.children.find((c) => c.name === 'IrhoudPleistoceneFauna') as THREE.InstancedMesh;
+  assert.ok(mega.count > 100 && mega.instanceMatrix.array.every(Number.isFinite));
+
+  // Verify exact forward heading alignment across 8 compass directions (local +X -> (vx, 0, vz))
+  for (let i = 0; i < 8; i++) {
+    const theta = (i / 8) * Math.PI * 2;
+    const vx = Math.cos(theta) * 3.2;
+    const vz = Math.sin(theta) * 3.2;
+    const yaw = savannaHeading(vx, vz);
+    const fwd = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+    const target = new THREE.Vector3(vx, 0, vz).normalize();
+    assert.ok(fwd.distanceTo(target) < 1e-6, `Heading mismatch for angle ${theta}: fwd=${fwd.toArray()} target=${target.toArray()}`);
+  }
+  const landmarkSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/earthLandmarkScene.ts'), 'utf8');
+  assert.ok(landmarkSrc.includes('streamE') && landmarkSrc.includes('waterMask'), 'Missing Pleistocene savanna stream/watering hole shader');
 });
 
 test('Earth lift keeps a local view at takeoff, dissolves continuously and ends north-up', () => {
@@ -3766,7 +3784,7 @@ test('DUSTUPS Ranch (West Texas) & Jebel Irhoud (Morocco): coordinates, local so
   assert.ok(terraceY > 38 && plainY < 6 && terraceY - plainY > 34, `Unexpected Irhoud relief: terrace=${terraceY}, plain=${plainY}`);
   assert.ok(farPlainY < 6, `Unexpected far Irhoud savanna height: ${farPlainY}`);
   const cIrh = clampIrhoudWalk(80, 90);
-  assert.ok(cIrh.eastM <= 15.5 && Math.abs(cIrh.southM) <= 26);
+  assert.ok(cIrh.eastM <= 26.5 && cIrh.eastM > 20 && Math.abs(cIrh.southM) <= 26);
 
   const landmarkSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/earthLandmarkScene.ts'), 'utf8');
   const irhoudStart = landmarkSrc.indexOf('private buildIrhoudLandscape()');
@@ -3938,4 +3956,74 @@ test('Smooth orbital arc orientation, hover precompilation & overland landmark d
   assert.ok(mainSrc.includes('precompiledGroundSites'));
   assert.ok(mainSrc.includes('renderer.compile('));
   assert.ok(mainSrc.includes('landmarkApproachEyeMeters'));
+});
+
+test('Blender-crafted Umbrella Acacia GLB exists, is compact glTF binary, and is wired into Jebel Irhoud', () => {
+  const glbPath = path.resolve(process.cwd(), 'public/models/acacia_umbrella.glb');
+  assert.ok(fs.existsSync(glbPath), 'Missing public/models/acacia_umbrella.glb');
+  const buf = fs.readFileSync(glbPath);
+  assert.ok(buf.byteLength > 20_000 && buf.byteLength < 2_000_000, `Unexpected GLB size: ${buf.byteLength} bytes`);
+  assert.equal(buf.subarray(0, 4).toString('ascii'), 'glTF', 'GLB header magic must be glTF');
+  const glbText = buf.toString('latin1');
+  for (const variant of ['AcaciaV0', 'AcaciaV1', 'AcaciaV2']) {
+    assert.ok(glbText.includes(variant), `Missing variant ${variant} in acacia_umbrella.glb`);
+  }
+
+  const src = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/earthLandmarkScene.ts'), 'utf8');
+  assert.ok(src.includes("loadNormalizedGlb('/models/acacia_umbrella.glb'"), 'earthLandmarkScene must load acacia GLB');
+  assert.ok(src.includes('AcaciaV${vi}_TrunkInst') && src.includes('AcaciaV${vi}_FoliageInst'), 'earthLandmarkScene must instance all 3 acacia variants');
+  assert.ok(src.includes('new THREE.InstancedMesh(tGeo'), 'earthLandmarkScene must use GPU InstancedMesh for acacias');
+});
+
+test('Jebel Irhoud finds (Zenodo CC-BY-4.0 + Blender) and native Moroccan flora GLBs are compact and wired', () => {
+  const findsPath = path.resolve(process.cwd(), 'public/models/irhoud_finds.glb');
+  assert.ok(fs.existsSync(findsPath), 'Missing public/models/irhoud_finds.glb');
+  const findsBuf = fs.readFileSync(findsPath);
+  assert.ok(findsBuf.byteLength > 50_000 && findsBuf.byteLength < 2_200_000, `Unexpected finds GLB size: ${findsBuf.byteLength}`);
+  assert.equal(findsBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const findsText = findsBuf.toString('latin1');
+  for (const name of ['Find0_Irhoud10', 'Find1_Irhoud11', 'Find2_Irhoud13', 'Find3_Levallois']) {
+    assert.ok(findsText.includes(name), `Missing ${name} in irhoud_finds.glb`);
+  }
+
+  const floraPath = path.resolve(process.cwd(), 'public/models/irhoud_flora.glb');
+  assert.ok(fs.existsSync(floraPath), 'Missing public/models/irhoud_flora.glb');
+  const floraBuf = fs.readFileSync(floraPath);
+  assert.ok(floraBuf.byteLength > 20_000 && floraBuf.byteLength < 1_500_000, `Unexpected flora GLB size: ${floraBuf.byteLength}`);
+  assert.equal(floraBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const floraText = floraBuf.toString('latin1');
+  for (const name of ['Flora_Chamaerops', 'Flora_Ziziphus', 'Flora_Stipa']) {
+    assert.ok(floraText.includes(name), `Missing ${name} in irhoud_flora.glb`);
+  }
+
+  const findsSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/irhoudFinds.ts'), 'utf8');
+  assert.ok(findsSrc.includes("loadNormalizedGlb('/models/irhoud_finds.glb'"));
+  const landmarkSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/earthLandmarkScene.ts'), 'utf8');
+  assert.ok(landmarkSrc.includes("loadNormalizedGlb('/models/irhoud_flora.glb'"));
+});
+
+test('DUSTUPS Eagle Mountains rocks & Chihuahuan Desert flora GLBs are compact and wired', () => {
+  const rocksPath = path.resolve(process.cwd(), 'public/models/dustups_rocks.glb');
+  assert.ok(fs.existsSync(rocksPath), 'Missing public/models/dustups_rocks.glb');
+  const rocksBuf = fs.readFileSync(rocksPath);
+  assert.ok(rocksBuf.byteLength > 20_000 && rocksBuf.byteLength < 1_300_000, `Unexpected dustups_rocks GLB size: ${rocksBuf.byteLength}`);
+  assert.equal(rocksBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const rocksText = rocksBuf.toString('latin1');
+  for (const name of ['Rock_Slab', 'Rock_Rhyolite', 'Rock_Caliche']) {
+    assert.ok(rocksText.includes(name), `Missing ${name} in dustups_rocks.glb`);
+  }
+
+  const floraPath = path.resolve(process.cwd(), 'public/models/dustups_flora.glb');
+  assert.ok(fs.existsSync(floraPath), 'Missing public/models/dustups_flora.glb');
+  const floraBuf = fs.readFileSync(floraPath);
+  assert.ok(floraBuf.byteLength > 20_000 && floraBuf.byteLength < 1_600_000, `Unexpected dustups_flora GLB size: ${floraBuf.byteLength}`);
+  assert.equal(floraBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const floraText = floraBuf.toString('latin1');
+  for (const name of ['Dust_Creosote', 'Dust_Yucca', 'Dust_Agave', 'Dust_Opuntia', 'Dust_Ocotillo', 'Dust_Mesquite']) {
+    assert.ok(floraText.includes(name), `Missing ${name} in dustups_flora.glb`);
+  }
+
+  const src = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/earthLandmarkScene.ts'), 'utf8');
+  assert.ok(src.includes("loadNormalizedGlb('/models/dustups_rocks.glb'"));
+  assert.ok(src.includes("loadNormalizedGlb('/models/dustups_flora.glb'"));
 });

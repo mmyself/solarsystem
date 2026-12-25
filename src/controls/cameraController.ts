@@ -2872,12 +2872,12 @@ export class CameraController {
   public lookAcrossIrhoud(face: boolean, prehistoric = false): void {
     if (this.groundSite !== 'irhoud' || this.groundMode !== 'standing') return;
     if (this.isGeltingDroneActive()) this.toggleGeltingDroneMode();
-    const east = face ? .65 : 12.2;
+    const east = face ? .65 : (prehistoric ? 23.0 : 12.2);
     const south = face && prehistoric ? -4 : 0;
     this.groundStandCoastTarget.set(east, sampleIrhoudHeightM(east, south), south);
     const delta = THREE.MathUtils.degToRad(face ? 272 : 96) - this.groundAzCur;
     this.groundAzRad = this.groundAzCur + Math.atan2(Math.sin(delta), Math.cos(delta));
-    this.groundElRad = THREE.MathUtils.degToRad(face ? -14 : -10);
+    this.groundElRad = THREE.MathUtils.degToRad(face ? -14 : (prehistoric ? -14 : -10));
   }
 
   public getGeltingApproachAltitudeKm(): number | null {
