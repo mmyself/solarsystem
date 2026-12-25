@@ -1,9 +1,29 @@
 import * as THREE from 'three';
-import { MeshBasicNodeMaterial } from 'three/webgpu';
-import { Discard, Fn, If, clamp, dot, float, max, mix, normalize, positionLocal, pow, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
+import { MeshBasicNodeMaterial, SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  clamp,
+  dot,
+  float,
+  instancedBufferAttribute,
+  max,
+  mix,
+  normalize,
+  positionLocal,
+  pow,
+  smoothstep,
+  texture as tslTexture,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import type { AppRenderer } from '../core/rendererTypes.ts';
 import { getRendererMaxAnisotropy } from '../core/rendererTypes.ts';
-import { attachUniforms } from '../shaders/tslHelpers.ts';
+import { attachUniforms, createInstancedSpriteCloud } from '../shaders/tslHelpers.ts';
 import { type LocalEnuFrame, computeLocalEnuFrame } from '../astronomy/groundObserver.ts';
 import { textureCache } from '../core/textureCache.ts';
 import { MARS_ROVER_SITES } from './marsRoverLayer.ts';
@@ -167,7 +187,8 @@ export class MarsSurfaceScene {
   private atmoMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
   private terrainMat!: THREE.MeshStandardMaterial;
   private rockMat!: THREE.MeshStandardMaterial;
-  private dustMat!: THREE.PointsMaterial;
+  private dustOpacityUniform = uniform(0.35);
+  private dustMat!: SpriteNodeMaterial;
   private sunSprite!: THREE.Sprite;
   private phobosMesh!: THREE.Mesh;
   private phobosMat!: THREE.MeshStandardMaterial;
@@ -183,8 +204,8 @@ export class MarsSurfaceScene {
   private heliRotorBot!: THREE.Mesh;
   private roverGlbLoaded = false;
   private heliGlbLoaded = false;
-  private rotorWashPoints!: THREE.Points;
-  private dustPoints!: THREE.Points;
+  private rotorWashPoints!: THREE.Sprite;
+  private dustPoints!: THREE.Sprite;
 
   private readonly renderer: AppRenderer;
   private skyDimFactor = 0.0;
@@ -368,7 +389,7 @@ export class MarsSurfaceScene {
     // 4. Detailed 1:1 Scale Perseverance Rover (~8.5 m ahead of observer) + Ingenuity Helicopter
     this.buildPerseveranceAndIngenuity();
 
-    // 5. Drifting Red Dust Motes in Crater Air
+    // 5. Drifting Red Dust Motes in Crater Air (WebGPU instanced SpriteNodeMaterial)
     const dustCount = 260;
     const dPos = new Float32Array(dustCount * 3);
     for (let i = 0; i < dustCount; i++) {
@@ -376,23 +397,26 @@ export class MarsSurfaceScene {
       dPos[i * 3 + 1] = 0.2 + rnd() * 7.5;
       dPos[i * 3 + 2] = (rnd() - 0.5) * 44;
     }
-    const dGeo = new THREE.BufferGeometry();
-    dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
-    this.dustMat = new THREE.PointsMaterial({
-      size: 0.08,
-      map: createSoftGlowTex(),
-      color: 0xf4b082,
+    const glowTex = createSoftGlowTex();
+    const dPosAttr = new THREE.InstancedBufferAttribute(dPos, 3);
+    this.dustOpacityUniform = uniform(0.35);
+    this.dustMat = new SpriteNodeMaterial({
       transparent: true,
-      opacity: 0.35,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this.dustPoints = new THREE.Points(dGeo, this.dustMat);
+    this.dustMat.sizeAttenuation = true;
+    this.dustMat.positionNode = instancedBufferAttribute(dPosAttr, 'vec3') as any;
+    this.dustMat.scaleNode = vec2(float(0.08), float(0.08));
+    const dustSample = tslTexture(glowTex, uv());
+    this.dustMat.colorNode = vec3(0.957, 0.690, 0.510).mul(dustSample.rgb);
+    this.dustMat.opacityNode = dustSample.a.mul(this.dustOpacityUniform);
+    this.dustPoints = createInstancedSpriteCloud(dustCount, this.dustMat);
+    this.dustPoints.frustumCulled = false;
     this.dustPoints.renderOrder = 4;
     this.group.add(this.dustPoints);
 
     // 6. Sun & Phobos in the Martian Sky
-    const glowTex = createSoftGlowTex();
     this.sunSprite = new THREE.Sprite(
       new THREE.SpriteMaterial({
         map: glowTex,
@@ -613,7 +637,7 @@ export class MarsSurfaceScene {
       })
       .catch(() => {});
 
-    // Swirling regolith dust kick-up ring under hovering Ingenuity
+    // Swirling regolith dust kick-up ring under hovering Ingenuity (WebGPU instanced SpriteNodeMaterial)
     const rwCount = 48;
     const rwPos = new Float32Array(rwCount * 3);
     for (let i = 0; i < rwCount; i++) {
@@ -623,19 +647,20 @@ export class MarsSurfaceScene {
       rwPos[i * 3 + 1] = 0.08 + ((i * 7) % 10) * 0.055;
       rwPos[i * 3 + 2] = Math.sin(a) * rad;
     }
-    const rwGeo = new THREE.BufferGeometry();
-    rwGeo.setAttribute('position', new THREE.BufferAttribute(rwPos, 3));
-    this.rotorWashPoints = new THREE.Points(
-      rwGeo,
-      new THREE.PointsMaterial({
-        size: 0.26,
-        map: createSoftGlowTex(),
-        color: 0xe6a67c,
-        transparent: true,
-        opacity: 0.32,
-        depthWrite: false,
-      })
-    );
+    const rwPosAttr = new THREE.InstancedBufferAttribute(rwPos, 3);
+    const rwTex = createSoftGlowTex();
+    const rwMat = new SpriteNodeMaterial({
+      transparent: true,
+      depthWrite: false,
+    });
+    rwMat.sizeAttenuation = true;
+    rwMat.positionNode = instancedBufferAttribute(rwPosAttr, 'vec3') as any;
+    rwMat.scaleNode = vec2(float(0.26), float(0.26));
+    const rwSample = tslTexture(rwTex, uv());
+    rwMat.colorNode = vec3(0.902, 0.651, 0.486).mul(rwSample.rgb);
+    rwMat.opacityNode = rwSample.a.mul(0.32);
+    this.rotorWashPoints = createInstancedSpriteCloud(rwCount, rwMat);
+    this.rotorWashPoints.frustumCulled = false;
     this.rotorWashPoints.position.set(5.4, marsTerrainHeightM(5.4, -7.2), -7.2);
     this.rotorWashPoints.renderOrder = 3;
     this.group.add(this.rotorWashPoints);
@@ -697,7 +722,7 @@ export class MarsSurfaceScene {
     this.atmoMat.uniforms.uSunDirLocal.value.copy(this.tmpSunLocal);
     this.atmoMat.uniforms.uOpacity.value = groundMix;
 
-    this.dustMat.opacity = groundMix * 0.35;
+    this.dustOpacityUniform.value = groundMix * 0.35;
 
     this.sunSprite.position.copy(this.tmpSunLocal).multiplyScalar(2750);
     (this.sunSprite.material as THREE.SpriteMaterial).opacity = groundMix * 0.92;

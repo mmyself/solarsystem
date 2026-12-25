@@ -102,8 +102,7 @@ let cinemaMode = false;
 let currentFps = 0;
 
 function getTargetPixelRatio(): number {
-  const cap = qualityPreset === 'quest' ? 1.15 : qualityPreset === 'high' ? 1.75 : 1.5;
-  return Math.min(window.devicePixelRatio, cap);
+  return Math.min(window.devicePixelRatio, qualityPreset === 'quest' ? 1.15 : qualityPreset === 'high' ? 2.0 : 1.75);
 }
 
 let renderPipeline: RenderPipeline | null = null;
@@ -1654,10 +1653,18 @@ renderer.setAnimationLoop(() => {
     journeyCtrl.update(dt);
     // Prewarm destination 1:1 scene during Phase 1 descent so handoff has zero shader/texture stall
     if (cameraCtrl.groundMode === 'landing') {
+      const nowPrewarmMs = performance.now();
       if (cameraCtrl.groundSite === 'gelting') geltingDikeScene.ensureInitialized(qualityPreset === 'quest');
-      else if (cameraCtrl.groundSite === 'dustups') dustupsScene.ensureInitialized();
-      else if (cameraCtrl.groundSite === 'irhoud') irhoudScene.ensureInitialized();
-      else if (cameraCtrl.groundSite === 'mars') marsSurfaceScene.ensureInitialized();
+      else if (cameraCtrl.groundSite === 'dustups') {
+        dustupsScene.ensureInitialized();
+        groundLastActiveMs.dustups = nowPrewarmMs;
+      } else if (cameraCtrl.groundSite === 'irhoud') {
+        irhoudScene.ensureInitialized();
+        groundLastActiveMs.irhoud = nowPrewarmMs;
+      } else if (cameraCtrl.groundSite === 'mars') {
+        marsSurfaceScene.ensureInitialized();
+        groundLastActiveMs.mars = nowPrewarmMs;
+      }
     }
   }
 
@@ -1783,19 +1790,27 @@ renderer.setAnimationLoop(() => {
   const showMars = domain === 'solar-system' && Boolean(marsBody) && marsMix > 0.0005;
   const showGround = showGelting || showDustups || showIrhoud || showMars;
   const nowResidencyMs = performance.now();
-  if (showDustups || landmarkDissolveSite === 'dustups' || (hoveringForPreload && cameraCtrl.groundSite === 'dustups')) {
+  if (
+    showDustups ||
+    landmarkDissolveSite === 'dustups' ||
+    (cameraCtrl.groundMode === 'landing' && cameraCtrl.groundSite === 'dustups')
+  ) {
     groundLastActiveMs.dustups = nowResidencyMs;
   } else if (dustupsScene.isInitialized() && nowResidencyMs - groundLastActiveMs.dustups > GROUND_IDLE_EVICT_MS) {
     dustupsScene.dispose();
     precompiledGroundSites.delete('dustups');
   }
-  if (showIrhoud || landmarkDissolveSite === 'irhoud' || (hoveringForPreload && cameraCtrl.groundSite === 'irhoud')) {
+  if (
+    showIrhoud ||
+    landmarkDissolveSite === 'irhoud' ||
+    (cameraCtrl.groundMode === 'landing' && cameraCtrl.groundSite === 'irhoud')
+  ) {
     groundLastActiveMs.irhoud = nowResidencyMs;
   } else if (irhoudScene.isInitialized() && nowResidencyMs - groundLastActiveMs.irhoud > GROUND_IDLE_EVICT_MS) {
     irhoudScene.dispose();
     precompiledGroundSites.delete('irhoud');
   }
-  if (showMars) {
+  if (showMars || (cameraCtrl.groundMode === 'landing' && cameraCtrl.groundSite === 'mars')) {
     groundLastActiveMs.mars = nowResidencyMs;
   } else if (marsSurfaceScene.isInitialized() && nowResidencyMs - groundLastActiveMs.mars > GROUND_IDLE_EVICT_MS) {
     marsSurfaceScene.dispose();

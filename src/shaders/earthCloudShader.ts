@@ -8,6 +8,7 @@ import {
   cameraPosition,
   clamp,
   cos,
+  cross,
   dot,
   exp,
   float,
@@ -15,6 +16,7 @@ import {
   length,
   max,
   mix,
+  modelWorldMatrix,
   normalWorld,
   normalize,
   positionLocal,
@@ -107,7 +109,14 @@ export function createEarthCloudMaterial(cloudsMap: THREE.Texture) {
       Discard();
     });
 
-    const reliefStep = clamp(vec2(L.x, L.y).mul(0.0022), vec2(-0.0045), vec2(0.0045));
+    // True Sun-directional 3D self-shadowing relief in the local East/North tangent frame
+    const worldNorth = normalize(modelWorldMatrix.mul(vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+    const rawT = cross(worldNorth, N);
+    const tLen2 = dot(rawT, rawT);
+    const T = select(tLen2.greaterThan(1e-6), normalize(rawT), normalize(cross(vec3(1.0, 0.0, 0.0), N)));
+    const B = normalize(cross(N, T));
+    const sunTangent = vec2(dot(L, T), dot(L, B));
+    const reliefStep = clamp(sunTangent.mul(0.0022), vec2(-0.0045), vec2(0.0045));
     const tRelief = uCloudsMap.sample(vec2(fract(primaryUv.x.add(reliefStep.x)), clamp(primaryUv.y.add(reliefStep.y), 0.002, 0.998)));
     const reliefSample = tRelief.r.mul(tRelief.a);
     const sunSlope = clamp(cMain.sub(reliefSample).mul(1.65).add(detail.sub(0.5).mul(0.36)), -0.45, 0.45);

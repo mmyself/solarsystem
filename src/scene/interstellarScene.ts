@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { SpriteNodeMaterial } from 'three/webgpu';
+import { float, instancedBufferAttribute, texture as tslTexture, uv, vec2 } from 'three/tsl';
 import { getGalacticToSceneMatrix } from '../astronomy/ephemeris.ts';
 import { PC_LY, type Vec3D, vec3d } from '../core/coordinates.ts';
 import { textureCache } from '../core/textureCache.ts';
@@ -596,22 +598,21 @@ export class InterstellarScene {
           starCol[i * 3 + 2] = c.b;
         }
 
-        const starGeo = new THREE.BufferGeometry();
-        starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-        starGeo.setAttribute('color', new THREE.BufferAttribute(starCol, 3));
-        const internalStars = new THREE.Points(
-          starGeo,
-          new THREE.PointsMaterial({
-            size: visualSize * 0.020,
-            map: starDotTex,
-            vertexColors: true,
-            transparent: true,
-            opacity: 0.72,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending,
-            sizeAttenuation: true,
-          })
-        );
+        const posAttr = new THREE.InstancedBufferAttribute(starPos, 3);
+        const colAttr = new THREE.InstancedBufferAttribute(starCol, 3);
+        const starMat = new SpriteNodeMaterial({
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        });
+        starMat.sizeAttenuation = true;
+        starMat.positionNode = instancedBufferAttribute(posAttr, 'vec3') as any;
+        starMat.scaleNode = vec2(float(visualSize * 0.020), float(visualSize * 0.020));
+        const starTexSample = tslTexture(starDotTex, uv());
+        starMat.colorNode = (instancedBufferAttribute(colAttr, 'vec3') as any).mul(starTexSample.rgb);
+        starMat.opacityNode = starTexSample.a.mul(0.72);
+        const internalStars = createInstancedSpriteCloud(starCount, starMat);
+        internalStars.frustumCulled = false;
         internalStars.renderOrder = 12;
         group.add(internalStars);
       }

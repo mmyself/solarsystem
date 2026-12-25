@@ -1498,11 +1498,20 @@ test('Spacecraft fleet catalog (18 probes), L2/Comet/Didymos metadata, and Mars 
     assert.equal(hdr.toString('ascii'), 'glTF', `Invalid GLB header in ${file}`);
   }
   const glbKeys = Object.entries(SPACECRAFT_GLB_PATHS);
-  assert.equal(glbKeys.length, 10);
+  assert.equal(glbKeys.length, 11);
   for (const [id, urlPath] of glbKeys) {
     assert.ok(typeof urlPath === 'string' && urlPath.startsWith('/models/'));
     const abs = path.resolve(process.cwd(), 'public', urlPath.slice(1));
     assert.ok(fs.existsSync(abs), `SPACECRAFT_GLB_PATHS[${id}] missing at ${abs}`);
+  }
+  for (const extraGlb of ['europa-clipper.glb', 'falshoft_lighthouse.glb', 'gelting_strandkorb.glb']) {
+    const abs = path.resolve(process.cwd(), 'public/models', extraGlb);
+    assert.ok(fs.existsSync(abs), `Missing Blender GLB ${abs}`);
+    const fd = fs.openSync(abs, 'r');
+    const hdr = Buffer.alloc(4);
+    fs.readSync(fd, hdr, 0, 4, 0);
+    fs.closeSync(fd);
+    assert.equal(hdr.toString('ascii'), 'glTF', `Invalid GLB header in ${extraGlb}`);
   }
   assert.ok(fs.existsSync(path.resolve(process.cwd(), 'public/draco/draco_decoder.wasm')));
 

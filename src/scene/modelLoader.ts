@@ -17,6 +17,7 @@ export const SPACECRAFT_GLB_PATHS: Partial<Record<string, string>> = {
   'new-horizons': '/models/new-horizons.glb',
   'voyager-1': '/models/voyager.glb',
   'voyager-2': '/models/voyager.glb',
+  'europa-clipper': '/models/europa-clipper.glb',
 };
 
 const GLB_STRIP_NODE_PATTERNS: Partial<Record<string, RegExp>> = {
@@ -232,6 +233,10 @@ function ensureBoxUvs(root: THREE.Group): void {
     }
     g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   });
+}
+
+export function loadRawGlbTemplate(url: string): Promise<THREE.Group> {
+  return loadRawTemplate(url);
 }
 
 function loadRawTemplate(url: string): Promise<THREE.Group> {

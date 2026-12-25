@@ -231,6 +231,9 @@ const BLENDER_HERO_GLBS = new Set([
   'irhoud_flora.glb',
   'dustups_rocks.glb',
   'dustups_flora.glb',
+  'europa-clipper.glb',
+  'falshoft_lighthouse.glb',
+  'gelting_strandkorb.glb',
 ]);
 
 function collectGlbSignature(doc) {

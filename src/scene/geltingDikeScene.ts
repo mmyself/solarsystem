@@ -51,7 +51,7 @@ import { createBalticGeometry, createBalticSea } from '../shaders/balticSea.ts';
 import { createPondWater } from '../shaders/geltingPond.ts';
 import { coastalSunlight, createAuroraLightTsl, createCoastalUniforms, createGeltingSky, type CoastalUniforms } from '../shaders/geltingSky.ts';
 import { buildMotorhomeFleet } from './motorhomeModels.ts';
-import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
+import { loadRawGlbTemplate, mergeStaticMeshesByMaterial } from './modelLoader.ts';
 import {
   CAMPGROUND_ENTRY,
   OSTSEESONNE_PLATZ_162_LOCAL,
@@ -1737,6 +1737,7 @@ interface ApproachMatEntry {
 
 export function setApproachFalshoftOpacity(group: THREE.Group, alpha: number): void {
   const a = THREE.MathUtils.clamp(alpha, 0, 1);
+  group.userData.lastApproachAlpha = a;
   const entries = group.userData.approachMatEntries as ApproachMatEntry[] | undefined;
   if (!entries) return;
   for (const entry of entries) {
@@ -1991,12 +1992,21 @@ export function createApproachFalshoftLighthouseGroup(
   lh.add(eaveBand, roofCone, eaveRail, finialBase, finialBall, finialSpire);
 
   // Batch the ironwork before adding vertex-coloured foliage. Both views use this same silhouette.
-  const tower = mergeStaticMeshesByMaterial(lh);
-  tower.userData.approachMatEntries = approachMats.map<ApproachMatEntry>((mat) => ({
-    mat,
-    baseOpacity: mat.opacity,
-    baseTransparent: mat.transparent,
-  }));
+  const towerShell = mergeStaticMeshesByMaterial(lh);
+  const root = new THREE.Group();
+  root.add(towerShell);
+  const treeMatEntry: ApproachMatEntry = {
+    mat: lhTreeMat,
+    baseOpacity: lhTreeMat.opacity,
+    baseTransparent: lhTreeMat.transparent,
+  };
+  root.userData.approachMatEntries = [
+    ...approachMats.map<ApproachMatEntry>((mat) => ({
+      mat,
+      baseOpacity: mat.opacity,
+      baseTransparent: mat.transparent,
+    })),
+  ];
   const treeGeo = createCoastalCrown(3.4, 28).geometry;
   for (const [tx, tz, sx, sy] of [
     [-6.8, -4.5, 1.35, 1.15],
@@ -2013,16 +2023,62 @@ export function createApproachFalshoftLighthouseGroup(
     crown.rotation.y = tx;
     crown.scale.set(sx, sy, sx * 0.92);
     crown.renderOrder = 2;
-    tower.add(crown);
+    root.add(crown);
   }
 
   if (forOrbitalApproach) {
-    tower.traverse((c) => {
+    root.traverse((c) => {
       if (c instanceof THREE.Mesh) c.renderOrder = 25;
     });
   }
 
-  return tower;
+  // Upgrade to the Blender 5.3.1 sculpted Falshöft GLB asynchronously while keeping procedural fallback instant
+  if (typeof window !== 'undefined') {
+    void loadRawGlbTemplate('/models/falshoft_lighthouse.glb')
+      .then((raw) => {
+        const glb = raw.clone(true);
+        const glbMatEntries: ApproachMatEntry[] = [treeMatEntry];
+        glb.traverse((obj) => {
+          const m = obj as THREE.Mesh;
+          if (!m.isMesh) return;
+          m.castShadow = !forOrbitalApproach;
+          m.receiveShadow = !forOrbitalApproach;
+          m.renderOrder = forOrbitalApproach ? 25 : 2;
+          const srcMats = Array.isArray(m.material) ? m.material : [m.material];
+          const clonedMats = srcMats.map((sm) => {
+            const cm = (sm as THREE.MeshStandardMaterial).clone();
+            if (forOrbitalApproach && cm.isMeshStandardMaterial) {
+              cm.emissive.copy(cm.color).multiplyScalar(0.24);
+            }
+            const isGlass = cm.name.includes('Glass') || cm.transparent;
+            if (isGlass) {
+              cm.transparent = true;
+              cm.opacity = Math.min(cm.opacity, 0.44);
+              cm.depthWrite = false;
+            }
+            glbMatEntries.push({
+              mat: cm,
+              baseOpacity: cm.opacity,
+              baseTransparent: cm.transparent,
+            });
+            return cm;
+          });
+          m.material = Array.isArray(m.material) ? clonedMats : clonedMats[0];
+        });
+        towerShell.visible = false;
+        root.remove(towerShell);
+        root.add(glb);
+        root.userData.approachMatEntries = glbMatEntries;
+        if (typeof root.userData.lastApproachAlpha === 'number') {
+          setApproachFalshoftOpacity(root, root.userData.lastApproachAlpha);
+        }
+      })
+      .catch(() => {
+        // Keep synchronous procedural lighthouse fallback on load failure
+      });
+  }
+
+  return root;
 }
 
 export class GeltingDikeScene {
@@ -6668,11 +6724,13 @@ export class GeltingDikeScene {
     const skArmGeo = new THREE.BoxGeometry(0.12, 0.05, 0.48);
     const skFootGeo = new THREE.BoxGeometry(0.42, 0.05, 0.42);
 
+    const strandkorbSlots: Array<{ slot: THREE.Group; placeholder: THREE.Group; stripeHue: 'blue' | 'navy' }> = [];
     for (const sk of OPN_DIEK_STRANDKOERBE) {
       const sMat = sk.stripeHue === 'navy' ? stripeNavyMat : stripeBlueMat;
+      const slot = new THREE.Group();
+      slot.position.set(sk.x, 0.0, sk.z);
+      slot.rotation.y = sk.yaw;
       const korb = new THREE.Group();
-      korb.position.set(sk.x, 0.0, sk.z);
-      korb.rotation.y = sk.yaw;
 
       const base = new THREE.Mesh(skBaseGeo, korbRattanMat);
       base.position.set(0, 0.16, 0);
@@ -6722,7 +6780,37 @@ export class GeltingDikeScene {
       frontValance.renderOrder = 2;
 
       korb.add(base, backShell, roof, seatCush, backCush, frontValance);
-      terrace.add(korb);
+      slot.add(korb);
+      rec.add(slot);
+      strandkorbSlots.push({ slot, placeholder: korb, stripeHue: sk.stripeHue });
+    }
+
+    // Upgrade terrace Strandkörbe to sculpted Blender 5.3.1 GLB asynchronously (keeps instant fallback)
+    if (typeof window !== 'undefined' && strandkorbSlots.length > 0) {
+      void loadRawGlbTemplate('/models/gelting_strandkorb.glb')
+        .then((raw) => {
+          if (!this.initialized) return;
+          const blueSrc = raw.getObjectByName('Strandkorb_Blue');
+          const navySrc = raw.getObjectByName('Strandkorb_Navy');
+          if (!blueSrc && !navySrc) return;
+          for (const entry of strandkorbSlots) {
+            const src = entry.stripeHue === 'navy' ? (navySrc ?? blueSrc) : (blueSrc ?? navySrc);
+            if (!src) continue;
+            const inst = src.clone(true);
+            inst.traverse((obj) => {
+              const m = obj as THREE.Mesh;
+              if (!m.isMesh) return;
+              m.castShadow = true;
+              m.receiveShadow = true;
+              m.renderOrder = 2;
+            });
+            entry.slot.remove(entry.placeholder);
+            entry.slot.add(inst);
+          }
+        })
+        .catch(() => {
+          // Keep procedural Strandkörbe fallback on load failure
+        });
     }
 
     // 4. Low natural coastal green hedge framing the inland/SE rim of the Op'n Diek patio
