@@ -299,6 +299,7 @@ export class Hud {
   private activeDikeMenu: 'spots' | 'extras' | null = null;
   private activeDikeSpot: GeltingStandSpotId = 'dike';
 
+  private readonly marsLandBtn = document.getElementById('marsLandBtn') as HTMLButtonElement;
   private readonly marsSurfacePanel = document.getElementById('marsSurfacePanel')!;
   private readonly marsTelemetry = document.getElementById('marsTelemetry')!;
   private readonly marsDayBtn = document.getElementById('marsDayBtn') as HTMLButtonElement;
@@ -805,6 +806,13 @@ export class Hud {
       this.marsDayBtn.style.borderColor = '';
     });
     this.marsLaunchBtn.addEventListener('click', () => this.callbacks.onLaunchFromMars());
+    this.marsLandBtn.addEventListener('click', () => {
+      if (this.groundSite === 'mars' && (this.groundMode === 'standing' || this.groundMode === 'landing')) {
+        this.callbacks.onLaunchFromMars();
+      } else {
+        this.callbacks.onLandMarsRover();
+      }
+    });
 
     this.moonLandBtn.addEventListener('click', () => {
       if (this.groundSite === 'moon' && (this.groundMode === 'standing' || this.groundMode === 'landing')) {
@@ -1874,6 +1882,10 @@ export class Hud {
     this.moonLandBtn.textContent = onMoon ? '🚀 Mond-Orbit' : '🌕 Mond · Apollo 11';
     this.moonLandBtn.classList.toggle('airborne', onMoon);
     if (onMoon) this.syncMoonSurfaceSiteUi(this.activeMoonSurfaceSite);
+
+    const onMars = site === 'mars' && (mode === 'standing' || mode === 'landing');
+    this.marsLandBtn.textContent = onMars ? '🚀 Mars-Orbit' : '🔴 Mars · Jezero';
+    this.marsLandBtn.classList.toggle('airborne', onMars);
     document.getElementById('irhoudViews')!.classList.toggle('hidden', site !== 'irhoud');
     if (mode !== 'standing' || site !== 'irhoud') {
       this.irhoudObjects.classList.add('hidden');
@@ -1912,7 +1924,7 @@ export class Hud {
       this.hintEl.textContent =
         mode === 'standing'
           ? site === 'mars'
-            ? 'Ziehen = Im Jezero-Krater umschauen · Scrollen = Zoom · Esc = Start in den Mars-Orbit'
+            ? 'Ziehen = Umschauen · WASD/Pfeile = Mars-Spaziergang · Scrollen = Zoom · Esc = Mars-Orbit'
             : site === 'moon'
               ? 'Ziehen = Umschauen · WASD/Pfeile = Mondspaziergang · Scrollen = Zoom · Esc = Mond-Orbit'
               : 'Ziehen = Umschauen · WASD/Pfeile = Gehen · F oder Alt+Scroll = Drohnen-Zoom · Esc = Start in den Orbit'

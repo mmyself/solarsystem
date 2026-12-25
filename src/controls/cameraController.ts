@@ -48,7 +48,7 @@ import {
   sampleDustupsHeightM,
   sampleIrhoudHeightM,
 } from '../scene/earthLandmarkScene.ts';
-import { MARS_LANDING_SITE } from '../scene/marsSurfaceScene.ts';
+import { MARS_LANDING_SITE, clampMarsWalk, marsTerrainHeightM } from '../scene/marsSurfaceScene.ts';
 import {
   MOON_SURFACE_SITES,
   type MoonSurfaceSiteId,
@@ -2785,6 +2785,14 @@ export class CameraController {
       this.launchFromMoonToOrbit(4.8, () => this.landOnMarsRover(duration));
       return;
     }
+    if (this.groundMode === 'standing' && this.isEarthGroundSite(this.groundSite)) {
+      const cb = () => this.landOnMarsRover(duration);
+      if (this.groundSite === 'gelting') this.launchFromGeltingDikeToOrbit(18, cb, 1400);
+      else if (this.groundSite === 'dustups' || this.groundSite === 'irhoud') {
+        this.launchFromEarthSiteToOrbit(this.groundSite, 18, cb, 1400);
+      }
+      return;
+    }
 
     this.clearGroundMode(false);
     this.exitEarthOrbit(false, false);
@@ -2834,8 +2842,9 @@ export class CameraController {
     this.geltingLandscapeMix = 0;
     this.landmarkLandscapeMix = 0;
     this.earthOverviewHoverMix = 0;
-    this.groundStandCoastTarget.set(0, 0, 0);
-    this.groundStandCoastCur.set(0, 0, 0);
+    const marsStartY = marsTerrainHeightM(0, 0);
+    this.groundStandCoastTarget.set(0, marsStartY, 0);
+    this.groundStandCoastCur.set(0, marsStartY, 0);
     // Standing gaze due North-Northeast directly facing Perseverance & Ingenuity
     this.groundAzRad = THREE.MathUtils.degToRad(8);
     this.groundElRad = THREE.MathUtils.degToRad(6);
@@ -4938,7 +4947,38 @@ export class CameraController {
         .normalize();
 
       if (isMars) {
-        this.camera.position.copy(enu.up).multiplyScalar(1.75);
+        const walkDt = Math.min(Math.max(dt, 0.001), 0.1);
+        const fwd =
+          (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp') ? 1 : 0) -
+          (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown') ? 1 : 0);
+        const strafe =
+          (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight') ? 1 : 0) -
+          (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft') ? 1 : 0);
+        const isWalking = fwd !== 0 || strafe !== 0;
+        if (isWalking) {
+          const invLen = 1 / Math.hypot(fwd, strafe);
+          const sprint =
+            this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight') ? 9.0 : 4.2;
+          const stepM = sprint * walkDt;
+          const nFwd = fwd * invLen;
+          const nStrafe = strafe * invLen;
+          const sinAz = Math.sin(this.groundAzCur);
+          const cosAz = Math.cos(this.groundAzCur);
+          const dEast = (sinAz * nFwd + cosAz * nStrafe) * stepM;
+          const dSouth = (-cosAz * nFwd + sinAz * nStrafe) * stepM;
+          const clamped = clampMarsWalk(
+            this.groundStandCoastTarget.x + dEast,
+            this.groundStandCoastTarget.z + dSouth
+          );
+          this.groundStandCoastTarget.set(clamped.x, clamped.y, clamped.z);
+        }
+        const standDamp = 1 - Math.exp(-(isWalking ? 14.0 : 5.0) * walkDt);
+        this.groundStandCoastCur.lerp(this.groundStandCoastTarget, standDamp);
+        this.camera.position
+          .copy(enu.east)
+          .multiplyScalar(this.groundStandCoastCur.x)
+          .addScaledVector(enu.south, this.groundStandCoastCur.z)
+          .addScaledVector(enu.up, this.groundStandCoastCur.y + 1.75);
       } else if (isMoon) {
         const walkDt = Math.min(Math.max(dt, 0.001), 0.1);
         const fwd =

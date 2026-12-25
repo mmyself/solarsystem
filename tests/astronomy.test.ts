@@ -4092,3 +4092,29 @@ test('Apollo 11/15/17 & Artemis III lunar landing GLB and terrain helpers are va
     'Expected Apollo 17 Taurus-Littrow massif relief > 100 m'
   );
 });
+
+test('Mars Jezero Crater props GLB and clampMarsWalk are valid', async () => {
+  const glbPath = path.resolve(process.cwd(), 'public/models/mars_jezero_props.glb');
+  assert.ok(fs.existsSync(glbPath), 'Missing public/models/mars_jezero_props.glb');
+  const glbBuf = fs.readFileSync(glbPath);
+  assert.ok(glbBuf.byteLength > 20_000 && glbBuf.byteLength < 600_000, `Unexpected mars_jezero_props GLB size: ${glbBuf.byteLength}`);
+  assert.equal(glbBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const glbText = glbBuf.toString('latin1');
+  for (const name of [
+    'Mars_Mesa_Butte',
+    'Mars_Layered_Outcrop',
+    'Mars_Ventifact_Boulder',
+    'Mars_Flat_Slab',
+    'Mars_Sample_Tube',
+    'Mars_Aeroshell_Debris',
+  ]) {
+    assert.ok(glbText.includes(name), `Missing ${name} in mars_jezero_props.glb`);
+  }
+
+  const { clampMarsWalk, marsTerrainHeightM } = await import('../src/scene/marsSurfaceScene.ts');
+  assert.ok(Number.isFinite(marsTerrainHeightM(0, 0)));
+  const clamped = clampMarsWalk(-0.6, -8.5);
+  const dRover = Math.hypot(clamped.x + 0.6, clamped.z + 8.5);
+  assert.ok(dRover >= 2.79, `Expected Perseverance exclusion >= 2.79 m, got ${dRover.toFixed(3)}`);
+  assert.ok(Number.isFinite(clamped.y));
+});

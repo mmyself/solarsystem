@@ -238,6 +238,7 @@ const BLENDER_HERO_GLBS = new Set([
   'dustups_camp.glb',
   'irhoud_wildlife.glb',
   'apollo_landing.glb',
+  'mars_jezero_props.glb',
 ]);
 
 function collectGlbSignature(doc) {

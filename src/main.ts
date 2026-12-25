@@ -949,7 +949,7 @@ const hud = new Hud({
   },
   onMarsSunsetMode: () => {
     marsSurfaceScene.setSunsetMode(true);
-    cameraCtrl.panGroundView(242, 9);
+    cameraCtrl.panGroundView(298, 10);
   },
 });
 
