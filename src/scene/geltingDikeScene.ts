@@ -1,5 +1,37 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  asin,
+  atan,
+  attribute,
+  clamp,
+  dot,
+  exp,
+  float,
+  fract,
+  length,
+  max,
+  mix,
+  modelWorldMatrixInverse,
+  normalize,
+  normalWorld,
+  positionLocal,
+  positionWorld,
+  smoothstep,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import type { AppRenderer } from '../core/rendererTypes.ts';
+import { getRendererMaxAnisotropy } from '../core/rendererTypes.ts';
+import { attachUniforms, createSwappableTextureNode, type TslMaterialWithUniforms } from '../shaders/tslHelpers.ts';
 import {
   GELTING_DIKE_LOCATION,
   type GeocentricSkyBodyState,
@@ -17,7 +49,7 @@ import { FISH_SPLASH_MAX_DIST_M, type CoastalListener } from '../audio/soundscap
 import { textureCache } from '../core/textureCache.ts';
 import { createBalticGeometry, createBalticSea } from '../shaders/balticSea.ts';
 import { createPondWater } from '../shaders/geltingPond.ts';
-import { coastalSunlight, createCoastalUniforms, createGeltingSky, type CoastalUniforms } from '../shaders/geltingSky.ts';
+import { coastalSunlight, createAuroraLightTsl, createCoastalUniforms, createGeltingSky, type CoastalUniforms } from '../shaders/geltingSky.ts';
 import { buildMotorhomeFleet } from './motorhomeModels.ts';
 import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
 import {
@@ -2021,17 +2053,17 @@ export class GeltingDikeScene {
   private rain!: ReturnType<typeof createCoastalRain>;
   private weatherTime = -1;
   private readonly wetSurfaces: { mat: THREE.MeshStandardMaterial; dry: THREE.Color; roughness: number }[] = [];
-  private auroraMat!: THREE.ShaderMaterial;
+  private auroraMat!: TslMaterialWithUniforms<THREE.Material>;
   private auroraMesh!: THREE.Mesh;
-  private seaMat!: THREE.ShaderMaterial;
-  private seaPlane!: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  private seaMat!: ReturnType<typeof createBalticSea>;
+  private seaPlane!: THREE.Mesh;
   private readonly heronRipple = new THREE.Vector3(0, 0, -1);
   private readonly fishRipple = new THREE.Vector3(0, 0, -1);
-  private distantCoastMat!: THREE.ShaderMaterial;
+  private distantCoastMat!: TslMaterialWithUniforms<THREE.Material>;
   private aeroeBeaconSprite!: THREE.Sprite;
   private aeroeBeaconMat!: THREE.SpriteMaterial;
-  private sailMat!: THREE.ShaderMaterial;
-  private hullMat!: THREE.ShaderMaterial;
+  private sailMat!: TslMaterialWithUniforms<THREE.Material>;
+  private hullMat!: TslMaterialWithUniforms<THREE.Material>;
   private sailboatSailInst!: THREE.InstancedMesh;
   private sailboatHullInst!: THREE.InstancedMesh;
   private readonly boatDummy = new THREE.Object3D();
@@ -2072,7 +2104,7 @@ export class GeltingDikeScene {
   private lastPloverElapsedSec = -1;
   private visitors!: ReturnType<typeof createGeltingVisitors>;
   private visitorTimeSec = 0;
-  private terrainMat!: THREE.MeshStandardMaterial;
+  private terrainMat!: THREE.MeshStandardMaterial | MeshStandardNodeMaterial;
   private readonly grassPatches: { mesh: THREE.InstancedMesh; center: number; count: number }[] = [];
   private readonly shrubCrowns: ReturnType<typeof createCoastalCrown>[] = [];
   private readonly rockPatches: { mesh: THREE.InstancedMesh; center: number }[] = [];
@@ -2085,9 +2117,9 @@ export class GeltingDikeScene {
   private windowMat!: THREE.MeshBasicMaterial;
   private terraceLampMat!: THREE.MeshStandardMaterial;
   private readonly terraceLight = { value: 0 };
-  private moonMat!: THREE.ShaderMaterial;
+  private moonMat!: TslMaterialWithUniforms<THREE.Material>;
   private moonMesh!: THREE.Mesh;
-  private andromedaMat!: THREE.ShaderMaterial;
+  private andromedaMat!: TslMaterialWithUniforms<THREE.Material>;
   private andromedaMesh!: THREE.Mesh;
   private readonly planetSprites = new Map<string, THREE.Sprite>();
   private beaconMat!: THREE.MeshBasicMaterial;
@@ -2095,7 +2127,7 @@ export class GeltingDikeScene {
   private issPassSprite!: THREE.Sprite;
   private meteorLine!: THREE.Line;
   private meteorMat!: THREE.LineBasicMaterial;
-  private panoMat!: THREE.ShaderMaterial;
+  private panoMat!: TslMaterialWithUniforms<THREE.Material>;
   private panoMesh!: THREE.Mesh;
 
   private ambientLight!: THREE.AmbientLight;
@@ -2290,7 +2322,7 @@ export class GeltingDikeScene {
   public lastEnu: LocalEnuFrame | null = null;
   public lastSunAltDeg = -20;
 
-  private readonly renderer: THREE.WebGLRenderer;
+  private readonly renderer: AppRenderer;
   private readonly tmpIssDir = new THREE.Vector3();
   private readonly tmpEnuInv = new THREE.Quaternion();
   private readonly tmpMeteorStart = new THREE.Vector3();
@@ -2312,7 +2344,7 @@ export class GeltingDikeScene {
   private cachedIssPass: GeltingSkyTelemetry['issPass'] = null;
   private readonly cachedIssLocalDir = new THREE.Vector3();
 
-  constructor(renderer: THREE.WebGLRenderer) {
+  constructor(renderer: AppRenderer) {
     this.renderer = renderer;
     this.group.name = 'GeltingDikeWorld';
     this.group.visible = false;
@@ -2431,40 +2463,28 @@ export class GeltingDikeScene {
           return vec4(col * alpha * 1.48, alpha);
         }
     `;
-    this.auroraMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: this.weather.uTime,
-        uOpacity: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec3 vDir;
-        void main() {
-          vDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uTime;
-        uniform float uOpacity;
-        varying vec3 vDir;
-        ${auroraGLSL}
-        void main() {
-          #include <logdepthbuf_fragment>
-          vec4 light = auroraLight(normalize(vDir), uOpacity);
-          if (light.a < 0.004) discard;
-          gl_FragColor = light;
-        }
-      `,
+    const auroraOpacityU = uniform(0);
+    const auroraLightFn = createAuroraLightTsl(this.weather.uTime);
+    const auroraBaseMat = new MeshBasicNodeMaterial({
       side: THREE.BackSide,
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       depthTest: true,
       toneMapped: false,
+    });
+    const auroraOut = Fn(() => {
+      const light = auroraLightFn(normalize(positionLocal), auroraOpacityU);
+      If(light.a.lessThan(0.004), () => {
+        Discard();
+      });
+      return light;
+    })();
+    auroraBaseMat.colorNode = auroraOut.rgb;
+    auroraBaseMat.opacityNode = auroraOut.a;
+    this.auroraMat = attachUniforms(auroraBaseMat, {
+      uTime: this.weather.uTime,
+      uOpacity: auroraOpacityU,
     });
     this.auroraMesh = new THREE.Mesh(new THREE.SphereGeometry(ATMO_DOME_RADIUS_M * 0.94, 48, 24), this.auroraMat);
     this.auroraMesh.renderOrder = -790;
@@ -2473,52 +2493,37 @@ export class GeltingDikeScene {
     this.group.add(this.auroraMesh);
 
     // 1c. Optional 360° Custom Panorama Overlay Shell (feathered cleanly below treeline/horizon)
-    this.panoMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uMap: { value: null },
-        uHasTex: { value: 0 },
-        uOpacity: { value: 0 },
-        uYawOffset: { value: 0 },
-        uTint: { value: 1.0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec3 vLocalDir;
-        void main() {
-          vLocalDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform sampler2D uMap;
-        uniform float uHasTex;
-        uniform float uOpacity;
-        uniform float uYawOffset;
-        uniform float uTint;
-        varying vec3 vLocalDir;
-        void main() {
-          #include <logdepthbuf_fragment>
-          if (uHasTex < 0.5 || uOpacity < 0.005) discard;
-          vec3 d = normalize(vLocalDir);
-          float elev = asin(clamp(d.y, -1.0, 1.0));
-          // Feather above +26 deg so the astronomical night sky/stars remain unobstructed
-          float skyFeather = 1.0 - smoothstep(0.08, 0.44, elev);
-          if (skyFeather <= 0.005) discard;
-          float az = atan(d.x, -d.z) + uYawOffset;
-          float u = fract(az / 6.2831853 + 0.5);
-          float v = clamp(elev / 3.14159265 + 0.5, 0.002, 0.998);
-          vec3 col = texture2D(uMap, vec2(u, v)).rgb * uTint;
-          gl_FragColor = vec4(col, skyFeather * uOpacity);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
+    const panoMapNode = createSwappableTextureNode();
+    const panoHasTexU = uniform(0);
+    const panoOpacityU = uniform(0);
+    const panoYawOffsetU = uniform(0);
+    const panoTintU = uniform(1.0);
+    const panoBaseMat = new MeshBasicNodeMaterial({
       side: THREE.BackSide,
       transparent: true,
       depthWrite: false,
+    });
+    const panoOut = Fn(() => {
+      const d = normalize(positionLocal);
+      const elev = asin(clamp(d.y, -1.0, 1.0));
+      const skyFeather = float(1.0).sub(smoothstep(0.08, 0.44, elev));
+      If(panoHasTexU.lessThan(0.5).or(panoOpacityU.lessThan(0.005)).or(skyFeather.lessThanEqual(0.005)), () => {
+        Discard();
+      });
+      const az = atan(d.x, d.z.negate()).add(panoYawOffsetU);
+      const pu = fract(az.div(6.2831853).add(0.5));
+      const pv = clamp(elev.div(3.14159265).add(0.5), 0.002, 0.998);
+      const col = panoMapNode.sample(vec2(pu, pv)).rgb.mul(panoTintU);
+      return vec4(col, skyFeather.mul(panoOpacityU));
+    })();
+    panoBaseMat.colorNode = panoOut.rgb;
+    panoBaseMat.opacityNode = panoOut.a;
+    this.panoMat = attachUniforms(panoBaseMat, {
+      uMap: panoMapNode,
+      uHasTex: panoHasTexU,
+      uOpacity: panoOpacityU,
+      uYawOffset: panoYawOffsetU,
+      uTint: panoTintU,
     });
     this.panoMesh = new THREE.Mesh(new THREE.SphereGeometry(2100, 64, 32), this.panoMat);
     this.panoMesh.renderOrder = -760;
@@ -2586,7 +2591,7 @@ export class GeltingDikeScene {
     terrainGeo.computeVertexNormals();
 
     const grass = createGrassTexture();
-    this.terrainMat = new THREE.MeshStandardMaterial({
+    this.terrainMat = new MeshStandardNodeMaterial({
       map: grass,
       bumpMap: grass,
       bumpScale: 0.024,
@@ -2886,52 +2891,32 @@ export class GeltingDikeScene {
     this.buildBalticSailboats();
 
     // 4. Geocentric Ephemeris Celestial Layer (Moon + Sun + 5 Planets + ISS Pass + Meteors)
-    this.moonMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uMap: { value: null },
-        uHasMap: { value: 0 },
-        uSunDirWorld: { value: new THREE.Vector3(1, 0, 0) },
-        uOpacity: { value: 1.0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec2 vUv;
-        varying vec3 vWorldNorm;
-        void main() {
-          vUv = uv;
-          vWorldNorm = normalize(mat3(modelMatrix) * normal);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform sampler2D uMap;
-        uniform float uHasMap;
-        uniform vec3 uSunDirWorld;
-        uniform float uOpacity;
-        varying vec2 vUv;
-        varying vec3 vWorldNorm;
-        void main() {
-          #include <logdepthbuf_fragment>
-          vec3 n = normalize(vWorldNorm);
-          float ndotl = dot(n, normalize(uSunDirWorld));
-          float lit = smoothstep(-0.04, 0.06, ndotl) * (0.18 + 0.82 * max(0.0, ndotl));
-          vec3 tex = uHasMap > 0.5 ? texture2D(uMap, vUv).rgb : vec3(0.75);
-          vec3 col = tex * (0.045 + lit * 1.25);
-          gl_FragColor = vec4(col, clamp(uOpacity, 0.0, 1.0));
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
+    const moonMapNode = createSwappableTextureNode();
+    const moonHasMapU = uniform(0);
+    const moonSunDirU = uniform(new THREE.Vector3(1, 0, 0));
+    const moonOpacityU = uniform(1.0);
+    const moonBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       depthTest: true,
     });
+    {
+      const n = normalize(normalWorld);
+      const ndotl = dot(n, normalize(moonSunDirU));
+      const lit = smoothstep(-0.04, 0.06, ndotl).mul(float(0.18).add(max(float(0.0), ndotl).mul(0.82)));
+      const tex = mix(vec3(0.75), moonMapNode.sample(uv()).rgb, smoothstep(0.49, 0.51, moonHasMapU));
+      moonBaseMat.colorNode = tex.mul(float(0.045).add(lit.mul(1.25)));
+      moonBaseMat.opacityNode = clamp(moonOpacityU, 0.0, 1.0);
+    }
+    this.moonMat = attachUniforms(moonBaseMat, {
+      uMap: moonMapNode,
+      uHasMap: moonHasMapU,
+      uSunDirWorld: moonSunDirU,
+      uOpacity: moonOpacityU,
+    });
     void textureCache.load(
       '/textures/moon_2k.jpg',
-      { srgb: true, anisotropy: Math.min(4, this.renderer.capabilities.getMaxAnisotropy()) },
+      { srgb: true, anisotropy: Math.min(4, getRendererMaxAnisotropy(this.renderer)) },
       (tex) => {
         this.moonMat.uniforms.uMap.value = tex;
         this.moonMat.uniforms.uHasMap.value = 1;
@@ -2944,54 +2929,46 @@ export class GeltingDikeScene {
     this.group.add(this.moonMesh);
 
     // Real-sky M31 Andromeda Galaxy evening overlay (oriented to exact parallactic PA = 35 deg E of N)
-    this.andromedaMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uMap: { value: null },
-        uHasMap: { value: 0 },
-        uOpacity: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform sampler2D uMap;
-        uniform float uHasMap;
-        uniform float uOpacity;
-        varying vec2 vUv;
-        void main() {
-          #include <logdepthbuf_fragment>
-          if (uHasMap < 0.5 || uOpacity <= 0.004) discard;
-          vec2 c = (vUv - 0.5) * 2.0;
-          float ellipR = length(vec2(c.x * 0.96, c.y * 1.04));
-          if (ellipR >= 1.0) discard;
-          float feather = smoothstep(1.0, 0.24, ellipR);
-          vec3 tex = texture2D(uMap, vUv).rgb;
-          float luma = dot(tex, vec3(0.299, 0.587, 0.114));
-          vec3 clean = max(vec3(0.0), tex - vec3(0.055)) * 1.28;
-          float coreGlow = exp(-dot(c * vec2(2.6, 5.2), c * vec2(2.6, 5.2))) * 0.16;
-          vec3 galaxy = clean * smoothstep(0.018, 0.14, luma) + vec3(1.0, 0.88, 0.72) * coreGlow;
-          float alpha = feather * uOpacity;
-          if (alpha <= 0.003) discard;
-          gl_FragColor = vec4(galaxy * alpha, alpha);
-        }
-      `,
+    const m31MapNode = createSwappableTextureNode();
+    const m31HasMapU = uniform(0);
+    const m31OpacityU = uniform(0);
+    const m31BaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       depthTest: true,
       toneMapped: false,
     });
+    const m31Out = Fn(() => {
+      const vUv = uv();
+      const c = vUv.sub(0.5).mul(2.0);
+      const ellipR = length(vec2(c.x.mul(0.96), c.y.mul(1.04)));
+      If(m31HasMapU.lessThan(0.5).or(m31OpacityU.lessThanEqual(0.004)).or(ellipR.greaterThanEqual(1.0)), () => {
+        Discard();
+      });
+      const feather = smoothstep(1.0, 0.24, ellipR);
+      const tex = m31MapNode.sample(vUv).rgb;
+      const luma = dot(tex, vec3(0.299, 0.587, 0.114));
+      const clean = max(vec3(0.0), tex.sub(vec3(0.055))).mul(1.28);
+      const cScaled = c.mul(vec2(2.6, 5.2));
+      const coreGlow = exp(dot(cScaled, cScaled).negate()).mul(0.16);
+      const galaxy = clean.mul(smoothstep(0.018, 0.14, luma)).add(vec3(1.0, 0.88, 0.72).mul(coreGlow));
+      const alpha = feather.mul(m31OpacityU);
+      If(alpha.lessThanEqual(0.003), () => {
+        Discard();
+      });
+      return vec4(galaxy.mul(alpha), alpha);
+    })();
+    m31BaseMat.colorNode = m31Out.rgb;
+    m31BaseMat.opacityNode = m31Out.a;
+    this.andromedaMat = attachUniforms(m31BaseMat, {
+      uMap: m31MapNode,
+      uHasMap: m31HasMapU,
+      uOpacity: m31OpacityU,
+    });
     void textureCache.load(
       '/textures/galaxies/andromeda.jpg',
-      { srgb: true, anisotropy: Math.min(4, this.renderer.capabilities.getMaxAnisotropy()) },
+      { srgb: true, anisotropy: Math.min(4, getRendererMaxAnisotropy(this.renderer)) },
       (tex) => {
         this.andromedaMat.uniforms.uMap.value = tex;
         this.andromedaMat.uniforms.uHasMap.value = 1;
@@ -3130,68 +3107,40 @@ export class GeltingDikeScene {
     geo.setAttribute('aEdgeFade', new THREE.Float32BufferAttribute(edgeAttr, 1));
     geo.setIndex(indices);
 
-    this.distantCoastMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uSunDirLocal: { value: new THREE.Vector3(0, -0.5, 0.86) },
-        uOpacity: { value: 1.0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        attribute float aHaze;
-        attribute float aHeightFrac;
-        attribute float aEdgeFade;
-        varying float vHaze;
-        varying float vHeightFrac;
-        varying float vEdgeFade;
-        void main() {
-          vHaze = aHaze;
-          vHeightFrac = aHeightFrac;
-          vEdgeFade = aEdgeFade;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform vec3 uSunDirLocal;
-        uniform float uOpacity;
-        varying float vHaze;
-        varying float vHeightFrac;
-        varying float vEdgeFade;
-        void main() {
-          #include <logdepthbuf_fragment>
-          float dayMix = smoothstep(-0.06, 0.18, uSunDirLocal.y);
-          float twiMix = smoothstep(-0.26, -0.02, uSunDirLocal.y) * (1.0 - dayMix);
-
-          vec3 dayLand = mix(vec3(0.09, 0.14, 0.18), vec3(0.16, 0.23, 0.29), vHeightFrac);
-          vec3 dayHoriz = vec3(0.56, 0.74, 0.94);
-          vec3 twiLand = vec3(0.08, 0.10, 0.16);
-          vec3 twiHoriz = vec3(0.36, 0.24, 0.22);
-          vec3 nightLand = vec3(0.012, 0.022, 0.048);
-          vec3 nightHoriz = vec3(0.032, 0.056, 0.112);
-
-          vec3 landCol = mix(nightLand, dayLand, dayMix);
-          landCol = mix(landCol, twiLand, twiMix * 0.75);
-          vec3 horizCol = mix(nightHoriz, dayHoriz, dayMix);
-          horizCol = mix(horizCol, twiHoriz, twiMix * 0.45);
-
-          float mist = clamp(vHaze + vHeightFrac * 0.12, 0.0, 0.78);
-          vec3 col = mix(landCol, horizCol, mist);
-
-          float topFeather = 1.0 - smoothstep(0.84, 1.0, vHeightFrac);
-          float alpha = topFeather * vEdgeFade * mix(0.68, 0.96, dayMix + twiMix * 0.4) * uOpacity;
-          if (alpha < 0.01) discard;
-
-          gl_FragColor = vec4(col, alpha);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
+    const dcSunDirU = uniform(new THREE.Vector3(0, -0.5, 0.86));
+    const dcOpacityU = uniform(1.0);
+    const dcBaseMat = new MeshBasicNodeMaterial({
       side: THREE.DoubleSide,
       transparent: true,
       depthWrite: false,
       depthTest: true,
+    });
+    {
+      const vHaze = attribute('aHaze', 'float') as any;
+      const vHeightFrac = attribute('aHeightFrac', 'float') as any;
+      const vEdgeFade = attribute('aEdgeFade', 'float') as any;
+      const dayMix = smoothstep(-0.06, 0.18, dcSunDirU.y);
+      const twiMix = smoothstep(-0.26, -0.02, dcSunDirU.y).mul(float(1.0).sub(dayMix));
+
+      const dayLand = mix(vec3(0.09, 0.14, 0.18), vec3(0.16, 0.23, 0.29), vHeightFrac);
+      const dayHoriz = vec3(0.56, 0.74, 0.94);
+      const twiLand = vec3(0.08, 0.10, 0.16);
+      const twiHoriz = vec3(0.36, 0.24, 0.22);
+      const nightLand = vec3(0.012, 0.022, 0.048);
+      const nightHoriz = vec3(0.032, 0.056, 0.112);
+
+      const landCol = mix(mix(nightLand, dayLand, dayMix), twiLand, twiMix.mul(0.75));
+      const horizCol = mix(mix(nightHoriz, dayHoriz, dayMix), twiHoriz, twiMix.mul(0.45));
+      const mist = clamp(vHaze.add(vHeightFrac.mul(0.12)), 0.0, 0.78);
+      const col = mix(landCol, horizCol, mist);
+      const topFeather = float(1.0).sub(smoothstep(0.84, 1.0, vHeightFrac));
+      const alpha = topFeather.mul(vEdgeFade).mul(mix(0.68, 0.96, dayMix.add(twiMix.mul(0.4)))).mul(dcOpacityU);
+      dcBaseMat.colorNode = col;
+      dcBaseMat.opacityNode = alpha;
+    }
+    this.distantCoastMat = attachUniforms(dcBaseMat, {
+      uSunDirLocal: dcSunDirU,
+      uOpacity: dcOpacityU,
     });
 
     const coastMesh = new THREE.Mesh(geo, this.distantCoastMat);
@@ -3279,105 +3228,68 @@ export class GeltingDikeScene {
     hullGeo.setAttribute('position', new THREE.Float32BufferAttribute(hullPos, 3));
     hullGeo.computeVertexNormals();
 
-    this.sailMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uSunDirLocal: { value: new THREE.Vector3(0, -0.5, 0.86) },
-        uOpacity: { value: 1.0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec3 vWorldPos;
-        varying vec3 vNorm;
-        void main() {
-          vec4 wp = instanceMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          vNorm = normalize(mat3(instanceMatrix) * normal);
-          gl_Position = projectionMatrix * modelViewMatrix * wp;
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform vec3 uSunDirLocal;
-        uniform float uOpacity;
-        varying vec3 vWorldPos;
-        varying vec3 vNorm;
-        void main() {
-          #include <logdepthbuf_fragment>
-          float dayMix = smoothstep(-0.06, 0.18, uSunDirLocal.y);
-          float twiMix = smoothstep(-0.26, -0.02, uSunDirLocal.y) * (1.0 - dayMix);
-          float dist = length(vWorldPos.xz);
-
-          vec3 sunL = normalize(vec3(uSunDirLocal.x, max(0.18, uSunDirLocal.y), uSunDirLocal.z));
-          float twoSidedLit = 0.62 + 0.38 * abs(dot(normalize(vNorm), sunL));
-
-          vec3 daySail = vec3(0.95, 0.96, 0.95) * twoSidedLit;
-          vec3 twiSail = vec3(0.68, 0.50, 0.44) * (0.65 + 0.35 * twoSidedLit);
-          vec3 nightSail = vec3(0.085, 0.115, 0.175);
-
-          vec3 col = mix(nightSail, daySail, dayMix);
-          col = mix(col, twiSail, twiMix * 0.72);
-
-          float horizBlend = smoothstep(1400.0, 9200.0, dist) * 0.56;
-          vec3 horizCol = mix(vec3(0.032, 0.056, 0.112), vec3(0.54, 0.72, 0.92), dayMix);
-          horizCol = mix(horizCol, vec3(0.36, 0.24, 0.22), twiMix * 0.45);
-          col = mix(col, horizCol, horizBlend);
-
-          gl_FragColor = vec4(col, clamp(uOpacity, 0.0, 1.0));
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
+    const sailSunDirU = uniform(new THREE.Vector3(0, -0.5, 0.86));
+    const sailOpacityU = uniform(1.0);
+    const sailBaseMat = new MeshBasicNodeMaterial({
       side: THREE.DoubleSide,
       transparent: true,
       depthWrite: true,
       depthTest: true,
     });
+    {
+      const dayMix = smoothstep(-0.06, 0.18, sailSunDirU.y);
+      const twiMix = smoothstep(-0.26, -0.02, sailSunDirU.y).mul(float(1.0).sub(dayMix));
+      const localWp = modelWorldMatrixInverse.mul(vec4(positionWorld, 1.0)).xyz;
+      const dist = length(localWp.xz);
+      const sunL = normalize(vec3(sailSunDirU.x, max(float(0.18), sailSunDirU.y), sailSunDirU.z));
+      const twoSidedLit = float(0.62).add(abs(dot(normalize(normalWorld), sunL)).mul(0.38));
 
-    this.hullMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uSunDirLocal: { value: new THREE.Vector3(0, -0.5, 0.86) },
-        uOpacity: { value: 1.0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec3 vWorldPos;
-        void main() {
-          vec4 wp = instanceMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * modelViewMatrix * wp;
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform vec3 uSunDirLocal;
-        uniform float uOpacity;
-        varying vec3 vWorldPos;
-        void main() {
-          #include <logdepthbuf_fragment>
-          float dayMix = smoothstep(-0.06, 0.18, uSunDirLocal.y);
-          float twiMix = smoothstep(-0.26, -0.02, uSunDirLocal.y) * (1.0 - dayMix);
-          float dist = length(vWorldPos.xz);
+      const daySail = vec3(0.95, 0.96, 0.95).mul(twoSidedLit);
+      const twiSail = vec3(0.68, 0.50, 0.44).mul(float(0.65).add(twoSidedLit.mul(0.35)));
+      const nightSail = vec3(0.085, 0.115, 0.175);
 
-          vec3 col = mix(vec3(0.022, 0.032, 0.052), vec3(0.14, 0.19, 0.26), dayMix);
-          col = mix(col, vec3(0.12, 0.11, 0.15), twiMix * 0.65);
+      const baseCol = mix(mix(nightSail, daySail, dayMix), twiSail, twiMix.mul(0.72));
+      const horizBlend = smoothstep(1400.0, 9200.0, dist).mul(0.56);
+      const horizCol = mix(
+        mix(vec3(0.032, 0.056, 0.112), vec3(0.54, 0.72, 0.92), dayMix),
+        vec3(0.36, 0.24, 0.22),
+        twiMix.mul(0.45)
+      );
+      sailBaseMat.colorNode = mix(baseCol, horizCol, horizBlend);
+      sailBaseMat.opacityNode = clamp(sailOpacityU, 0.0, 1.0);
+    }
+    this.sailMat = attachUniforms(sailBaseMat, {
+      uSunDirLocal: sailSunDirU,
+      uOpacity: sailOpacityU,
+    });
 
-          float horizBlend = smoothstep(1400.0, 9200.0, dist) * 0.65;
-          vec3 horizCol = mix(vec3(0.032, 0.056, 0.112), vec3(0.54, 0.72, 0.92), dayMix);
-          col = mix(col, horizCol, horizBlend);
-
-          gl_FragColor = vec4(col, clamp(uOpacity, 0.0, 1.0));
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
+    const hullSunDirU = uniform(new THREE.Vector3(0, -0.5, 0.86));
+    const hullOpacityU = uniform(1.0);
+    const hullBaseMat = new MeshBasicNodeMaterial({
       side: THREE.DoubleSide,
       transparent: true,
       depthWrite: true,
       depthTest: true,
+    });
+    {
+      const dayMix = smoothstep(-0.06, 0.18, hullSunDirU.y);
+      const twiMix = smoothstep(-0.26, -0.02, hullSunDirU.y).mul(float(1.0).sub(dayMix));
+      const localWp = modelWorldMatrixInverse.mul(vec4(positionWorld, 1.0)).xyz;
+      const dist = length(localWp.xz);
+
+      const baseCol = mix(
+        mix(vec3(0.022, 0.032, 0.052), vec3(0.14, 0.19, 0.26), dayMix),
+        vec3(0.12, 0.11, 0.15),
+        twiMix.mul(0.65)
+      );
+      const horizBlend = smoothstep(1400.0, 9200.0, dist).mul(0.65);
+      const horizCol = mix(vec3(0.032, 0.056, 0.112), vec3(0.54, 0.72, 0.92), dayMix);
+      hullBaseMat.colorNode = mix(baseCol, horizCol, horizBlend);
+      hullBaseMat.opacityNode = clamp(hullOpacityU, 0.0, 1.0);
+    }
+    this.hullMat = attachUniforms(hullBaseMat, {
+      uSunDirLocal: hullSunDirU,
+      uOpacity: hullOpacityU,
     });
 
     const count = BALTIC_SAILBOATS.length;
@@ -3598,12 +3510,15 @@ export class GeltingDikeScene {
     tuftGeo.setIndex(tIdx);
     tuftGeo.computeVertexNormals();
 
-    const grassTuftMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.94,
-      side: THREE.DoubleSide,
-    });
-    applySeaBreeze(grassTuftMat, this.weather, true);
+    const grassTuftMat = applySeaBreeze(
+      new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.94,
+        side: THREE.DoubleSide,
+      }),
+      this.weather,
+      true
+    );
     this.solidMaterials.push(grassTuftMat);
     this.plantDikeSlopes(tuftGeo, grassTuftMat);
 
@@ -3655,7 +3570,7 @@ export class GeltingDikeScene {
     this.coastGroup.add(bench);
   }
 
-  private plantDikeSlopes(geometry: THREE.BufferGeometry, material: THREE.MeshStandardMaterial): void {
+  private plantDikeSlopes(geometry: THREE.BufferGeometry, material: THREE.Material): void {
     const rnd = makeRandom(93852);
     const perm = makePerm(629);
     const plant = new THREE.Object3D();
@@ -3807,13 +3722,15 @@ export class GeltingDikeScene {
 
     // 3. Yellow Flag Irises (Gelbe Schwertlilien) with lush flat sword-leaf ribbons fringing shallow margins
     const leafGeo = createMarshLeaf(0.059, 0.82, 0.22);
-    const irisLeafMat = new THREE.MeshStandardMaterial({
-      color: 0xabc6a8,
-      vertexColors: true,
-      roughness: 0.86,
-      side: THREE.DoubleSide,
-    });
-    applySeaBreeze(irisLeafMat, this.weather);
+    const irisLeafMat = applySeaBreeze(
+      new THREE.MeshStandardMaterial({
+        color: 0xabc6a8,
+        vertexColors: true,
+        roughness: 0.86,
+        side: THREE.DoubleSide,
+      }),
+      this.weather
+    );
     const iris = createPondFlower('iris');
     const irisBloomGeo = iris.geometry;
     const irisBloomMat = new THREE.MeshStandardMaterial({
@@ -4936,12 +4853,14 @@ export class GeltingDikeScene {
     tuftGeo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
     tuftGeo.computeVertexNormals();
 
-    const tuftMat = new THREE.MeshStandardMaterial({
-      color: 0xb0b67a,
-      roughness: 0.90,
-      side: THREE.DoubleSide,
-    });
-    applySeaBreeze(tuftMat, this.weather);
+    const tuftMat = applySeaBreeze(
+      new THREE.MeshStandardMaterial({
+        color: 0xb0b67a,
+        roughness: 0.90,
+        side: THREE.DoubleSide,
+      }),
+      this.weather
+    );
     this.solidMaterials.push(tuftMat);
 
     const TUFT_COUNT = 530;
@@ -4973,18 +4892,20 @@ export class GeltingDikeScene {
     const rosaCrown = createCoastalCrown(0.38, 64);
     this.shrubCrowns.push(rosaCrown);
     const rosaBloomGeo = new THREE.CylinderGeometry(0.06, 0.03, 0.02, 5);
-    const rosaLeafMat = new THREE.MeshStandardMaterial({
-      color: 0x60833d,
-      vertexColors: true,
-      side: THREE.DoubleSide,
-      roughness: 0.88,
-      flatShading: true,
-    });
+    const rosaLeafMat = applySeaBreeze(
+      new THREE.MeshStandardMaterial({
+        color: 0x60833d,
+        vertexColors: true,
+        side: THREE.DoubleSide,
+        roughness: 0.88,
+        flatShading: true,
+      }),
+      this.weather
+    );
     const rosaBloomMat = new THREE.MeshStandardMaterial({
       color: 0xd64886,
       roughness: 0.72,
     });
-    applySeaBreeze(rosaLeafMat, this.weather);
     this.solidMaterials.push(rosaLeafMat, rosaBloomMat);
 
     const rosaBushInst = new THREE.InstancedMesh(rosaCrown.geometry, rosaLeafMat, ROSA_COUNT);
@@ -6722,7 +6643,19 @@ export class GeltingDikeScene {
       }
       terrace.add(pGrp);
     }
-    addTerraceLighting([tableWoodMat, paversMat, parasolMat, valanceMat], lamps, this.terraceLight);
+    const [litTableWood, litPavers, litParasol, litValance] = addTerraceLighting(
+      [tableWoodMat, paversMat, parasolMat, valanceMat],
+      lamps,
+      this.terraceLight
+    );
+    terrace.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if (m.material === tableWoodMat) m.material = litTableWood;
+      else if (m.material === paversMat) m.material = litPavers;
+      else if (m.material === parasolMat) m.material = litParasol;
+      else if (m.material === valanceMat) m.material = litValance;
+    });
 
     // 3. Five classic Baltic Strandkörbe lining the outer dike/Ostsee rim of the Op'n Diek terrace
     const skBaseGeo = new RoundedBoxGeometry(1.16, 0.32, 0.72, 1, 0.035);
@@ -6794,7 +6727,7 @@ export class GeltingDikeScene {
 
     // 4. Low natural coastal green hedge framing the inland/SE rim of the Op'n Diek patio
     const hedgeRnd = makeRandom(88421);
-    applySeaBreeze(hedgeMat, this.weather);
+    const hedgeNodeMat = applySeaBreeze(hedgeMat, this.weather);
     const hedgeCrown = createCoastalCrown(0.57, 165);
     this.shrubCrowns.push(hedgeCrown);
     const hedgePoints: Array<[number, number, number]> = [];
@@ -6804,7 +6737,7 @@ export class GeltingDikeScene {
     for (let hz = rearZ + 1.0; hz <= rearZ + slabD - 0.5; hz += 0.69) {
       hedgePoints.push([-4.75, 0.36, hz]);
     }
-    const hedgeInst = new THREE.InstancedMesh(hedgeCrown.geometry, hedgeMat, hedgePoints.length);
+    const hedgeInst = new THREE.InstancedMesh(hedgeCrown.geometry, hedgeNodeMat, hedgePoints.length);
     hedgeInst.castShadow = true;
     hedgeInst.receiveShadow = true;
     hedgeInst.renderOrder = 2;

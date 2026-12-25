@@ -1,72 +1,94 @@
 import * as THREE from 'three';
+import { SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  clamp,
+  exp,
+  float,
+  instancedBufferAttribute,
+  length,
+  log,
+  max,
+  mix,
+  modelViewMatrix,
+  pow,
+  select,
+  smoothstep,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { attachUniforms, createPixelScaledSpriteScale } from './tslHelpers.ts';
 
-export function createStar3DMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
-      uSizeScale: { value: 1.0 },
-      uOpacity: { value: 1.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      attribute float aAbsMag;
-      attribute vec3 aColor;
-      uniform float uPixelRatio;
-      uniform float uSizeScale;
-      varying vec3 vColor;
-      varying float vBrightness;
-      varying float vNormMag;
+export interface Star3DInstancedBuffers {
+  positions: THREE.InstancedBufferAttribute;
+  absMags: THREE.InstancedBufferAttribute;
+  colors: THREE.InstancedBufferAttribute;
+}
 
-      void main() {
-        vColor = aColor;
-        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        float distLy = max(0.05, length(mvPosition.xyz));
-        float distPc = distLy / 3.261563777;
+export function createStar3DMaterial(buffers?: Star3DInstancedBuffers) {
+  const uPixelRatio = uniform(Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, 2));
+  const uSizeScale = uniform(1.0);
+  const uOpacity = uniform(1.0);
 
-        // Compress outer distance (>150 pc) so the 3,200-ly HYG star cloud stays visible when zoomed out
-        float effDistPc = distPc < 150.0 ? distPc : 150.0 + pow(distPc - 150.0, 0.62) * 4.5;
-        float appMag = aAbsMag + 5.0 * log(max(effDistPc, 0.0005) / 10.0) / 2.302585;
-        float normMag = clamp((7.8 - appMag) / 9.4, 0.0, 1.0);
-        vNormMag = normMag;
-
-        vBrightness = mix(0.42, 1.72, pow(normMag, 1.15));
-        float baseSize = mix(2.1, 11.5, pow(normMag, 1.65));
-
-        // Slight distance boost for immediate neighborhood stars (< 30 Lj)
-        float nearBoost = (1.0 - smoothstep(2.0, 30.0, distLy)) * 5.0;
-
-        gl_PointSize = clamp((baseSize + nearBoost) * uPixelRatio * uSizeScale, 2.0, 18.0);
-        gl_Position = projectionMatrix * mvPosition;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform float uOpacity;
-      varying vec3 vColor;
-      varying float vBrightness;
-      varying float vNormMag;
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec2 c = gl_PointCoord - vec2(0.5);
-        float r = length(c) * 2.0;
-        if (r > 1.0) discard;
-
-        float coreExp = mix(3.8, 6.2, vNormMag);
-        float core = exp(-r * r * coreExp);
-        float halo = pow(max(0.0, 1.0 - r), 2.2) * (0.24 + 0.48 * vNormMag);
-        float alpha = clamp((core * 1.25 + halo) * vBrightness * uOpacity, 0.0, 1.0);
-
-        float whiteHot = pow(core, 2.4) * 0.42;
-        vec3 col = mix(vColor, vec3(1.0), whiteHot);
-        gl_FragColor = vec4(col * (1.0 + vBrightness * 0.55), alpha);
-      }
-    `,
+  const mat = new SpriteNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     toneMapped: false,
+  });
+  mat.sizeAttenuation = false;
+
+  if (buffers) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aPos: any = instancedBufferAttribute(buffers.positions, 'vec3');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aAbsMag: any = instancedBufferAttribute(buffers.absMags, 'float');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aColor: any = instancedBufferAttribute(buffers.colors, 'vec3');
+
+    const mvPos = modelViewMatrix.mul(vec4(aPos, 1.0));
+    const distLy = max(float(0.05), length(mvPos.xyz));
+    const distPc = distLy.div(3.261563777);
+    const effDistPc = select(
+      distPc.lessThan(150.0),
+      distPc,
+      float(150.0).add(pow(max(distPc.sub(150.0), float(0.001)), 0.62).mul(4.5))
+    );
+    const appMag = float(aAbsMag).add(log(max(effDistPc, float(0.0005)).div(10.0)).mul(5.0 / 2.302585));
+    const normMag = clamp(float(7.8).sub(appMag).div(9.4), 0.0, 1.0);
+    const brightness = mix(float(0.42), float(1.72), pow(normMag, 1.15));
+    const baseSize = mix(float(2.1), float(11.5), pow(normMag, 1.65));
+    const nearBoost = float(1.0).sub(smoothstep(2.0, 30.0, distLy)).mul(5.0);
+    const pxSize = clamp(baseSize.add(nearBoost).mul(uPixelRatio).mul(uSizeScale), 2.0, 18.0);
+
+    mat.positionNode = aPos;
+    mat.scaleNode = createPixelScaledSpriteScale(pxSize);
+
+    const outNode = Fn(() => {
+      const r = length(uv().sub(vec2(0.5)).mul(2.0));
+      If(r.greaterThan(1.0), () => {
+        Discard();
+      });
+      const coreExp = mix(float(3.8), float(6.2), normMag);
+      const core = exp(r.mul(r).negate().mul(coreExp));
+      const halo = pow(float(1.0).sub(r).max(0.0), 2.2).mul(float(0.24).add(normMag.mul(0.48)));
+      const alpha = clamp(core.mul(1.25).add(halo).mul(brightness).mul(uOpacity), 0.0, 1.0);
+      const whiteHot = pow(core, 2.4).mul(0.42);
+      const col = mix(vec3(aColor), vec3(1.0), whiteHot).mul(float(1.0).add(brightness.mul(0.55)));
+      return vec4(col, alpha);
+    })();
+    mat.colorNode = outNode.rgb;
+    mat.opacityNode = outNode.a;
+  }
+
+  return attachUniforms(mat, {
+    uPixelRatio,
+    uSizeScale,
+    uOpacity,
   });
 }

@@ -1,80 +1,95 @@
 import * as THREE from 'three';
+import { SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  clamp,
+  cos,
+  dot,
+  exp,
+  float,
+  fract,
+  instancedBufferAttribute,
+  length,
+  mix,
+  pow,
+  sin,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { attachUniforms, createPixelScaledSpriteScale } from './tslHelpers.ts';
 
-export function createStarfieldMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uPixelRatio: { value: Math.min(window.devicePixelRatio, 2) },
-      uSizeScale: { value: 1.0 },
-      uOpacity: { value: 1.0 },
-      uFaintFloor: { value: 0.36 },
-      uTime: { value: 0.0 },
-      uTwinkle: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      attribute float aMag;
-      attribute vec3 aColor;
-      uniform float uPixelRatio;
-      uniform float uSizeScale;
-      uniform float uFaintFloor;
-      uniform float uTime;
-      uniform float uTwinkle;
-      varying vec3 vColor;
-      varying float vBrightness;
-      varying float vNormMag;
+export interface StarfieldInstancedBuffers {
+  positions: THREE.InstancedBufferAttribute;
+  mags: THREE.InstancedBufferAttribute;
+  colors: THREE.InstancedBufferAttribute;
+}
 
-      void main() {
-        vColor = aColor;
-        // Convert visual magnitude (-1.5 .. 7.2) into crisp size & brightness
-        float normMag = clamp((7.2 - aMag) / 8.7, 0.0, 1.0);
-        vNormMag = normMag;
+export function createStarfieldMaterial(buffers?: StarfieldInstancedBuffers) {
+  const uPixelRatio = uniform(Math.min(typeof window !== 'undefined' ? window.devicePixelRatio : 1, 2));
+  const uSizeScale = uniform(1.0);
+  const uOpacity = uniform(1.0);
+  const uFaintFloor = uniform(0.36);
+  const uTime = uniform(0.0);
+  const uTwinkle = uniform(0.0);
 
-        float seed = fract(sin(dot(position.xyz, vec3(0.0127, 0.0311, 0.0193))) * 43758.5453);
-        float glint = 1.0;
-        if (uTwinkle > 0.01) {
-          float wave = 0.65 * sin(uTime * (2.6 + seed * 4.2) + seed * 62.83)
-                     + 0.35 * cos(uTime * (4.1 + seed * 3.3) - seed * 31.4);
-          glint = mix(1.0, 0.72 + 0.42 * (0.5 + 0.5 * wave), uTwinkle);
-        }
-
-        vBrightness = mix(uFaintFloor, 1.75, pow(normMag, 1.25)) * glint;
-
-        float baseSize = mix(2.0, 9.2, pow(normMag, 1.65));
-        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        gl_PointSize = clamp(baseSize * uPixelRatio * uSizeScale, 1.9, 13.5);
-        gl_Position = projectionMatrix * mvPosition;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform float uOpacity;
-      varying vec3 vColor;
-      varying float vBrightness;
-      varying float vNormMag;
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec2 c = gl_PointCoord - vec2(0.5);
-        float r = length(c) * 2.0;
-        if (r > 1.0) discard;
-
-        // Crisp pinpoint core with saturated spectral halo
-        float coreExp = mix(3.8, 6.2, vNormMag);
-        float core = exp(-r * r * coreExp);
-        float halo = pow(max(0.0, 1.0 - r), 2.2) * (0.24 + 0.48 * vNormMag);
-        float alpha = clamp((core * 1.25 + halo) * vBrightness * uOpacity, 0.0, 1.0);
-
-        float whiteHot = pow(core, 2.4) * 0.42;
-        vec3 col = mix(vColor, vec3(1.0), whiteHot);
-        gl_FragColor = vec4(col * (1.0 + vBrightness * 0.55), alpha);
-      }
-    `,
+  const mat = new SpriteNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     toneMapped: false,
+  });
+  mat.sizeAttenuation = false;
+
+  if (buffers) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aPos: any = instancedBufferAttribute(buffers.positions, 'vec3');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aMag: any = instancedBufferAttribute(buffers.mags, 'float');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aColor: any = instancedBufferAttribute(buffers.colors, 'vec3');
+
+    const normMag = clamp(float(7.2).sub(aMag).div(8.7), 0.0, 1.0);
+    const seed = fract(sin(dot(aPos, vec3(0.0127, 0.0311, 0.0193))).mul(43758.5453));
+    const wave = sin(uTime.mul(float(2.6).add(seed.mul(4.2))).add(seed.mul(62.83)))
+      .mul(0.65)
+      .add(cos(uTime.mul(float(4.1).add(seed.mul(3.3))).sub(seed.mul(31.4))).mul(0.35));
+    const glint = mix(float(1.0), float(0.72).add(float(0.5).add(wave.mul(0.5)).mul(0.42)), uTwinkle);
+    const brightness = mix(uFaintFloor, float(1.75), pow(normMag, 1.25)).mul(glint);
+    const baseSize = mix(float(2.0), float(9.2), pow(normMag, 1.65));
+    const pxSize = clamp(baseSize.mul(uPixelRatio).mul(uSizeScale), 1.9, 13.5);
+
+    mat.positionNode = aPos;
+    mat.scaleNode = createPixelScaledSpriteScale(pxSize);
+
+    const outNode = Fn(() => {
+      const r = length(uv().sub(vec2(0.5)).mul(2.0));
+      If(r.greaterThan(1.0), () => {
+        Discard();
+      });
+      const coreExp = mix(float(3.8), float(6.2), normMag);
+      const core = exp(r.mul(r).negate().mul(coreExp));
+      const halo = pow(float(1.0).sub(r).max(0.0), 2.2).mul(float(0.24).add(normMag.mul(0.48)));
+      const alpha = clamp(core.mul(1.25).add(halo).mul(brightness).mul(uOpacity), 0.0, 1.0);
+      const whiteHot = pow(core, 2.4).mul(0.42);
+      const col = mix(vec3(aColor), vec3(1.0), whiteHot).mul(float(1.0).add(brightness.mul(0.55)));
+      return vec4(col, alpha);
+    })();
+    mat.colorNode = outNode.rgb;
+    mat.opacityNode = outNode.a;
+  }
+
+  return attachUniforms(mat, {
+    uPixelRatio,
+    uSizeScale,
+    uOpacity,
+    uFaintFloor,
+    uTime,
+    uTwinkle,
   });
 }
 

@@ -457,14 +457,16 @@ export function buildOstseesonneCampground(
   const hedgeMat = createPrivetMaterial();
   const roofDarkMat = new THREE.MeshStandardMaterial({ color: 0x2a313a, roughness: 0.78, metalness: 0.12 });
   const metalSilverMat = new THREE.MeshStandardMaterial({ color: 0xb4bcc4, roughness: 0.42, metalness: 0.65 });
-  const treeCanopyMat = new THREE.MeshStandardMaterial({
-    color: 0x547139,
-    roughness: 0.92,
-    side: THREE.DoubleSide,
-    vertexColors: true,
-  });
+  const treeCanopyMat = applySeaBreeze(
+    new THREE.MeshStandardMaterial({
+      color: 0x547139,
+      roughness: 0.92,
+      side: THREE.DoubleSide,
+      vertexColors: true,
+    }),
+    params.weather
+  );
   const treeTrunkMat = new THREE.MeshStandardMaterial({ color: 0x4b3828, roughness: 0.95 });
-  applySeaBreeze(treeCanopyMat, params.weather);
   const pipeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf0f4f7, roughness: 0.46 });
   const pingPongBlueMat = new THREE.MeshStandardMaterial({ color: 0x2b5f92, roughness: 0.55 });
   const firePostRedMat = new THREE.MeshStandardMaterial({ color: 0xc92622, roughness: 0.46 });

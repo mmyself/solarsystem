@@ -1,5 +1,19 @@
 import * as THREE from 'three';
-import { coastalEyeGLSL, type CoastalUniforms } from '../shaders/geltingSky.ts';
+import { LineBasicNodeMaterial, NodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  exp,
+  float,
+  length,
+  mix,
+  mod,
+  positionLocal,
+  positionView,
+  smoothstep,
+  vec3,
+  vertexIndex,
+} from 'three/tsl';
+import { coastalEyeNode, type CoastalUniforms } from '../shaders/geltingSky.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
 export const weatherModes = ['fair', 'clouds', 'fog', 'rain', 'storm', 'auto'] as const;
@@ -47,7 +61,8 @@ export class CoastalWeather {
   }
 }
 
-// Only modify the dike's materials. A scene-wide THREE.Fog would also affect the orbital handoff.
+// Only modify the dike's NodeMaterials. A scene-wide THREE.Fog would also affect the orbital handoff.
+// Also eliminates the legacy GLSL `uCoastalHaze` undeclared-identifier error on horizon shaders.
 export function addCoastalHaze(root: THREE.Group, weather: CoastalUniforms, extra: THREE.Material[]) {
   const materials = new Set(extra);
   root.traverse(obj => {
@@ -56,23 +71,13 @@ export function addCoastalHaze(root: THREE.Group, weather: CoastalUniforms, extr
     for (const mat of list) materials.add(mat);
   });
   for (const mat of materials) {
-    const compile = mat.onBeforeCompile;
-    const key = mat.customProgramCacheKey();
-    mat.customProgramCacheKey = () => `${key}:coastal-haze`;
-    mat.onBeforeCompile = function (shader, renderer) {
-      compile.call(this, shader, renderer);
-      if (!shader.uniforms.uCoastalHaze) {
-        shader.uniforms.uCoastalHaze = weather.uCoastalHaze;
-        shader.fragmentShader = 'uniform vec4 uCoastalHaze;\n' + shader.fragmentShader;
-      }
-      // Reciprocal clip W is independent of the renderer's logarithmic depth buffer.
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <tonemapping_fragment>', `
-          float hazeDepth = uCoastalHaze.a / max(gl_FragCoord.w, 0.00001);
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, uCoastalHaze.rgb, 1.0 - exp(-hazeDepth));
-          #include <tonemapping_fragment>
-        `);
-    };
+    if (!(mat instanceof NodeMaterial)) continue;
+    const baseColor = mat.colorNode;
+    const hazeFactor = float(1.0).sub(exp(weather.uCoastalHaze.a.mul(positionView.z.negate()).negate()));
+    if (baseColor) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      mat.colorNode = mix(baseColor as any, weather.uCoastalHaze.rgb, hazeFactor);
+    }
   }
 }
 
@@ -84,51 +89,57 @@ export function createCoastalRain(weather: CoastalUniforms) {
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  const material = new THREE.ShaderMaterial({
-    uniforms: weather,
+  const material = new LineBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      ${coastalEyeGLSL}
-      uniform vec4 uConditions;
-      uniform float uTime;
-      uniform vec2 uWind;
-      varying float vAlpha;
-      void main() {
-        vec3 eye = coastalEye();
-        vec3 size = vec3(22.0, 15.0, 22.0);
-        vec3 p = position * size;
-        p.y -= uTime * (7.3 + 2.1 * position.x);
-        p.xz -= uWind * (0.56 + 0.18 * position.y);
-        vec3 delta = mod(p - eye + size * 0.5, size) - size * 0.5;
-        float range = length(delta);
-        float end = float(gl_VertexID % 2);
-        vAlpha = (1.0 - smoothstep(6.0, 10.8, range)) * smoothstep(0.35, 1.4, range)
-               * (0.38 + 0.62 * end) * (1.0 - smoothstep(80.0, 240.0, eye.y));
-        vec3 streak = vec3(0.016, -0.093, 0.048) * (0.72 + position.x * 0.52);
-        streak.xz *= 1.0 + 1.5 * uConditions.w;
-        vAlpha *= smoothstep(-4.15, -3.97, eye.y + delta.y);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(eye + delta + end * streak, 1.0);
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform vec4 uCoastalHaze;
-      uniform vec4 uConditions;
-      uniform float uOpacity;
-      varying float vAlpha;
-      void main() {
-        #include <logdepthbuf_fragment>
-        gl_FragColor = vec4(uCoastalHaze.rgb * 1.65 + vec3(0.075, 0.095, 0.125),
-                            vAlpha * (0.23 + 0.22 * uConditions.z) * uOpacity);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
   });
+
+  const rainAlpha = Fn(() => {
+    const eye = coastalEyeNode();
+    const size = vec3(22.0, 15.0, 22.0);
+    const p = vec3(
+      positionLocal.x.mul(size.x),
+      positionLocal.y.mul(size.y).sub(weather.uTime.mul(float(7.3).add(positionLocal.x.mul(2.1)))),
+      positionLocal.z.mul(size.z)
+    );
+    const pxz = p.xz.sub(weather.uWind.mul(float(0.56).add(positionLocal.y.mul(0.18))));
+    const shifted = vec3(pxz.x, p.y, pxz.y);
+    const delta = mod(shifted.sub(eye).add(size.mul(0.5)), size).sub(size.mul(0.5));
+    const range = length(delta);
+    const end = vertexIndex.mod(2).toFloat();
+    return float(1.0)
+      .sub(smoothstep(6.0, 10.8, range))
+      .mul(smoothstep(0.35, 1.4, range))
+      .mul(float(0.38).add(end.mul(0.62)))
+      .mul(float(1.0).sub(smoothstep(80.0, 240.0, eye.y)))
+      .mul(smoothstep(-4.15, -3.97, eye.y.add(delta.y)));
+  });
+
+  material.positionNode = Fn(() => {
+    const eye = coastalEyeNode();
+    const size = vec3(22.0, 15.0, 22.0);
+    const p = vec3(
+      positionLocal.x.mul(size.x),
+      positionLocal.y.mul(size.y).sub(weather.uTime.mul(float(7.3).add(positionLocal.x.mul(2.1)))),
+      positionLocal.z.mul(size.z)
+    );
+    const pxz = p.xz.sub(weather.uWind.mul(float(0.56).add(positionLocal.y.mul(0.18))));
+    const shifted = vec3(pxz.x, p.y, pxz.y);
+    const delta = mod(shifted.sub(eye).add(size.mul(0.5)), size).sub(size.mul(0.5));
+    const end = vertexIndex.mod(2).toFloat();
+    const streakScale = float(0.72).add(positionLocal.x.mul(0.52));
+    const windStretch = float(1.0).add(weather.uConditions.w.mul(1.5));
+    const streak = vec3(
+      float(0.016).mul(streakScale).mul(windStretch),
+      float(-0.093).mul(streakScale),
+      float(0.048).mul(streakScale).mul(windStretch)
+    );
+    return eye.add(delta).add(streak.mul(end));
+  })();
+
+  material.colorNode = weather.uCoastalHaze.rgb.mul(1.65).add(vec3(0.075, 0.095, 0.125));
+  material.opacityNode = rainAlpha().mul(float(0.23).add(weather.uConditions.z.mul(0.22))).mul(weather.uOpacity);
+
   const rain = new THREE.LineSegments(geometry, material);
   rain.frustumCulled = false;
   rain.renderOrder = 14;

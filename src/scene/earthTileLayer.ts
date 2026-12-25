@@ -18,7 +18,7 @@ interface CachedTile {
   x: number;
   y: number;
   mesh: THREE.Mesh;
-  material: THREE.ShaderMaterial;
+  material: ReturnType<typeof createEarthTileMaterial>;
   imageryTex: THREE.Texture | null;
   labelTex: THREE.Texture | null;
   elevationTex: THREE.Texture | null;

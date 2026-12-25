@@ -1,41 +1,69 @@
 import * as THREE from 'three';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  dot,
+  float,
+  instanceIndex,
+  max,
+  modelViewMatrix,
+  positionLocal,
+  sin,
+  smoothstep,
+  select,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import type { CoastalUniforms } from '../shaders/geltingSky.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
-// Deform in the planting frame, not along each randomly rotated plant's local axes.
+// Applies WebGPU-safe wind sway via TSL positionNode (replaces legacy onBeforeCompile hook).
 export function applySeaBreeze(
-  material: THREE.MeshStandardMaterial,
+  material: THREE.MeshStandardMaterial | MeshStandardNodeMaterial,
   weather: CoastalUniforms,
   shortGrass = false
-): void {
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.uWind = weather.uWind;
-    shader.uniforms.uConditions = weather.uConditions;
-    shader.uniforms.uLite = weather.uLite;
-    shader.uniforms.uShortGrass = { value: shortGrass };
-    shader.vertexShader = /* glsl */ `
-      uniform vec2 uWind;
-      uniform vec4 uConditions;
-      uniform bool uLite;
-      uniform bool uShortGrass;
-    ` + shader.vertexShader.replace('#include <begin_vertex>', /* glsl */ `
-      #include <begin_vertex>
-      vec3 root = instanceMatrix[3].xyz;
-      vec2 phase = root.xz + uWind;
-      float gust = 0.58 + 0.27 * sin(dot(phase, vec2(0.52, 0.38)))
-                 + 0.15 * sin(dot(phase, vec2(-0.83, 1.15)));
-      float flex = max(position.y, 0.0);
-      if (uShortGrass) {
-        float distanceM = length((modelViewMatrix * vec4(root, 1.0)).xyz);
-        float rangeM = uLite ? 10.0 : 23.0;
-        transformed.y -= 0.21 * smoothstep(rangeM * 0.6, rangeM, distanceM);
-      }
-      vec3 bend = vec3(0.31, 0.0, 0.95) * gust * flex * (uShortGrass ? 0.42 : 0.15);
-      bend *= 1.0 + 0.86 * uConditions.w - 0.65 * uConditions.y;
-      transformed.x += dot(normalize(instanceMatrix[0].xyz), bend);
-      transformed.z += dot(normalize(instanceMatrix[2].xyz), bend);
-    `);
-  };
+): MeshStandardNodeMaterial {
+  const nodeMat =
+    material instanceof MeshStandardNodeMaterial
+      ? material
+      : new MeshStandardNodeMaterial({
+          color: material.color,
+          map: material.map,
+          vertexColors: material.vertexColors,
+          roughness: material.roughness,
+          metalness: material.metalness,
+          side: material.side,
+          flatShading: material.flatShading,
+          transparent: material.transparent,
+          opacity: material.opacity,
+          alphaTest: material.alphaTest,
+        });
+
+  nodeMat.positionNode = Fn(() => {
+    const instPhase = instanceIndex.toFloat().mul(vec2(1.618, 2.718));
+    const phase = positionLocal.xz.add(instPhase).add(weather.uWind);
+    const gust = float(0.58)
+      .add(sin(dot(phase, vec2(0.52, 0.38))).mul(0.27))
+      .add(sin(dot(phase, vec2(-0.83, 1.15))).mul(0.15));
+    const flex = max(positionLocal.y, float(0.0));
+    const strength = float(shortGrass ? 0.42 : 0.15).mul(
+      float(1.0).add(weather.uConditions.w.mul(0.86)).sub(weather.uConditions.y.mul(0.65))
+    );
+    const bend = vec2(0.31, 0.95).mul(gust).mul(flex).mul(strength);
+    let y = positionLocal.y;
+    if (shortGrass) {
+      const distM = modelViewMatrix.mul(vec4(0.0, 0.0, 0.0, 1.0)).xyz.length();
+      const rangeM = select(weather.uLite, float(10.0), float(23.0));
+      y = y.sub(smoothstep(rangeM.mul(0.6), rangeM, distM).mul(0.21));
+    }
+    return vec3(positionLocal.x.add(bend.x), y, positionLocal.z.add(bend.y));
+  })();
+
+  if (material !== nodeMat) {
+    Object.assign(material, { userData: { ...material.userData, replacedByNodeMat: nodeMat } });
+  }
+  return nodeMat;
 }
 
 // A shaded, irregular interior with overlapping sprays of folded leaves at the edges.

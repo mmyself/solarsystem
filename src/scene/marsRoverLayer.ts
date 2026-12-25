@@ -1,4 +1,25 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  dot,
+  float,
+  min,
+  normalLocal,
+  normalWorld,
+  normalize,
+  positionLocal,
+  positionWorld,
+  pow,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec4,
+} from 'three/tsl';
+import { attachUniforms, type TslMaterialWithUniforms } from '../shaders/tslHelpers.ts';
 import { textureCache } from '../core/textureCache.ts';
 import { latLonToSphereLocal } from './earthTileMath.ts';
 import { createSolidDataTexture } from './proceduralTextures.ts';
@@ -53,93 +74,47 @@ export const MARS_ROVER_SITES: readonly MarsRoverSite[] = [
   },
 ];
 
-function createPatchShader(colorMap: THREE.Texture, demMap: THREE.Texture): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uColorMap: { value: colorMap },
-      uDemMap: { value: demMap },
-      uDispScale: { value: MARS_DISP_SCALE },
-      uSunPos: { value: new THREE.Vector3(0, 0, 0) },
-      uOpacity: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      uniform sampler2D uDemMap;
-      uniform float uDispScale;
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
+function createPatchShader(colorMap: THREE.Texture, demMap: THREE.Texture) {
+  const uColorMap = texture(colorMap);
+  const uDemMap = texture(demMap);
+  const uDispScale = uniform(MARS_DISP_SCALE);
+  const uSunPos = uniform(new THREE.Vector3(0, 0, 0));
+  const uOpacity = uniform(0.0);
 
-      void main() {
-        vUv = uv;
-        float h = texture2D(uDemMap, uv).r;
-        // Slight +0.0012 lift prevents z-fighting with the global Mars sphere while blending seams smoothly
-        vec3 displaced = position + normal * ((h - 0.5) * uDispScale + 0.0012);
-        vec4 wp = modelMatrix * vec4(displaced, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform sampler2D uColorMap;
-      uniform sampler2D uDemMap;
-      uniform vec3 uSunPos;
-      uniform float uOpacity;
-      varying vec2 vUv;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-
-      mat3 computeTBN(vec3 N, vec3 pos, vec2 uv) {
-        vec3 dp1 = dFdx(pos);
-        vec3 dp2 = dFdy(pos);
-        vec2 duv1 = dFdx(uv);
-        vec2 duv2 = dFdy(uv);
-        vec3 dp2perp = cross(dp2, N);
-        vec3 dp1perp = cross(N, dp1);
-        vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
-        vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-        float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
-        return mat3(T * invmax, B * invmax, N);
-      }
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        if (uOpacity <= 0.004) discard;
-
-        vec2 edge = min(vUv, 1.0 - vUv);
-        float borderFade = smoothstep(0.0, 0.24, min(edge.x, edge.y));
-        float alpha = uOpacity * borderFade;
-        if (alpha <= 0.004) discard;
-
-        float eps = 1.0 / 512.0;
-        float hL = texture2D(uDemMap, vec2(max(0.0, vUv.x - eps), vUv.y)).r;
-        float hR = texture2D(uDemMap, vec2(min(1.0, vUv.x + eps), vUv.y)).r;
-        float hD = texture2D(uDemMap, vec2(vUv.x, max(0.0, vUv.y - eps))).r;
-        float hU = texture2D(uDemMap, vec2(vUv.x, min(1.0, vUv.y + eps))).r;
-
-        vec3 Ngeom = normalize(vWorldNormal);
-        vec3 mapN = normalize(vec3((hL - hR) * 8.5, (hD - hU) * 8.5, 1.0));
-        vec3 N = normalize(computeTBN(Ngeom, vWorldPos, vUv) * mapN);
-
-        vec3 L = normalize(uSunPos - vWorldPos);
-        float geomFade = smoothstep(-0.08, 0.08, dot(Ngeom, L));
-        float ndotl = pow(max(0.0, dot(N, L)), 0.88) * geomFade;
-
-        vec3 albedo = texture2D(uColorMap, vUv).rgb;
-        vec3 col = albedo * (0.008 + ndotl * 1.25);
-        gl_FragColor = vec4(col, alpha);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     toneMapped: true,
   });
+
+  mat.positionNode = Fn(() => {
+    const h = uDemMap.sample(uv()).r;
+    return positionLocal.add(normalLocal.mul(h.sub(0.5).mul(uDispScale).add(0.0012)));
+  })();
+
+  const outNode = Fn(() => {
+    If(uOpacity.lessThanEqual(0.004), () => {
+      Discard();
+    });
+    const vUv = uv();
+    const edge = min(vUv, float(1.0).sub(vUv));
+    const borderFade = smoothstep(0.0, 0.24, min(edge.x, edge.y));
+    const alpha = uOpacity.mul(borderFade);
+    If(alpha.lessThanEqual(0.004), () => {
+      Discard();
+    });
+    const N = normalWorld.normalize();
+    const L = normalize(uSunPos.sub(positionWorld));
+    const ndl = dot(N, L);
+    const geomFade = smoothstep(-0.08, 0.08, ndl);
+    const ndotl = pow(ndl.max(0.0), 0.88).mul(geomFade);
+    const albedo = uColorMap.sample(vUv).rgb;
+    return vec4(albedo.mul(float(0.008).add(ndotl.mul(1.25))), alpha);
+  })();
+  mat.colorNode = outNode.rgb;
+  mat.opacityNode = outNode.a;
+
+  return attachUniforms(mat, { uColorMap, uDemMap, uDispScale, uSunPos, uOpacity });
 }
 
 function buildSphericalPatchGeometry(site: MarsRoverSite, segs = 64): THREE.BufferGeometry {
@@ -347,7 +322,7 @@ function buildMiniRoverMesh(withHelicopter: boolean, accentHex: number): {
 interface SiteHandle {
   site: MarsRoverSite;
   patchMesh: THREE.Mesh;
-  patchMat: THREE.ShaderMaterial;
+  patchMat: TslMaterialWithUniforms<THREE.Material>;
   roverAnchor: THREE.Group;
   roverRig: THREE.Group;
   rotor?: THREE.Mesh;

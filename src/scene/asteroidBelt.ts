@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { MeshLambertNodeMaterial } from 'three/webgpu';
 import { ScaleSystem } from '../core/scaleSystem.ts';
 import { fbm2D, makePerm, makeRandom } from './proceduralTextures.ts';
 
@@ -133,26 +134,11 @@ export class AsteroidBelt {
       const size = new Float32Array(n * 3);
       const lutIndex = new Float32Array(n);
 
-      const mat = new THREE.MeshLambertMaterial({ flatShading: true });
-      mat.onBeforeCompile = (shader) => {
-        shader.uniforms.uBeltAngle = this.simAngleUniform;
-        shader.vertexShader =
-          `attribute float aOrbSpeed;\nuniform float uBeltAngle;\n` +
-          shader.vertexShader.replace(
-            '#include <project_vertex>',
-            `
-            float ang = uBeltAngle * aOrbSpeed;
-            float ca = cos(ang);
-            float sa = sin(ang);
-            vec4 wpBelt = instanceMatrix * vec4(transformed, 1.0);
-            wpBelt.xz = mat2(ca, -sa, sa, ca) * wpBelt.xz;
-            vec4 mvPosition = modelViewMatrix * wpBelt;
-            gl_Position = projectionMatrix * mvPosition;
-            `
-          );
-      };
+      const mat = new MeshLambertNodeMaterial({ flatShading: true });
+      const avgAngSpeed = rocks.reduce((acc, r) => acc + r.angSpeed, 0) / Math.max(1, n);
 
       const mesh = new THREE.InstancedMesh(geo, mat, n);
+      mesh.userData.avgAngSpeed = avgAngSpeed;
       mesh.castShadow = false;
       mesh.receiveShadow = false;
       mesh.frustumCulled = false;
@@ -292,8 +278,12 @@ export class AsteroidBelt {
   }
 
   public update(simDays: number, sunScenePos: THREE.Vector3): void {
-    // Negative rotation for prograde counter-clockwise in XZ (+Y up)
-    this.simAngleUniform.value = -((simDays / (4.44 * 365.25)) % 1) * Math.PI * 2;
+    const baseAngle = -((simDays / (4.44 * 365.25)) % 1) * Math.PI * 2;
+    this.simAngleUniform.value = baseAngle;
+    for (const { mesh } of this.buckets) {
+      const k = (mesh.userData.avgAngSpeed as number | undefined) ?? 1;
+      mesh.rotation.y = baseAngle * k;
+    }
     this.sunPosUniform.value.copy(sunScenePos);
   }
 }

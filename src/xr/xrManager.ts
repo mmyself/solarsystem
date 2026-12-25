@@ -1,4 +1,8 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { Fn, acos, clamp, max, normalize, positionLocal, smoothstep, uniform, vec3, vec4, Discard, If } from 'three/tsl';
+import type { AppRenderer } from '../core/rendererTypes.ts';
+import { attachUniforms } from '../shaders/tslHelpers.ts';
 import type { GroundSite, Selection, SpaceDomain } from '../controls/cameraController.ts';
 import { clampDustupsWalk, clampIrhoudWalk, sampleDustupsHeightM, sampleIrhoudHeightM } from '../scene/earthLandmarkScene.ts';
 import type { JourneyPreset, JourneyStage } from '../controls/cosmicJourney.ts';
@@ -79,37 +83,28 @@ export interface XrCallbacks {
   onSessionStateChange: (inXr: boolean, isAr: boolean) => void;
 }
 
-function createVignetteMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uVignette: { value: 0.0 },
-      uFade: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec3 vLocalDir;
-      void main() {
-        vLocalDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uVignette;
-      uniform float uFade;
-      varying vec3 vLocalDir;
-      void main() {
-        // View direction in camera space is (0, 0, -1)
-        float rad = acos(clamp(-vLocalDir.z, -1.0, 1.0));
-        float edge = smoothstep(0.46, 0.92, rad);
-        float alpha = max(uFade, clamp(edge * uVignette, 0.0, 0.85));
-        if (alpha <= 0.004) discard;
-        gl_FragColor = vec4(0.0, 0.0, 0.02, alpha);
-      }
-    `,
+function createVignetteMaterial() {
+  const uVignette = uniform(0.0);
+  const uFade = uniform(0.0);
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthTest: false,
     depthWrite: false,
     side: THREE.BackSide,
   });
+  const outNode = Fn(() => {
+    const dir = normalize(positionLocal);
+    const rad = acos(clamp(dir.z.negate(), -1.0, 1.0));
+    const edge = smoothstep(0.46, 0.92, rad);
+    const alpha = max(uFade, clamp(edge.mul(uVignette), 0.0, 0.85));
+    If(alpha.lessThanEqual(0.004), () => {
+      Discard();
+    });
+    return vec4(vec3(0.0, 0.0, 0.02), alpha);
+  })();
+  mat.colorNode = outNode.rgb;
+  mat.opacityNode = outNode.a;
+  return attachUniforms(mat, { uVignette, uFade });
 }
 
 function createReopenTabMesh(): THREE.Mesh {
@@ -155,7 +150,7 @@ export class XRManager {
   private readonly raycaster = new THREE.Raycaster();
   private readonly panel: XRPanel;
   private readonly reopenTab: THREE.Mesh;
-  private readonly vignetteMat: THREE.ShaderMaterial;
+  private readonly vignetteMat: ReturnType<typeof createVignetteMaterial>;
   private readonly vignetteMesh: THREE.Mesh;
   private panelHidden = false;
   private vignetteLevel = 0;
@@ -205,7 +200,7 @@ export class XRManager {
   private readonly tmpMat4 = new THREE.Matrix4();
 
   constructor(
-    private readonly renderer: THREE.WebGLRenderer,
+    private readonly renderer: AppRenderer,
     private readonly scene: THREE.Scene,
     private readonly camera: THREE.PerspectiveCamera,
     private readonly solarScene: SolarSystemScene,

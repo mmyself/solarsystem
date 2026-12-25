@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { Discard, Fn, If, clamp, float, mix, pow, sin, uniform, uv, vec3, vec4 } from 'three/tsl';
+import { attachUniforms } from '../shaders/tslHelpers.ts';
 import { AU_UNITS, DAY_MS, type Vec3D, vec3d } from '../core/coordinates.ts';
 import { geoLerp } from '../core/coordinates.ts';
 import type { ScaleSystem } from '../core/scaleSystem.ts';
@@ -492,36 +495,29 @@ function buildOrganicLobe(
   return geo;
 }
 
-function createJetMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      varying vec2 vUv;
-      void main() {
-        float axial = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 1.45);
-        float pulse = 0.85 + 0.15 * sin(uTime * 3.4 - vUv.y * 12.0 + vUv.x * 6.2831);
-        float alpha = axial * pulse * 0.48;
-        if (alpha < 0.005) discard;
-        vec3 col = mix(vec3(0.42, 0.78, 1.0), vec3(0.88, 0.96, 1.0), axial);
-        gl_FragColor = vec4(col * alpha, alpha);
-      }
-    `,
+function createJetMaterial() {
+  const uTime = uniform(0);
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
     toneMapped: false,
   });
+  const outNode = Fn(() => {
+    const vUv = uv();
+    const axial = pow(clamp(float(1.0).sub(vUv.y), 0.0, 1.0), 1.45);
+    const pulse = float(0.85).add(sin(uTime.mul(3.4).sub(vUv.y.mul(12.0)).add(vUv.x.mul(6.2831))).mul(0.15));
+    const alpha = axial.mul(pulse).mul(0.48);
+    If(alpha.lessThan(0.005), () => {
+      Discard();
+    });
+    const col = mix(vec3(0.42, 0.78, 1.0), vec3(0.88, 0.96, 1.0), axial);
+    return vec4(col.mul(alpha), alpha);
+  })();
+  mat.colorNode = outNode.rgb;
+  mat.opacityNode = outNode.a;
+  return attachUniforms(mat, { uTime });
 }
 
 export class DwarfAndExoticLayer {

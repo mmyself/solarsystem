@@ -1,141 +1,120 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  cameraPosition,
+  clamp,
+  dot,
+  float,
+  frontFacing,
+  length,
+  max,
+  min,
+  mix,
+  normalWorld,
+  normalize,
+  positionWorld,
+  pow,
+  select,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { attachUniforms, tslNoise2D } from './tslHelpers.ts';
 
 export interface NebulaPhotoOptions {
   texture: THREE.Texture;
   is3D: boolean;
-  layerDepth: number; // -1 (back halo), 0 (hero core), +1 (front halo)
+  layerDepth: number;
   opacityScale?: number;
   seed?: number;
 }
 
-export function createNebulaPhotoMaterial(opts: NebulaPhotoOptions): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uMap: { value: opts.texture },
-      uDetailMap: { value: opts.texture },
-      uDetailMix: { value: 0.0 },
-      uParallaxStrength: { value: Math.abs(opts.layerDepth) < 0.5 ? 0.022 : 0.0 },
-      uIs3D: { value: opts.is3D ? 1.0 : 0.0 },
-      uLayerDepth: { value: opts.layerDepth },
-      uOpacity: { value: opts.opacityScale ?? 1.0 },
-      uSeed: { value: opts.seed ?? 1.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      varying vec2 vParallaxUv;
-      void main() {
-        vUv = uv;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        vec3 camToFrag = normalize(cameraPosition - wp.xyz);
-        vec3 axX = normalize(mat3(modelMatrix) * vec3(1.0, 0.0, 0.0));
-        vec3 axY = normalize(mat3(modelMatrix) * vec3(0.0, 1.0, 0.0));
-        vParallaxUv = vec2(dot(camToFrag, axX), dot(camToFrag, axY));
-        gl_Position = projectionMatrix * viewMatrix * wp;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform sampler2D uMap;
-      uniform sampler2D uDetailMap;
-      uniform float uDetailMix;
-      uniform float uParallaxStrength;
-      uniform float uIs3D;
-      uniform float uLayerDepth;
-      uniform float uOpacity;
-      uniform float uSeed;
+export function createNebulaPhotoMaterial(opts: NebulaPhotoOptions) {
+  const uMap = texture(opts.texture);
+  const uDetailMap = texture(opts.texture);
+  const uDetailMix = uniform(0.0);
+  const uParallaxStrength = uniform(Math.abs(opts.layerDepth) < 0.5 ? 0.022 : 0.0);
+  const uIs3D = uniform(opts.is3D ? 1.0 : 0.0);
+  const uLayerDepth = uniform(opts.layerDepth);
+  const uOpacity = uniform(opts.opacityScale ?? 1.0);
+  const uSeed = uniform(opts.seed ?? 1.0);
 
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      varying vec2 vParallaxUv;
-
-      float hash21(vec2 p) {
-        p = fract(p * vec2(127.1, 311.7) + uSeed * 0.13);
-        p += dot(p, p + 34.23);
-        return fract(p.x * p.y);
-      }
-
-      float noise2(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-          u.y
-        );
-      }
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec2 uvBase = vUv;
-        if (uIs3D > 0.5 && !gl_FrontFacing) {
-          uvBase.x = 1.0 - uvBase.x;
-        }
-        vec2 centered = (uvBase - 0.5) * 2.0;
-        float r = length(centered);
-        if (r > 1.0) discard;
-
-        // Slight zoom/shift on front & back parallax layers so depth separation feels organic
-        float zoom = 1.0 - abs(uLayerDepth) * 0.08;
-        vec2 shift = vec2(uLayerDepth * 0.015, -uLayerDepth * 0.01);
-        vec2 uvSample = (uvBase - 0.5) * zoom + 0.5 + shift;
-
-        vec3 baseRough = texture2D(uMap, clamp(uvSample, 0.002, 0.998)).rgb;
-        float roughLuma = dot(baseRough, vec3(0.2126, 0.7152, 0.0722));
-        vec2 parUv = clamp(uvSample - vParallaxUv * (roughLuma - 0.35) * uParallaxStrength, 0.002, 0.998);
-
-        vec3 baseCol = uParallaxStrength > 0.0001 ? texture2D(uMap, parUv).rgb : baseRough;
-        vec3 texCol = uDetailMix > 0.001
-          ? mix(baseCol, texture2D(uDetailMap, parUv).rgb, clamp(uDetailMix, 0.0, 1.0))
-          : baseCol;
-
-        // Key out black space background smoothly without losing delicate colored gas
-        float luma = dot(texCol, vec3(0.2126, 0.7152, 0.0722));
-        float maxC = max(texCol.r, max(texCol.g, texCol.b));
-        float minC = min(texCol.r, min(texCol.g, texCol.b));
-        float chroma = maxC - minC;
-        float signal = max(luma, chroma * 0.85);
-        float bgKey = smoothstep(0.035, 0.21, signal);
-
-        // 2-octave FBM feathered radial mask to dissolve edges cleanly into starfield
-        float n1 = noise2(centered * 3.4 + uSeed * 0.17);
-        float n2 = noise2(centered * 7.6 - uSeed * 0.31);
-        float edgeFbm = n1 * 0.65 + n2 * 0.35;
-        float radialMask = 1.0 - smoothstep(0.30, 0.92, r + (edgeFbm - 0.5) * 0.28);
-
-        // Outer halo layers focus on softer wider emission; center core preserves crisp telescope detail
-        vec3 col = texCol;
-        if (abs(uLayerDepth) > 0.5) {
-          col = pow(max(texCol, vec3(0.0)), vec3(1.18)) * 0.95;
-        } else {
-          col = pow(max(texCol, vec3(0.0)), vec3(0.94)) * 1.08;
-        }
-
-        float viewFade = 1.0;
-        if (uIs3D > 0.5) {
-          vec3 V = normalize(cameraPosition - vWorldPos);
-          float ndotv = abs(dot(normalize(vWorldNormal), V));
-          viewFade = pow(smoothstep(0.18, 0.96, ndotv), 1.6);
-        }
-
-        float alpha = clamp(bgKey * radialMask * uOpacity * viewFade, 0.0, 1.0);
-        if (alpha < 0.006) discard;
-
-        gl_FragColor = vec4(col * alpha, alpha);
-      }
-    `,
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
     toneMapped: false,
+  });
+
+  const outNode = Fn(() => {
+    const rawUv = uv();
+    const flipX = select(uIs3D.greaterThan(0.5).and(frontFacing.not()), float(1.0).sub(rawUv.x), rawUv.x);
+    const uvBase = vec2(flipX, rawUv.y);
+    const centered = uvBase.sub(0.5).mul(2.0);
+    const r = length(centered);
+    If(r.greaterThan(1.0), () => {
+      Discard();
+    });
+
+    const zoom = float(1.0).sub(abs(uLayerDepth).mul(0.08));
+    const shift = vec2(uLayerDepth.mul(0.015), uLayerDepth.mul(-0.01));
+    const uvSample = clamp(uvBase.sub(0.5).mul(zoom).add(0.5).add(shift), vec2(0.002), vec2(0.998));
+
+    const baseCol = uMap.sample(uvSample).rgb;
+    const texCol = select(
+      uDetailMix.greaterThan(0.001),
+      mix(baseCol, uDetailMap.sample(uvSample).rgb, clamp(uDetailMix, 0.0, 1.0)),
+      baseCol
+    );
+
+    const luma = dot(texCol, vec3(0.2126, 0.7152, 0.0722));
+    const maxC = max(texCol.r, max(texCol.g, texCol.b));
+    const minC = min(texCol.r, min(texCol.g, texCol.b));
+    const signal = max(luma, maxC.sub(minC).mul(0.85));
+    const bgKey = smoothstep(0.035, 0.21, signal);
+
+    const n1 = tslNoise2D(centered.mul(3.4).add(uSeed.mul(0.17)));
+    const n2 = tslNoise2D(centered.mul(7.6).sub(uSeed.mul(0.31)));
+    const edgeFbm = n1.mul(0.65).add(n2.mul(0.35));
+    const radialMask = float(1.0).sub(smoothstep(0.30, 0.92, r.add(edgeFbm.sub(0.5).mul(0.28))));
+
+    const isHalo = abs(uLayerDepth).greaterThan(0.5);
+    const col = select(
+      isHalo,
+      pow(max(texCol, vec3(0.0)), vec3(1.18)).mul(0.95),
+      pow(max(texCol, vec3(0.0)), vec3(0.94)).mul(1.08)
+    );
+
+    const V = normalize(cameraPosition.sub(positionWorld));
+    const ndotv = abs(dot(normalWorld.normalize(), V));
+    const viewFade = select(uIs3D.greaterThan(0.5), pow(smoothstep(0.18, 0.96, ndotv), 1.6), float(1.0));
+    const alpha = clamp(bgKey.mul(radialMask).mul(uOpacity).mul(viewFade), 0.0, 1.0);
+    If(alpha.lessThan(0.006), () => {
+      Discard();
+    });
+    return vec4(col.mul(alpha), alpha);
+  })();
+
+  mat.colorNode = outNode.rgb;
+  mat.opacityNode = outNode.a;
+
+  return attachUniforms(mat, {
+    uMap,
+    uDetailMap,
+    uDetailMix,
+    uParallaxStrength,
+    uIs3D,
+    uLayerDepth,
+    uOpacity,
+    uSeed,
   });
 }

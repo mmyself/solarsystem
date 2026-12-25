@@ -1,40 +1,81 @@
 import * as THREE from 'three';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  abs,
+  clamp,
+  cos,
+  cross,
+  dot,
+  float,
+  inversesqrt,
+  max,
+  mix,
+  modelViewMatrix,
+  normalLocal,
+  normalView,
+  normalize,
+  positionLocal,
+  positionView,
+  pow,
+  reflect,
+  sin,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+} from 'three/tsl';
 import { makeRandom } from './proceduralTextures.ts';
 
 // After pavilion batching, vertices and lamp centres are both in coast space.
 // Keep this local to the terrace instead of adding four lights to every material in the scene.
 export function addTerraceLighting(
-  materials: THREE.MeshStandardMaterial[],
+  materials: Array<THREE.MeshStandardMaterial | MeshStandardNodeMaterial>,
   lamps: THREE.Vector3[],
   intensity: THREE.IUniform<number>
-) {
+): MeshStandardNodeMaterial[] {
+  const uLampLevel = uniform(intensity.value);
+  const lampNodes = lamps.map((p) => uniform(p));
+  // Keep caller object in sync when intensity.value is mutated
+  Object.defineProperty(intensity, 'value', {
+    get: () => uLampLevel.value,
+    set: (v: number) => {
+      uLampLevel.value = v;
+    },
+    configurable: true,
+  });
+
+  const out: MeshStandardNodeMaterial[] = [];
   for (const material of materials) {
-    material.onBeforeCompile = (shader) => {
-      shader.uniforms.uLamps = { value: lamps };
-      shader.uniforms.uLampLevel = intensity;
-      shader.vertexShader = 'varying vec3 vTerracePos, vTerraceNormal;\n' + shader.vertexShader.replace('#include <begin_vertex>', `
-        #include <begin_vertex>
-        vTerracePos = position;
-        vTerraceNormal = normal;
-      `);
-      shader.fragmentShader = `
-        varying vec3 vTerracePos, vTerraceNormal;
-        uniform vec3 uLamps[${lamps.length}];
-        uniform float uLampLevel;
-      ` + shader.fragmentShader.replace('#include <emissivemap_fragment>', `
-        #include <emissivemap_fragment>
-        float pool = 0.0;
-        for (int i = 0; i < ${lamps.length}; i++) {
-          vec3 delta = uLamps[i] - vTerracePos;
-          float distanceSq = dot(delta, delta);
-          float cone = 1.0 - smoothstep(0.05, 3.7, dot(delta.xz, delta.xz));
-          float incidence = dot(vTerraceNormal, delta) * inversesqrt(max(distanceSq, 0.001));
-          pool += cone * (0.12 + 0.88 * max(0.0, incidence)) / (0.37 + distanceSq);
-        }
-        totalEmissiveRadiance += diffuseColor.rgb * vec3(1.0, 0.54, 0.22) * pool * uLampLevel;
-      `);
-    };
+    const nodeMat =
+      material instanceof MeshStandardNodeMaterial
+        ? material
+        : new MeshStandardNodeMaterial({
+            color: material.color,
+            map: material.map,
+            bumpMap: material.bumpMap,
+            bumpScale: material.bumpScale,
+            roughness: material.roughness,
+            metalness: material.metalness,
+            side: material.side,
+          });
+    nodeMat.emissiveNode = Fn(() => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let pool: any = float(0.0);
+      for (let i = 0; i < lampNodes.length; i++) {
+        const delta = lampNodes[i].sub(positionLocal);
+        const distSq = dot(delta, delta);
+        const cone = float(1.0).sub(smoothstep(0.05, 3.7, dot(delta.xz, delta.xz)));
+        const incidence = dot(normalLocal, delta).mul(inversesqrt(max(distSq, float(0.001))));
+        pool = pool.add(cone.mul(float(0.12).add(max(float(0.0), incidence).mul(0.88))).div(float(0.37).add(distSq)));
+      }
+      return vec3(1.0, 0.54, 0.22).mul(pool).mul(uLampLevel);
+    })();
+    out.push(nodeMat);
   }
+  return out;
 }
 
 export function createInteriorLight(): THREE.CanvasTexture {
@@ -58,7 +99,7 @@ export function createInteriorLight(): THREE.CanvasTexture {
   return map;
 }
 
-export function createWindowGlass(): THREE.MeshStandardMaterial {
+export function createWindowGlass(): MeshStandardNodeMaterial {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 256;
   const ctx = canvas.getContext('2d')!;
@@ -79,26 +120,23 @@ export function createWindowGlass(): THREE.MeshStandardMaterial {
   const map = new THREE.CanvasTexture(canvas);
   map.colorSpace = THREE.SRGBColorSpace;
   map.wrapS = THREE.RepeatWrapping;
-  const glass = new THREE.MeshStandardMaterial({ map, color: 0xafc3ce, metalness: 0.2, roughness: 0.16 });
-  glass.onBeforeCompile = (shader) => {
-    // Project the distant horizon in the dike's local frame, independently of the pane UVs.
-    shader.vertexShader = 'varying vec3 vCoastUp;\n' + shader.vertexShader.replace('#include <project_vertex>', `
-      #include <project_vertex>
-      vCoastUp = normalize(modelViewMatrix[1].xyz);
-    `);
-    shader.fragmentShader = 'varying vec3 vCoastUp;\n' + shader.fragmentShader.replace('#include <map_fragment>', `
-      vec3 ray = normalize(-vViewPosition);
-      vec3 paneNormal = normalize(vNormal);
-      vec3 reflected = reflect(ray, paneNormal);
-      vec2 skyUv = vec2(dot(reflected, cross(vCoastUp, paneNormal)), dot(reflected, vCoastUp)) * 0.74 + 0.5;
-      vec3 sky = texture2D(map, skyUv).rgb;
-      float curtain = smoothstep(0.27, 0.39, abs(vMapUv.x - 0.5));
-      float folds = 0.14 + 0.055 * sin(vMapUv.x * 106.0) + 0.032 * cos(vMapUv.x * 59.0);
-      vec3 interior = vec3(0.025, 0.029, 0.027) + vec3(1.0, 0.91, 0.8) * folds * curtain;
-      float fresnel = pow(1.0 - abs(dot(ray, paneNormal)), 3.0);
-      diffuseColor.rgb *= mix(interior, sky, 0.43 + 0.5 * fresnel);
-    `);
-  };
+  const glass = new MeshStandardNodeMaterial({ color: 0xafc3ce, metalness: 0.2, roughness: 0.16 });
+  const mapNode = texture(map);
+  glass.colorNode = Fn(() => {
+    const ray = normalize(positionView.negate());
+    const paneNormal = normalize(normalView);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const coastUp: any = normalize((modelViewMatrix as any).element(1).xyz);
+    const reflected = reflect(ray, paneNormal);
+    const skyUv = vec2(dot(reflected, cross(coastUp, paneNormal)), dot(reflected, coastUp)).mul(0.74).add(0.5);
+    const sky = mapNode.sample(skyUv).rgb;
+    const uvX = uv().x;
+    const curtain = smoothstep(0.27, 0.39, abs(uvX.sub(0.5)));
+    const folds = float(0.14).add(sin(uvX.mul(106.0)).mul(0.055)).add(cos(uvX.mul(59.0)).mul(0.032));
+    const interior = vec3(0.025, 0.029, 0.027).add(vec3(1.0, 0.91, 0.8).mul(folds).mul(curtain));
+    const fresnel = pow(clamp(float(1.0).sub(abs(dot(ray, paneNormal))), 0.0, 1.0), 3.0);
+    return vec3(0.686, 0.765, 0.808).mul(mix(interior, sky, float(0.43).add(fresnel.mul(0.5))));
+  })();
   return glass;
 }
 

@@ -27,7 +27,7 @@ export interface NeighborGalaxyHandle {
   hitMesh?: THREE.Mesh;
   beaconSprite?: THREE.Sprite;
   beaconMat?: THREE.SpriteMaterial;
-  photoMats: THREE.ShaderMaterial[];
+  photoMats: ReturnType<typeof createGalaxyPhotoMaterial>[];
   baseMap?: THREE.Texture;
   heroUrl?: string;
   heroTex?: THREE.Texture | null;

@@ -1,4 +1,34 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  atan,
+  cameraPosition,
+  clamp,
+  cos,
+  dot,
+  exp,
+  float,
+  max,
+  mix,
+  normalWorld,
+  normalize,
+  positionLocal,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  uv,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import type { AppRenderer } from '../core/rendererTypes.ts';
+import { getRendererMaxAnisotropy, getRendererMaxTextureSize } from '../core/rendererTypes.ts';
+import { attachUniforms } from '../shaders/tslHelpers.ts';
 import {
   getGalileanMoonsAU,
   getKeplerMoonOffsetAU,
@@ -142,89 +172,78 @@ function createSpecialMoonTexture(moonId: string): THREE.CanvasTexture | null {
   return tex;
 }
 
-function createEarthAuroraMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uSunPos: { value: new THREE.Vector3(0, 0, 0) },
-      uOpacity: { value: 0.9 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec3 vLocalDir;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      void main() {
-        vLocalDir = normalize(position);
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform float uTime;
-      uniform vec3 uSunPos;
-      uniform float uOpacity;
-      varying vec3 vLocalDir;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      void main() {
-        #include <logdepthbuf_fragment>
-        float latAbs = abs(vLocalDir.y);
-        float oval = exp(-pow((latAbs - 0.90) / 0.042, 2.0));
-        if (oval < 0.02) discard;
+function createEarthAuroraMaterial() {
+  const uTime = uniform(0);
+  const uSunPos = uniform(new THREE.Vector3(0, 0, 0));
+  const uOpacity = uniform(0.9);
 
-        vec3 L = normalize(uSunPos - vWorldPos);
-        float nightMask = 1.0 - smoothstep(-0.22, 0.18, dot(normalize(vWorldNormal), L));
-        if (nightMask < 0.02) discard;
-
-        float lon = atan(vLocalDir.z, vLocalDir.x);
-        float curtain = 0.5 + 0.5 * sin(lon * 11.0 + uTime * 0.65 + sin(lon * 4.0 - uTime * 0.35) * 1.8);
-        float ripple = 0.65 + 0.35 * sin(lon * 27.0 - uTime * 1.15);
-        float band = pow(curtain, 1.6) * ripple;
-
-        float cycle = uTime * 0.082;
-        float cyanPhase = pow(0.5 + 0.5 * cos(cycle), 1.5);
-        float goldPhase = pow(0.5 + 0.5 * cos(cycle - 2.0944), 1.8);
-        float redPhase  = pow(0.5 + 0.5 * cos(cycle - 4.1888), 1.8);
-
-        float goldSurge = 0.5 + 0.5 * sin(lon * 2.0 - uTime * 0.12 + curtain * 1.6);
-        float redSurge  = 0.5 + 0.5 * sin(lon * 2.0 + uTime * 0.10);
-        float pinkSurge = 0.5 + 0.5 * sin(lon * 3.0 + uTime * 0.15);
-        float cyanSurge = 0.5 + 0.5 * sin(lon * 4.0 - uTime * 0.16);
-
-        vec3 emerald       = vec3(0.16, 0.96, 0.52);
-        vec3 goldenYellow  = vec3(0.98, 0.88, 0.24);
-        vec3 crimsonRed    = vec3(0.96, 0.16, 0.24);
-        vec3 magentaPink   = vec3(0.98, 0.24, 0.62);
-        vec3 cyanBlue      = vec3(0.16, 0.78, 1.00);
-        vec3 royalViolet   = vec3(0.60, 0.24, 0.96);
-
-        float lowerFringe = smoothstep(0.84, 0.865, latAbs) * (1.0 - smoothstep(0.87, 0.895, latAbs));
-        float upperCrown  = smoothstep(0.905, 0.965, latAbs);
-
-        vec3 col = mix(emerald, goldenYellow, clamp(0.14 + 0.76 * goldPhase * (0.45 + 0.55 * goldSurge), 0.0, 0.90));
-        col = mix(col, cyanBlue, clamp(0.10 + 0.52 * cyanPhase * (0.45 + 0.55 * cyanSurge), 0.0, 0.62) * ripple);
-        col = mix(col, magentaPink, lowerFringe * (0.30 + 0.55 * (0.5 * pinkSurge + 0.5 * redPhase)));
-        float crownMix = clamp(0.22 + 0.72 * redPhase * (0.45 + 0.55 * redSurge), 0.0, 0.94);
-        vec3 crownCol = mix(crimsonRed, royalViolet, smoothstep(0.925, 0.96, latAbs) * (0.45 + 0.55 * (1.0 - redSurge)));
-        col = mix(col, crownCol, upperCrown * crownMix);
-
-        float alpha = oval * nightMask * band * uOpacity * 0.62;
-        if (alpha < 0.005) discard;
-        gl_FragColor = vec4(col * alpha * 1.65, alpha);
-      }
-    `,
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.FrontSide,
     toneMapped: false,
   });
+
+  const outNode = Fn(() => {
+    const dir = normalize(positionLocal);
+    const latAbs = abs(dir.y);
+    const dOval = latAbs.sub(0.90).div(0.042);
+    const oval = exp(dOval.mul(dOval).negate());
+    If(oval.lessThan(0.02), () => {
+      Discard();
+    });
+
+    const L = normalize(uSunPos.sub(positionWorld));
+    const nightMask = float(1.0).sub(smoothstep(-0.22, 0.18, dot(normalWorld.normalize(), L)));
+    If(nightMask.lessThan(0.02), () => {
+      Discard();
+    });
+
+    const lon = atan(dir.z, dir.x);
+    const curtain = float(0.5).add(
+      sin(lon.mul(11.0).add(uTime.mul(0.65)).add(sin(lon.mul(4.0).sub(uTime.mul(0.35))).mul(1.8))).mul(0.5)
+    );
+    const ripple = float(0.65).add(sin(lon.mul(27.0).sub(uTime.mul(1.15))).mul(0.35));
+    const band = pow(curtain, 1.6).mul(ripple);
+
+    const cycle = uTime.mul(0.082);
+    const cyanPhase = pow(float(0.5).add(cos(cycle).mul(0.5)), 1.5);
+    const goldPhase = pow(float(0.5).add(cos(cycle.sub(2.0944)).mul(0.5)), 1.8);
+    const redPhase = pow(float(0.5).add(cos(cycle.sub(4.1888)).mul(0.5)), 1.8);
+
+    const goldSurge = float(0.5).add(sin(lon.mul(2.0).sub(uTime.mul(0.12)).add(curtain.mul(1.6))).mul(0.5));
+    const redSurge = float(0.5).add(sin(lon.mul(2.0).add(uTime.mul(0.10))).mul(0.5));
+    const pinkSurge = float(0.5).add(sin(lon.mul(3.0).add(uTime.mul(0.15))).mul(0.5));
+    const cyanSurge = float(0.5).add(sin(lon.mul(4.0).sub(uTime.mul(0.16))).mul(0.5));
+
+    const emerald = vec3(0.16, 0.96, 0.52);
+    const goldenYellow = vec3(0.98, 0.88, 0.24);
+    const crimsonRed = vec3(0.96, 0.16, 0.24);
+    const magentaPink = vec3(0.98, 0.24, 0.62);
+    const cyanBlue = vec3(0.16, 0.78, 1.00);
+    const royalViolet = vec3(0.60, 0.24, 0.96);
+
+    const lowerFringe = smoothstep(0.84, 0.865, latAbs).mul(float(1.0).sub(smoothstep(0.87, 0.895, latAbs)));
+    const upperCrown = smoothstep(0.905, 0.965, latAbs);
+
+    let col: any = mix(emerald, goldenYellow, clamp(float(0.14).add(goldPhase.mul(0.76).mul(float(0.45).add(goldSurge.mul(0.55)))), 0.0, 0.90));
+    col = mix(col, cyanBlue, clamp(float(0.10).add(cyanPhase.mul(0.52).mul(float(0.45).add(cyanSurge.mul(0.55)))), 0.0, 0.62).mul(ripple));
+    col = mix(col, magentaPink, lowerFringe.mul(float(0.30).add(pinkSurge.mul(0.5).add(redPhase.mul(0.5)).mul(0.55))));
+    const crownMix = clamp(float(0.22).add(redPhase.mul(0.72).mul(float(0.45).add(redSurge.mul(0.55)))), 0.0, 0.94);
+    const crownCol = mix(crimsonRed, royalViolet, smoothstep(0.925, 0.96, latAbs).mul(float(0.45).add(float(1.0).sub(redSurge).mul(0.55))));
+    col = mix(col, crownCol, upperCrown.mul(crownMix));
+
+    const alpha = oval.mul(nightMask).mul(band).mul(uOpacity).mul(0.62);
+    If(alpha.lessThan(0.005), () => {
+      Discard();
+    });
+    return vec4(col.mul(alpha).mul(1.65), alpha);
+  })();
+
+  mat.colorNode = outNode.rgb;
+  mat.opacityNode = outNode.a;
+  return attachUniforms(mat, { uTime, uSunPos, uOpacity });
 }
 
 export interface SceneBodyHandle {
@@ -240,10 +259,10 @@ export interface SceneBodyHandle {
   atmosphereMesh?: THREE.Mesh;
   ringMesh?: THREE.Mesh;
   ringHolder?: THREE.Group;
-  material: THREE.ShaderMaterial;
-  cloudMaterial?: THREE.ShaderMaterial;
-  atmosphereMaterial?: THREE.ShaderMaterial;
-  ringMaterial?: THREE.ShaderMaterial;
+  material: THREE.Material & { uniforms: Record<string, { value: any }> };
+  cloudMaterial?: THREE.Material & { uniforms: Record<string, { value: any }> };
+  atmosphereMaterial?: THREE.Material & { uniforms: Record<string, { value: any }> };
+  ringMaterial?: THREE.Material & { uniforms: Record<string, { value: any }> };
   vrLabelSprite?: THREE.Sprite;
   worldPos: Vec3D; // Float64 position in Solar System scene units (Sun = 0,0,0)
   currentRadius: number;
@@ -299,12 +318,12 @@ export class SolarSystemScene {
 
   public readonly sunGroup = new THREE.Group();
   public readonly sunMesh: THREE.Mesh;
-  public readonly sunMaterial: THREE.ShaderMaterial;
-  public readonly coronaMaterial: THREE.ShaderMaterial;
+  public readonly sunMaterial: THREE.Material & { uniforms: Record<string, { value: any }> };
+  public readonly coronaMaterial: THREE.Material & { uniforms: Record<string, { value: any }> };
   public readonly coronaPlane: THREE.Mesh;
   private sunProminenceGroup = new THREE.Group();
   private heliopauseMesh!: THREE.Mesh;
-  private heliopauseMat!: THREE.ShaderMaterial;
+  private heliopauseMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
 
   public readonly bodies: SceneBodyHandle[] = [];
   public readonly bodyById = new Map<string, SceneBodyHandle>();
@@ -325,14 +344,14 @@ export class SolarSystemScene {
   public lastSimDate = new Date();
   public marsShowcaseSpinOffsetRad = 0;
 
-  private issOrbitLine?: THREE.LineLoop;
+  private issOrbitLine?: THREE.Line;
   private issMarker?: THREE.Mesh;
   private earthTileLayer?: EarthTileLayer;
   public lunarSitesLayer?: LunarSitesLayer;
   private marsRoverLayer?: MarsRoverLayer;
   private earthAuroraMesh?: THREE.Mesh;
-  private earthAuroraMat?: THREE.ShaderMaterial;
-  private enceladusPlumeMat?: THREE.ShaderMaterial;
+  private earthAuroraMat?: THREE.Material & { uniforms: Record<string, { value: any }> };
+  private enceladusPlumeMat?: THREE.Material & { uniforms: Record<string, { value: any }> };
   private enceladusPlumeMesh?: THREE.Mesh;
   private ioHotspotGroup?: THREE.Group;
   private earthCloudPhase = 0;
@@ -371,13 +390,13 @@ export class SolarSystemScene {
   private readonly tmpAxisY = new THREE.Vector3();
   private readonly tmpMoonMat = new THREE.Matrix4();
 
-  constructor(renderer: THREE.WebGLRenderer) {
+  constructor(renderer: AppRenderer) {
     this.solarRoot.name = 'SolarRoot';
     this.orbitsGroup.name = 'OrbitLines';
     this.vrLabelsGroup.name = 'VRLabels';
-    this.maxAnisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    this.maxAnisotropy = Math.min(8, getRendererMaxAnisotropy(renderer));
     const isQuestBrowser = typeof navigator !== 'undefined' && /OculusBrowser|Quest/i.test(navigator.userAgent);
-    this.use8kEarth = renderer.capabilities.maxTextureSize >= 8192 && !isQuestBrowser;
+    this.use8kEarth = getRendererMaxTextureSize(renderer) >= 8192 && !isQuestBrowser;
     textureCache.setDefaultAnisotropy(this.maxAnisotropy);
 
     // Sun
@@ -447,51 +466,36 @@ export class SolarSystemScene {
     );
 
     // Delicate Heliopause interstellar bow-shock bubble (~167 AE scale, visible near outer boundary & Voyager 1)
-    this.heliopauseMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-        uOpacity: { value: 0.0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec3 vWorldNormal;
-        varying vec3 vViewDir;
-        varying vec3 vLocalDir;
-        void main() {
-          vLocalDir = normalize(position);
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldNormal = normalize(mat3(modelMatrix) * normal);
-          vViewDir = normalize(cameraPosition - wp.xyz);
-          gl_Position = projectionMatrix * viewMatrix * wp;
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uTime;
-        uniform float uOpacity;
-        varying vec3 vWorldNormal;
-        varying vec3 vViewDir;
-        varying vec3 vLocalDir;
-        void main() {
-          #include <logdepthbuf_fragment>
-          if (uOpacity <= 0.004) discard;
-          float fres = pow(max(0.0, 1.0 - abs(dot(normalize(vWorldNormal), normalize(vViewDir)))), 2.6);
-          float nose = smoothstep(-0.4, 0.9, dot(normalize(vLocalDir), normalize(vec3(-0.18, 0.56, 0.81))));
-          float shimmer = 0.82 + 0.18 * sin(vLocalDir.y * 12.0 + vLocalDir.x * 9.0 + uTime * 0.5);
-          float alpha = fres * (0.35 + 0.65 * nose) * shimmer * uOpacity;
-          if (alpha < 0.004) discard;
-          vec3 col = mix(vec3(0.28, 0.62, 1.0), vec3(0.55, 0.90, 1.0), nose);
-          gl_FragColor = vec4(col * alpha, alpha);
-        }
-      `,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
+    {
+      const uTime = uniform(0);
+      const uOpacity = uniform(0.0);
+      const mat = new MeshBasicNodeMaterial({
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+      const outNode = Fn(() => {
+        If(uOpacity.lessThanEqual(0.004), () => {
+          Discard();
+        });
+        const localDir = normalize(positionLocal);
+        const V = normalize(cameraPosition.sub(positionWorld));
+        const fres = pow(max(float(0.0), float(1.0).sub(abs(dot(normalWorld.normalize(), V)))), 2.6);
+        const nose = smoothstep(-0.4, 0.9, dot(localDir, normalize(vec3(-0.18, 0.56, 0.81))));
+        const shimmer = float(0.82).add(sin(localDir.y.mul(12.0).add(localDir.x.mul(9.0)).add(uTime.mul(0.5))).mul(0.18));
+        const alpha = fres.mul(float(0.35).add(nose.mul(0.65))).mul(shimmer).mul(uOpacity);
+        If(alpha.lessThan(0.004), () => {
+          Discard();
+        });
+        const col = mix(vec3(0.28, 0.62, 1.0), vec3(0.55, 0.90, 1.0), nose);
+        return vec4(col.mul(alpha), alpha);
+      })();
+      mat.colorNode = outNode.rgb;
+      mat.opacityNode = outNode.a;
+      this.heliopauseMat = attachUniforms(mat, { uTime, uOpacity });
+    }
     this.heliopauseMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), this.heliopauseMat);
     this.heliopauseMesh.visible = false;
     this.heliopauseMesh.frustumCulled = false;
@@ -586,8 +590,8 @@ export class SolarSystemScene {
         poles: p.poles,
       });
 
-      let material: THREE.ShaderMaterial;
-      let cloudMaterial: THREE.ShaderMaterial | undefined;
+      let material: THREE.Material & { uniforms: Record<string, { value: any }> };
+      let cloudMaterial: (THREE.Material & { uniforms: Record<string, { value: any }> }) | undefined;
       let cloudMesh: THREE.Mesh | undefined;
       if (p.id === 'earth') {
         const dummyNight = createSolidDataTexture(0, 0, 0);
@@ -690,14 +694,14 @@ export class SolarSystemScene {
 
         const issSegs = 128;
         const issGeo = new THREE.BufferGeometry();
-        issGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(issSegs * 3), 3));
+        issGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array((issSegs + 1) * 3), 3));
         const issLineMat = new THREE.LineBasicMaterial({
           color: 0x6de6ff,
           transparent: true,
           opacity: 0.42,
           depthWrite: false,
         });
-        this.issOrbitLine = new THREE.LineLoop(issGeo, issLineMat);
+        this.issOrbitLine = new THREE.Line(issGeo, issLineMat);
         this.issOrbitLine.frustumCulled = false;
         this.issOrbitLine.visible = false;
         pivot.add(this.issOrbitLine);
@@ -798,7 +802,7 @@ export class SolarSystemScene {
       this.selectableMeshes.push(mesh);
 
       let atmosphereMesh: THREE.Mesh | undefined;
-      let atmosphereMaterial: THREE.ShaderMaterial | undefined;
+      let atmosphereMaterial: (THREE.Material & { uniforms: Record<string, { value: any }> }) | undefined;
       if (p.atmosphere) {
         atmosphereMaterial = createAtmosphereMaterial(p.atmosphere);
         atmosphereMesh = new THREE.Mesh(p.id === 'earth' ? sphereEarthHigh : sphereMed, atmosphereMaterial);
@@ -809,7 +813,7 @@ export class SolarSystemScene {
 
       let ringMesh: THREE.Mesh | undefined;
       let ringHolder: THREE.Group | undefined;
-      let ringMaterial: THREE.ShaderMaterial | undefined;
+      let ringMaterial: (THREE.Material & { uniforms: Record<string, { value: any }> }) | undefined;
       if (p.ring) {
         const ringGeo = new THREE.RingGeometry(p.ring.innerRatio, p.ring.outerRatio, 160, 1);
         const pos = ringGeo.attributes.position;
@@ -1015,32 +1019,22 @@ export class SolarSystemScene {
           }
           mPivot.add(this.ioHotspotGroup);
         } else if (m.id === 'enceladus') {
-          this.enceladusPlumeMat = new THREE.ShaderMaterial({
-            uniforms: { uTime: { value: 0 }, uOpacity: { value: 0.62 } },
-            vertexShader: /* glsl */ `
-              varying vec2 vUv;
-              void main() {
-                vUv = uv;
-                gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-              }
-            `,
-            fragmentShader: /* glsl */ `
-              uniform float uTime;
-              uniform float uOpacity;
-              varying vec2 vUv;
-              void main() {
-                float axial = pow(clamp(1.0 - vUv.y, 0.0, 1.0), 1.5) * smoothstep(0.0, 0.15, vUv.y);
-                float jet = 0.55 + 0.45 * sin(vUv.x * 24.0 + uTime * 2.5);
-                float alpha = axial * jet * uOpacity;
-                gl_FragColor = vec4(vec3(0.75, 0.92, 1.0) * alpha, alpha);
-              }
-            `,
+          const uTime = uniform(0);
+          const uOpacity = uniform(0.62);
+          const plumeMat = new MeshBasicNodeMaterial({
             transparent: true,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
             side: THREE.DoubleSide,
             toneMapped: false,
           });
+          const vUv = uv();
+          const axial = pow(clamp(float(1.0).sub(vUv.y), 0.0, 1.0), 1.5).mul(smoothstep(0.0, 0.15, vUv.y));
+          const jet = float(0.55).add(sin(vUv.x.mul(24.0).add(uTime.mul(2.5))).mul(0.45));
+          const alpha = axial.mul(jet).mul(uOpacity);
+          plumeMat.colorNode = vec3(0.75, 0.92, 1.0).mul(alpha);
+          plumeMat.opacityNode = alpha;
+          this.enceladusPlumeMat = attachUniforms(plumeMat, { uTime, uOpacity });
           const plumeGeo = new THREE.ConeGeometry(0.45, 1.35, 20, 1, true);
           plumeGeo.translate(0, -1.67, 0);
           plumeGeo.rotateX(Math.PI);
@@ -1049,7 +1043,7 @@ export class SolarSystemScene {
         }
 
         let mAtmoMesh: THREE.Mesh | undefined;
-        let mAtmoMat: THREE.ShaderMaterial | undefined;
+        let mAtmoMat: (THREE.Material & { uniforms: Record<string, { value: any }> }) | undefined;
         if (m.atmosphere) {
           mAtmoMat = createAtmosphereMaterial(m.atmosphere);
           mAtmoMesh = new THREE.Mesh(sphereMoon, mAtmoMat);
@@ -1320,6 +1314,7 @@ export class SolarSystemScene {
                   this.lastIssTrackKey = trackKey;
                   this.lastIssTrackMs = effMs;
                   const posAttr = this.issOrbitLine.geometry.attributes.position;
+                  const arr = posAttr.array as Float32Array;
                   computeIssOrbitTrackPoints(
                     this.issElements,
                     effIssDate,
@@ -1327,8 +1322,11 @@ export class SolarSystemScene {
                     this.issOverrides,
                     b.currentRadius,
                     128,
-                    posAttr.array as Float32Array
+                    arr
                   );
+                  arr[128 * 3] = arr[0];
+                  arr[128 * 3 + 1] = arr[1];
+                  arr[128 * 3 + 2] = arr[2];
                   posAttr.needsUpdate = true;
                 }
               }

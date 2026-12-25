@@ -1,4 +1,25 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  abs,
+  cameraProjectionMatrix,
+  cubeTexture,
+  dot,
+  float,
+  max,
+  modelViewMatrix,
+  normalize,
+  positionLocal,
+  pow,
+  select,
+  smoothstep,
+  sqrt,
+  uniform,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import type { AppRenderer } from '../core/rendererTypes.ts';
 import { getGalacticToSceneMatrix } from '../astronomy/ephemeris.ts';
 import { getSharedKtx2Loader } from '../core/ktx2Loader.ts';
 import { textureCache } from '../core/textureCache.ts';
@@ -7,6 +28,7 @@ import { NEBULAE, type NebulaDefinition } from '../data/nebulaeData.ts';
 import { createNebulaPhotoMaterial } from '../shaders/nebulaPhotoShader.ts';
 import { createNebulaMaterial } from '../shaders/nebulaShader.ts';
 import { bvToRgb, createStarfieldMaterial } from '../shaders/starfieldShader.ts';
+import { attachUniforms, createInstancedSpriteCloud } from '../shaders/tslHelpers.ts';
 import { createMilkyWayFallbackTexture } from './proceduralTextures.ts';
 
 export interface NamedStar {
@@ -44,10 +66,10 @@ export class SkyDome {
   public readonly fallbackMesh: THREE.Mesh;
   public readonly fallbackMaterial: THREE.MeshBasicMaterial;
   public readonly cubemapMesh: THREE.Mesh;
-  public readonly cubemapMaterial: THREE.ShaderMaterial;
+  public readonly cubemapMaterial: THREE.Material & { uniforms: Record<string, { value: any }> };
   public readonly nebulaeGroup = new THREE.Group();
-  public starPoints: THREE.Points | null = null;
-  public starMaterial: THREE.ShaderMaterial | null = null;
+  public starPoints: THREE.Sprite | null = null;
+  public starMaterial: ReturnType<typeof createStarfieldMaterial> | null = null;
   public constellationLines: THREE.LineSegments | null = null;
   public constellations: ConstellationEntry[] = [];
   public namedStars: NamedStar[] = [];
@@ -70,7 +92,7 @@ export class SkyDome {
   private readonly tmpGalVec = new THREE.Vector3();
   private catalogCallbacks: Array<(rawStars: Float32Array, namedStars: NamedStar[]) => void> = [];
 
-  constructor(_renderer: THREE.WebGLRenderer) {
+  constructor(_renderer: AppRenderer) {
     this.group.name = 'SkyDome';
 
     const galacticMatrix = getGalacticToSceneMatrix();
@@ -95,62 +117,58 @@ export class SkyDome {
 
     // Ultra-sharp 6-face 2048x2048 cubemap skybox (Early-Z hardware rejected behind opaque planets/ground)
     const boxGeo = new THREE.BoxGeometry(SKY_RADIUS * 1.8, SKY_RADIUS * 1.8, SKY_RADIUS * 1.8);
-    this.cubemapMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        uCubeMap: { value: null },
-        uBrightness: { value: this.brightness * 1.15 },
-        uGamma: { value: 0.86 },
-        uParallax: { value: new THREE.Vector3(0, 0, 0) },
-        uBandSqueeze: { value: 0.0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        varying vec3 vLocalDir;
-        void main() {
-          vLocalDir = position;
-          vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #ifdef USE_REVERSED_DEPTH_BUFFER
-            gl_Position = vec4(clip.x, clip.y, 0.0, clip.w);
-          #else
-            gl_Position = vec4(clip.x, clip.y, clip.w * 0.999999, clip.w);
-          #endif
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform samplerCube uCubeMap;
-        uniform float uBrightness;
-        uniform float uGamma;
-        uniform vec3 uParallax;
-        uniform float uBandSqueeze;
-        varying vec3 vLocalDir;
-        void main() {
-          vec3 dir = normalize(vLocalDir);
-          float rawLen2 = dot(uParallax, uParallax);
-          if (rawLen2 > 1e-6) {
-            float scale = rawLen2 > 0.64 ? inversesqrt(rawLen2) * 0.8 : 1.0;
-            vec3 p = uParallax * scale;
-            float pLen2 = min(rawLen2, 0.64);
-            float b = dot(p, dir);
-            float disc = max(0.0, b * b + 1.0 - pLen2);
-            float t = -b + sqrt(disc);
-            dir = normalize(p + dir * t);
-          }
-          if (uBandSqueeze > 1e-4) {
-            dir.y *= (1.0 + uBandSqueeze);
-            dir = normalize(dir);
-          }
-          vec3 tex = textureCube(uCubeMap, dir).rgb;
-          float poleDim = 1.0 - smoothstep(0.28, 0.92, abs(dir.y)) * clamp(uBandSqueeze * 0.42, 0.0, 0.55);
-          vec3 col = pow(max(tex, vec3(0.0)), vec3(uGamma)) * uBrightness * poleDim;
-          gl_FragColor = vec4(col, 1.0);
-          #include <tonemapping_fragment>
-          #include <colorspace_fragment>
-        }
-      `,
+    const placeholderFace = new THREE.DataTexture(new Uint8Array([3, 4, 10, 255]), 1, 1, THREE.RGBAFormat);
+    placeholderFace.needsUpdate = true;
+    const placeholderCube = new THREE.CubeTexture([
+      placeholderFace, placeholderFace, placeholderFace,
+      placeholderFace, placeholderFace, placeholderFace,
+    ]);
+    placeholderCube.needsUpdate = true;
+
+    const uCubeMap = cubeTexture(placeholderCube);
+    const uBrightness = uniform(this.brightness * 1.15);
+    const uGamma = uniform(0.86);
+    const uParallax = uniform(new THREE.Vector3(0, 0, 0));
+    const uBandSqueeze = uniform(0.0);
+
+    const cubeMat = new MeshBasicNodeMaterial({
       side: THREE.BackSide,
       depthWrite: false,
       depthTest: true,
       depthFunc: THREE.LessEqualDepth,
+    });
+    cubeMat.vertexNode = Fn(() => {
+      const clip = cameraProjectionMatrix.mul(modelViewMatrix).mul(vec4(positionLocal, 1.0));
+      return vec4(clip.x, clip.y, float(0.0), clip.w);
+    })();
+    cubeMat.colorNode = Fn(() => {
+      const baseDir = normalize(positionLocal);
+      const rawLen2 = dot(uParallax, uParallax);
+      const safeLen2 = max(rawLen2, float(1e-6));
+      const scale = select(rawLen2.greaterThan(0.64), float(0.8).div(sqrt(safeLen2)), float(1.0));
+      const p = uParallax.mul(scale);
+      const pLen2 = rawLen2.min(0.64);
+      const b = dot(p, baseDir);
+      const disc = max(float(0.0), b.mul(b).add(1.0).sub(pLen2));
+      const t = sqrt(disc).sub(b);
+      const parDir = select(rawLen2.greaterThan(1e-6), normalize(p.add(baseDir.mul(t))), baseDir);
+      const dir = select(
+        uBandSqueeze.greaterThan(1e-4),
+        normalize(vec3(parDir.x, parDir.y.mul(float(1.0).add(uBandSqueeze)), parDir.z)),
+        parDir
+      );
+      const tex = uCubeMap.sample(dir).rgb;
+      const poleDim = float(1.0).sub(
+        smoothstep(0.28, 0.92, abs(dir.y)).mul(uBandSqueeze.mul(0.42).clamp(0.0, 0.55))
+      );
+      return pow(max(tex, vec3(0.0)), vec3(uGamma)).mul(uBrightness).mul(poleDim);
+    })();
+    this.cubemapMaterial = attachUniforms(cubeMat, {
+      uCubeMap,
+      uBrightness,
+      uGamma,
+      uParallax,
+      uBandSqueeze,
     });
 
     this.cubemapMesh = new THREE.Mesh(boxGeo, this.cubemapMaterial);
@@ -274,7 +292,7 @@ export class SkyDome {
               seed,
             });
             mesh.userData.baseOpacity = 0.92;
-            mesh.material = photoMat;
+            (mesh as THREE.Mesh<THREE.BufferGeometry, THREE.Material>).material = photoMat;
             procMat.dispose();
           });
         });
@@ -354,13 +372,15 @@ export class SkyDome {
       colors[i * 3 + 2] = b;
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('aMag', new THREE.BufferAttribute(mags, 1));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
-
-    this.starMaterial = createStarfieldMaterial();
-    this.starPoints = new THREE.Points(geo, this.starMaterial);
+    const posAttr = new THREE.InstancedBufferAttribute(positions, 3);
+    const magAttr = new THREE.InstancedBufferAttribute(mags, 1);
+    const colAttr = new THREE.InstancedBufferAttribute(colors, 3);
+    this.starMaterial = createStarfieldMaterial({
+      positions: posAttr,
+      mags: magAttr,
+      colors: colAttr,
+    });
+    this.starPoints = createInstancedSpriteCloud(count, this.starMaterial);
     this.starPoints.frustumCulled = false;
     this.starPoints.renderOrder = -900;
     this.group.add(this.starPoints);
@@ -514,9 +534,12 @@ export class SkyDome {
     this.nebulaeGroup.visible = this.nebulaeVisible && show2D;
     if (show2D) {
       for (const child of this.nebulaeGroup.children) {
-        if (child instanceof THREE.Mesh && child.material instanceof THREE.ShaderMaterial && child.material.uniforms.uOpacity) {
-          const baseOp = (child.userData.baseOpacity as number | undefined) ?? 0.85;
-          child.material.uniforms.uOpacity.value = baseOp * this.sky2DFade;
+        if (child instanceof THREE.Mesh) {
+          const mat = child.material as { uniforms?: { uOpacity?: { value: number } } };
+          if (mat?.uniforms?.uOpacity) {
+            const baseOp = (child.userData.baseOpacity as number | undefined) ?? 0.85;
+            mat.uniforms.uOpacity.value = baseOp * this.sky2DFade;
+          }
         }
       }
     }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { MeshStandardNodeMaterial } from 'three/webgpu';
 import { addGeltingHinterland } from './geltingHinterland.ts';
 import { fbm2D, makePerm, makeRandom } from './proceduralTextures.ts';
 
@@ -249,7 +250,7 @@ export interface GeltingBirkCorridorBuildParams {
   vorhofMat: THREE.Material;
   pathMat: THREE.Material;
   solidMaterials: THREE.Material[];
-  terrain: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>;
+  terrain: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial | MeshStandardNodeMaterial>;
   lite: boolean;
 }
 

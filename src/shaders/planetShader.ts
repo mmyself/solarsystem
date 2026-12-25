@@ -1,4 +1,31 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  abs,
+  cameraPosition,
+  clamp,
+  dot,
+  float,
+  length,
+  max,
+  mix,
+  normalLocal,
+  normalMap,
+  normalWorld,
+  normalize,
+  positionLocal,
+  positionWorld,
+  pow,
+  select,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+} from 'three/tsl';
+import { attachUniforms } from './tslHelpers.ts';
 
 export interface PlanetShaderOptions {
   map: THREE.Texture;
@@ -15,205 +42,144 @@ export interface PlanetShaderOptions {
   zonalSpeed?: number;
 }
 
-export function createPlanetMaterial(opts: PlanetShaderOptions): THREE.ShaderMaterial {
+export function createPlanetMaterial(opts: PlanetShaderOptions) {
   const dummyTex = opts.map;
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uMap: { value: opts.map },
-      uNormalMap: { value: opts.normalMap ?? dummyTex },
-      uHasNormal: { value: opts.normalMap ? 1.0 : 0.0 },
-      uNormalScale: { value: opts.normalScale ?? 0.8 },
-      uBumpMap: { value: opts.bumpMap ?? dummyTex },
-      uHasBump: { value: opts.bumpMap ? 1.0 : 0.0 },
-      uBumpScale: { value: opts.bumpScale ?? 0.015 },
-      uDisplacementMap: { value: opts.displacementMap ?? dummyTex },
-      uHasDisplacement: { value: opts.displacementMap ? 1.0 : 0.0 },
-      uDisplacementScale: { value: opts.displacementScale ?? 0.0 },
-      uRoughness: { value: opts.roughness ?? 0.9 },
-      uSaturation: { value: opts.saturation ?? 1.0 },
-      uTint: { value: new THREE.Color(opts.tint ?? '#ffffff') },
-      uSunPos: { value: new THREE.Vector3(0, 0, 0) },
-      uSunRadius: { value: 5.0 },
-      // Up to 2 spherical occluders (e.g. Earth eclipsing Moon, or moons on Jupiter)
-      uOcc0Pos: { value: new THREE.Vector3(1e9, 0, 0) },
-      uOcc0Radius: { value: 0.0 },
-      uOcc1Pos: { value: new THREE.Vector3(1e9, 0, 0) },
-      uOcc1Radius: { value: 0.0 },
-      // Optional ring shadow cast onto host planet (Saturn / Uranus)
-      uHasRingShadow: { value: opts.ringPatternMap ? 1.0 : 0.0 },
-      uRingPatternMap: { value: opts.ringPatternMap ?? dummyTex },
-      uRingCenter: { value: new THREE.Vector3(0, 0, 0) },
-      uRingNormal: { value: new THREE.Vector3(0, 1, 0) },
-      uRingInner: { value: 1.0 },
-      uRingOuter: { value: 2.0 },
-      uZonalSpeed: { value: opts.zonalSpeed ?? 0.0 },
-      uTime: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      uniform sampler2D uDisplacementMap;
-      uniform float uHasDisplacement;
-      uniform float uDisplacementScale;
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      void main() {
-        vUv = uv;
-        vec3 pos = position;
-        if (uHasDisplacement > 0.5 && uDisplacementScale > 0.0) {
-          float h = texture2D(uDisplacementMap, uv).r;
-          pos += normal * ((h - 0.5) * uDisplacementScale);
-        }
-        vec4 wp = modelMatrix * vec4(pos, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform sampler2D uMap;
-      uniform sampler2D uNormalMap;
-      uniform float uHasNormal;
-      uniform float uNormalScale;
-      uniform sampler2D uBumpMap;
-      uniform float uHasBump;
-      uniform float uBumpScale;
-      uniform float uRoughness;
-      uniform float uSaturation;
-      uniform vec3 uTint;
-      uniform vec3 uSunPos;
-      uniform float uSunRadius;
+  const uMap = texture(opts.map);
+  const uNormalMap = texture(opts.normalMap ?? dummyTex);
+  const uHasNormal = uniform(opts.normalMap ? 1.0 : 0.0);
+  const uNormalScale = uniform(opts.normalScale ?? 0.8);
+  const uBumpMap = texture(opts.bumpMap ?? dummyTex);
+  const uHasBump = uniform(opts.bumpMap ? 1.0 : 0.0);
+  const uBumpScale = uniform(opts.bumpScale ?? 0.015);
+  const uDisplacementMap = texture(opts.displacementMap ?? dummyTex);
+  const uHasDisplacement = uniform(opts.displacementMap ? 1.0 : 0.0);
+  const uDisplacementScale = uniform(opts.displacementScale ?? 0.0);
+  const uRoughness = uniform(opts.roughness ?? 0.9);
+  const uSaturation = uniform(opts.saturation ?? 1.0);
+  const uTint = uniform(new THREE.Color(opts.tint ?? '#ffffff'));
+  const uSunPos = uniform(new THREE.Vector3(0, 0, 0));
+  const uSunRadius = uniform(5.0);
+  const uOcc0Pos = uniform(new THREE.Vector3(1e9, 0, 0));
+  const uOcc0Radius = uniform(0.0);
+  const uOcc1Pos = uniform(new THREE.Vector3(1e9, 0, 0));
+  const uOcc1Radius = uniform(0.0);
+  const uHasRingShadow = uniform(opts.ringPatternMap ? 1.0 : 0.0);
+  const uRingPatternMap = texture(opts.ringPatternMap ?? dummyTex);
+  const uRingCenter = uniform(new THREE.Vector3(0, 0, 0));
+  const uRingNormal = uniform(new THREE.Vector3(0, 1, 0));
+  const uRingInner = uniform(1.0);
+  const uRingOuter = uniform(2.0);
+  const uZonalSpeed = uniform(opts.zonalSpeed ?? 0.0);
+  const uTime = uniform(0.0);
 
-      uniform vec3 uOcc0Pos;
-      uniform float uOcc0Radius;
-      uniform vec3 uOcc1Pos;
-      uniform float uOcc1Radius;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const sphereShadow = (fragPos: any, occPos: any, occRadius: any, toSun: any, sunDist: any) => {
+    const L = toSun.div(max(sunDist, float(1e-6)));
+    const toOcc = occPos.sub(fragPos);
+    const proj = dot(toOcc, L);
+    const perp = length(toOcc.sub(L.mul(proj)));
+    const sunAng = uSunRadius.div(max(sunDist, float(1e-6)));
+    const occAng = occRadius.div(max(proj, float(1e-6)));
+    const fragAng = perp.div(max(proj, float(1e-6)));
+    const diff = abs(occAng.sub(sunAng));
+    const t = clamp(fragAng.sub(diff).div(max(float(1e-5), sunAng.add(occAng).sub(diff))), 0.0, 1.0);
+    const pen = mix(float(0.06), float(1.0), smoothstep(0.0, 1.0, t));
+    const inside = select(occAng.greaterThan(sunAng).and(fragAng.lessThanEqual(occAng.sub(sunAng))), float(0.05), pen);
+    const active = occRadius.greaterThan(0.0).and(proj.greaterThan(0.0)).and(proj.lessThan(sunDist)).and(fragAng.lessThan(sunAng.add(occAng)));
+    return select(active, inside, float(1.0));
+  };
 
-      uniform float uHasRingShadow;
-      uniform sampler2D uRingPatternMap;
-      uniform vec3 uRingCenter;
-      uniform vec3 uRingNormal;
-      uniform float uRingInner;
-      uniform float uRingOuter;
-      uniform float uZonalSpeed;
-      uniform float uTime;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ringShadow = (fragPos: any, L: any) => {
+    const rn = normalize(uRingNormal);
+    const denom = dot(L, rn);
+    const t = dot(uRingCenter.sub(fragPos), rn).div(select(abs(denom).greaterThan(1e-4), denom, float(1.0)));
+    const hit = fragPos.add(L.mul(t));
+    const r = length(hit.sub(uRingCenter));
+    const u = r.sub(uRingInner).div(max(float(1e-5), uRingOuter.sub(uRingInner)));
+    const density = uRingPatternMap.sample(vec2(clamp(u, 0.0, 1.0), 0.5)).r;
+    const edge = smoothstep(0.0, 0.04, u).mul(float(1.0).sub(smoothstep(0.96, 1.0, u)));
+    const hitValid = uHasRingShadow
+      .greaterThan(0.5)
+      .and(abs(denom).greaterThan(1e-4))
+      .and(t.greaterThan(0.0))
+      .and(r.greaterThanEqual(uRingInner))
+      .and(r.lessThanEqual(uRingOuter));
+    return select(hitValid, float(1.0).sub(density.mul(edge).mul(0.72)), float(1.0));
+  };
 
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
+  const mat = new MeshBasicNodeMaterial();
 
-      mat3 computeTBN(vec3 N, vec3 pos, vec2 uv) {
-        vec3 dp1 = dFdx(pos);
-        vec3 dp2 = dFdy(pos);
-        vec2 duv1 = dFdx(uv);
-        vec2 duv2 = dFdy(uv);
-        vec3 dp2perp = cross(dp2, N);
-        vec3 dp1perp = cross(N, dp1);
-        vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
-        vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
-        float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
-        return mat3(T * invmax, B * invmax, N);
-      }
+  mat.positionNode = Fn(() => {
+    const h = uDisplacementMap.sample(uv()).r;
+    const dispAmt = select(
+      uHasDisplacement.greaterThan(0.5).and(uDisplacementScale.greaterThan(0.0)),
+      h.sub(0.5).mul(uDisplacementScale),
+      float(0.0)
+    );
+    return positionLocal.add(normalLocal.mul(dispAmt));
+  })();
 
-      vec3 perturbNormal(vec3 N, vec3 pos, vec2 uv) {
-        if (uHasNormal > 0.5) {
-          vec3 mapN = texture2D(uNormalMap, uv).xyz * 2.0 - 1.0;
-          mapN.x *= uNormalScale;
-          // Celestia normal maps store -Y green (DirectX tangent convention)
-          mapN.y = -mapN.y * uNormalScale;
-          return normalize(computeTBN(N, pos, uv) * mapN);
-        }
-        if (uHasBump > 0.5) {
-          float du = 1.0 / 1024.0;
-          float dv = 1.0 / 512.0;
-          float hL = texture2D(uBumpMap, vec2(fract(uv.x - du), uv.y)).r;
-          float hR = texture2D(uBumpMap, vec2(fract(uv.x + du), uv.y)).r;
-          float hD = texture2D(uBumpMap, vec2(uv.x, clamp(uv.y - dv, 0.0, 1.0))).r;
-          float hU = texture2D(uBumpMap, vec2(uv.x, clamp(uv.y + dv, 0.0, 1.0))).r;
-          float s = uBumpScale * 140.0;
-          vec3 mapN = normalize(vec3((hL - hR) * s, (hD - hU) * s, 1.0));
-          return normalize(computeTBN(N, pos, uv) * mapN);
-        }
-        return N;
-      }
+  mat.colorNode = Fn(() => {
+    const vUv = uv();
+    const Ngeom = normalWorld.normalize();
+    const toSun = uSunPos.sub(positionWorld);
+    const sunDist = length(toSun);
+    const L = toSun.div(max(sunDist, float(1e-6)));
+    const V = normalize(cameraPosition.sub(positionWorld));
 
-      float sphereShadow(vec3 fragPos, vec3 occPos, float occRadius, vec3 toSun, float sunDist) {
-        if (occRadius <= 0.0) return 1.0;
-        vec3 L = toSun / sunDist;
-        vec3 toOcc = occPos - fragPos;
-        float proj = dot(toOcc, L);
-        if (proj <= 0.0 || proj >= sunDist) return 1.0;
+    const perturbed = normalMap(uNormalMap.sample(vUv), vec2(uNormalScale, uNormalScale.negate()));
+    const N = normalize(select(uHasNormal.greaterThan(0.5), mix(Ngeom, perturbed, 0.8), Ngeom));
 
-        float perp = length(toOcc - L * proj);
-        float sunAng = uSunRadius / sunDist;
-        float occAng = occRadius / proj;
-        float fragAng = perp / proj;
+    const rawAlbedo = uMap.sample(vUv).rgb;
+    const luma = dot(rawAlbedo, vec3(0.2126, 0.7152, 0.0722));
+    const albedo = mix(vec3(luma), rawAlbedo, uSaturation).mul(uTint);
 
-        if (fragAng >= sunAng + occAng) return 1.0;
-        if (occAng > sunAng && fragAng <= occAng - sunAng) return 0.05;
+    const rawDot = max(float(0.0), dot(N, L));
+    const geomFade = smoothstep(-0.08, 0.08, dot(Ngeom, L));
+    const ndotl = mix(rawDot, pow(rawDot, 0.88), smoothstep(0.85, 0.95, uRoughness)).mul(geomFade);
 
-        float t = clamp((fragAng - abs(occAng - sunAng)) / max(1e-5, (sunAng + occAng) - abs(occAng - sunAng)), 0.0, 1.0);
-        return mix(0.06, 1.0, smoothstep(0.0, 1.0, t));
-      }
+    const shadow = sphereShadow(positionWorld, uOcc0Pos, uOcc0Radius, toSun, sunDist)
+      .mul(sphereShadow(positionWorld, uOcc1Pos, uOcc1Radius, toSun, sunDist))
+      .mul(ringShadow(positionWorld, L));
 
-      float ringShadow(vec3 fragPos, vec3 L) {
-        if (uHasRingShadow < 0.5) return 1.0;
-        vec3 rn = normalize(uRingNormal);
-        float denom = dot(L, rn);
-        if (abs(denom) < 1e-4) return 1.0;
-        float t = dot(uRingCenter - fragPos, rn) / denom;
-        if (t <= 0.0) return 1.0;
+    const H = normalize(L.add(V));
+    const specPow = mix(float(12.0), float(36.0), float(1.0).sub(uRoughness));
+    const specAmt = float(1.0).sub(uRoughness).mul(0.14).mul(pow(max(float(0.0), dot(N, H)), specPow));
 
-        vec3 hit = fragPos + L * t;
-        float r = length(hit - uRingCenter);
-        if (r < uRingInner || r > uRingOuter) return 1.0;
+    const ambient = albedo.mul(0.008);
+    const diffuse = albedo.mul(ndotl).mul(1.25).mul(shadow);
+    const specular = vec3(1.0, 0.96, 0.9).mul(specAmt).mul(shadow).mul(geomFade);
+    return ambient.add(diffuse).add(specular);
+  })();
 
-        float u = (r - uRingInner) / (uRingOuter - uRingInner);
-        float density = texture2D(uRingPatternMap, vec2(u, 0.5)).r;
-        float edge = smoothstep(0.0, 0.04, u) * (1.0 - smoothstep(0.96, 1.0, u));
-        return 1.0 - density * edge * 0.72;
-      }
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec3 Ngeom = normalize(vWorldNormal);
-        vec3 toSun = uSunPos - vWorldPos;
-        float sunDist = length(toSun);
-        vec3 L = toSun / max(sunDist, 1e-6);
-        vec3 V = normalize(cameraPosition - vWorldPos);
-
-        vec3 N = perturbNormal(Ngeom, vWorldPos, vUv);
-        vec3 rawAlbedo = texture2D(uMap, vUv).rgb;
-        float luma = dot(rawAlbedo, vec3(0.2126, 0.7152, 0.0722));
-        vec3 albedo = mix(vec3(luma), rawAlbedo, uSaturation) * uTint;
-
-        float rawDot = max(0.0, dot(N, L));
-        float ndotl = mix(rawDot, pow(rawDot, 0.88), smoothstep(0.85, 0.95, uRoughness));
-        // Prevent harsh bump self-shadowing across true geometric terminator
-        float geomFade = smoothstep(-0.08, 0.08, dot(Ngeom, L));
-        ndotl *= geomFade;
-
-        float shadow = 1.0;
-        shadow *= sphereShadow(vWorldPos, uOcc0Pos, uOcc0Radius, toSun, sunDist);
-        shadow *= sphereShadow(vWorldPos, uOcc1Pos, uOcc1Radius, toSun, sunDist);
-        shadow *= ringShadow(vWorldPos, L);
-
-        // Specular response on smoother icy/cloud planets
-        vec3 H = normalize(L + V);
-        float specPow = mix(12.0, 36.0, 1.0 - uRoughness);
-        float specAmt = (1.0 - uRoughness) * 0.14 * pow(max(0.0, dot(N, H)), specPow);
-
-        vec3 ambient = albedo * 0.008;
-        vec3 diffuse = albedo * ndotl * 1.25 * shadow;
-        vec3 specular = vec3(1.0, 0.96, 0.9) * specAmt * shadow * geomFade;
-
-        gl_FragColor = vec4(ambient + diffuse + specular, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
+  return attachUniforms(mat, {
+    uMap,
+    uNormalMap,
+    uHasNormal,
+    uNormalScale,
+    uBumpMap,
+    uHasBump,
+    uBumpScale,
+    uDisplacementMap,
+    uHasDisplacement,
+    uDisplacementScale,
+    uRoughness,
+    uSaturation,
+    uTint,
+    uSunPos,
+    uSunRadius,
+    uOcc0Pos,
+    uOcc0Radius,
+    uOcc1Pos,
+    uOcc1Radius,
+    uHasRingShadow,
+    uRingPatternMap,
+    uRingCenter,
+    uRingNormal,
+    uRingInner,
+    uRingOuter,
+    uZonalSpeed,
+    uTime,
   });
 }

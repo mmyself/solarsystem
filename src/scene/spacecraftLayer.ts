@@ -905,8 +905,8 @@ export class SpacecraftLayer {
     this.l2Group.add(this.l2HitMesh);
 
     const retSegs = 64;
-    const innerPts = new Float32Array(retSegs * 3);
-    for (let i = 0; i < retSegs; i++) {
+    const innerPts = new Float32Array((retSegs + 1) * 3);
+    for (let i = 0; i <= retSegs; i++) {
       const a = (i / retSegs) * Math.PI * 2;
       innerPts[i * 3] = Math.cos(a) * 0.075;
       innerPts[i * 3 + 1] = Math.sin(a) * 0.075;
@@ -919,7 +919,7 @@ export class SpacecraftLayer {
       opacity: 0.65,
       depthWrite: false,
     });
-    const l2ReticleLine = new THREE.LineLoop(cGeo, this.l2ReticleMat);
+    const l2ReticleLine = new THREE.Line(cGeo, this.l2ReticleMat);
 
     // Subtle crosshair at exact gravitational L2 equilibrium
     const crossPts = new Float32Array([

@@ -1,8 +1,38 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  cameraPosition,
+  clamp,
+  dot,
+  float,
+  frontFacing,
+  length,
+  max,
+  min,
+  mix,
+  normalWorld,
+  normalize,
+  positionWorld,
+  pow,
+  select,
+  sin,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { attachUniforms, tslNoise2D } from './tslHelpers.ts';
 
 export interface GalaxyPhotoOptions {
   texture: THREE.Texture;
-  layerDepth: number; // -1 (back halo), 0 (hero core), +1 (front halo)
+  layerDepth: number;
   opacityScale?: number;
   seed?: number;
   uvOffset?: [number, number];
@@ -11,161 +41,122 @@ export interface GalaxyPhotoOptions {
   preserveDarkDust?: boolean;
 }
 
-export function createGalaxyPhotoMaterial(opts: GalaxyPhotoOptions): THREE.ShaderMaterial {
+export function createGalaxyPhotoMaterial(opts: GalaxyPhotoOptions) {
   const preserveDust = opts.preserveDarkDust ?? Math.abs(opts.layerDepth) < 0.5;
   const uvOff = opts.uvOffset ?? [0, 0];
 
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uMap: { value: opts.texture },
-      uDetailMap: { value: opts.texture },
-      uDetailMix: { value: 0.0 },
-      uLayerDepth: { value: opts.layerDepth },
-      uOpacity: { value: opts.opacityScale ?? 1.0 },
-      uBrightness: { value: 0.72 },
-      uTime: { value: 0.0 },
-      uSeed: { value: opts.seed ?? 1.0 },
-      uUvOffset: { value: new THREE.Vector2(uvOff[0], uvOff[1]) },
-      uBgLow: { value: opts.bgLow ?? 0.032 },
-      uBgHigh: { value: opts.bgHigh ?? 0.17 },
-      uPreserveDust: { value: preserveDust ? 1.0 : 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      void main() {
-        vUv = uv;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform sampler2D uMap;
-      uniform sampler2D uDetailMap;
-      uniform float uDetailMix;
-      uniform float uLayerDepth;
-      uniform float uOpacity;
-      uniform float uBrightness;
-      uniform float uTime;
-      uniform float uSeed;
-      uniform vec2 uUvOffset;
-      uniform float uBgLow;
-      uniform float uBgHigh;
-      uniform float uPreserveDust;
+  const uMap = texture(opts.texture);
+  const uDetailMap = texture(opts.texture);
+  const uDetailMix = uniform(0.0);
+  const uLayerDepth = uniform(opts.layerDepth);
+  const uOpacity = uniform(opts.opacityScale ?? 1.0);
+  const uBrightness = uniform(0.72);
+  const uTime = uniform(0.0);
+  const uSeed = uniform(opts.seed ?? 1.0);
+  const uUvOffset = uniform(new THREE.Vector2(uvOff[0], uvOff[1]));
+  const uBgLow = uniform(opts.bgLow ?? 0.032);
+  const uBgHigh = uniform(opts.bgHigh ?? 0.17);
+  const uPreserveDust = uniform(preserveDust ? 1.0 : 0.0);
 
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const sampleSignal = (sampleUv: any) => {
+    const c = uMap.sample(clamp(vec2(sampleUv), vec2(0.002), vec2(0.998))).rgb;
+    const luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    const chroma = max(c.r, max(c.g, c.b)).sub(min(c.r, min(c.g, c.b)));
+    return max(luma, chroma.mul(0.90));
+  };
 
-      float hash21(vec2 p) {
-        p = fract(p * vec2(127.1, 311.7) + uSeed * 0.17);
-        p += dot(p, p + 34.23);
-        return fract(p.x * p.y);
-      }
-
-      float noise2(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-          u.y
-        );
-      }
-
-      float sampleSignal(vec2 uv) {
-        vec3 c = texture2D(uMap, clamp(uv, 0.002, 0.998)).rgb;
-        float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-        float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-        return max(luma, chroma * 0.90);
-      }
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        if (uOpacity < 0.004) discard;
-
-        vec2 uvBase = vUv;
-        if (!gl_FrontFacing) {
-          uvBase.x = 1.0 - uvBase.x;
-        }
-        vec2 centered = (uvBase - 0.5) * 2.0;
-        float r = length(centered);
-        if (r > 1.0) discard;
-
-        // Subtle parallax shift for front/back layers + optional centering offset (e.g. LMC)
-        float zoom = 1.0 - abs(uLayerDepth) * 0.07;
-        vec2 shift = vec2(uLayerDepth * 0.014, -uLayerDepth * 0.009);
-        vec2 uvSample = clamp((uvBase - 0.5) * zoom + 0.5 + shift + uUvOffset, 0.002, 0.998);
-
-        vec3 baseCol = texture2D(uMap, uvSample).rgb;
-        vec3 texCol = uDetailMix > 0.001
-          ? mix(baseCol, texture2D(uDetailMap, uvSample).rgb, clamp(uDetailMix, 0.0, 1.0))
-          : baseCol;
-        float luma = dot(texCol, vec3(0.2126, 0.7152, 0.0722));
-        float chroma = max(texCol.r, max(texCol.g, texCol.b)) - min(texCol.r, min(texCol.g, texCol.b));
-        float signal = max(luma, chroma * 0.90);
-        float bgKey = smoothstep(uBgLow, uBgHigh, signal);
-
-        // Preserve crisp internal dark dust lanes (e.g. Andromeda, Sombrero, Centaurus A)
-        // without creating a visible dark rectangle in empty outer black sky.
-        float dustRetain = 0.0;
-        if (uPreserveDust > 0.5 && r < 0.62 && bgKey < 0.85) {
-          float nb = max(
-            sampleSignal(uvSample + vec2(0.032, 0.032)),
-            sampleSignal(uvSample - vec2(0.032, 0.032))
-          );
-          float innerEnv = (1.0 - smoothstep(0.22, 0.62, r)) * smoothstep(0.09, 0.28, nb);
-          dustRetain = innerEnv * 0.85;
-        }
-
-        float n = noise2(centered * 3.8 + uSeed * 0.19);
-        float radialMask = 1.0 - smoothstep(0.42, 0.96, r + (n - 0.5) * 0.14);
-
-        vec3 col = texCol;
-        if (abs(uLayerDepth) > 0.5) {
-          col = pow(max(texCol, vec3(0.0)), vec3(1.16)) * 0.95;
-        } else {
-          col = pow(max(texCol, vec3(0.0)), vec3(0.94)) * 1.08;
-        }
-
-        // Subtle living cosmic shimmer on bright star-forming knots
-        float knotPhase = noise2(uvSample * 18.0) * 6.2831;
-        float shimmer = mix(1.0, 0.95 + 0.07 * sin(uTime * 0.65 + knotPhase), smoothstep(0.18, 0.65, signal));
-        float brightScale = mix(0.55, 1.38, clamp(uBrightness / 1.2, 0.0, 1.3));
-        col *= shimmer * brightScale;
-
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float ndotv = abs(dot(normalize(vWorldNormal), V));
-        float viewFade =
-          uPreserveDust > 0.5
-            ? pow(smoothstep(0.10, 0.58, ndotv), 1.10)
-            : pow(smoothstep(0.14, 0.78, ndotv), 1.30);
-
-        float keyedAlpha = max(bgKey, dustRetain);
-        float alpha = clamp(keyedAlpha * radialMask * uOpacity * viewFade, 0.0, 1.0);
-        if (alpha < 0.005) discard;
-
-        if (uPreserveDust > 0.5) {
-          vec3 darkDust = vec3(0.032, 0.020, 0.016);
-          vec3 finalCol = mix(darkDust, col, smoothstep(0.02, 0.15, signal));
-          gl_FragColor = vec4(finalCol, alpha);
-        } else {
-          gl_FragColor = vec4(col * alpha, alpha);
-        }
-      }
-    `,
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: preserveDust ? THREE.NormalBlending : THREE.AdditiveBlending,
     side: THREE.DoubleSide,
     toneMapped: false,
+  });
+
+  const outNode = Fn(() => {
+    If(uOpacity.lessThan(0.004), () => {
+      Discard();
+    });
+    const rawUv = uv();
+    const flipX = select(frontFacing.not(), float(1.0).sub(rawUv.x), rawUv.x);
+    const uvBase = vec2(flipX, rawUv.y);
+    const centered = uvBase.sub(0.5).mul(2.0);
+    const r = length(centered);
+    If(r.greaterThan(1.0), () => {
+      Discard();
+    });
+
+    const zoom = float(1.0).sub(abs(uLayerDepth).mul(0.07));
+    const shift = vec2(uLayerDepth.mul(0.014), uLayerDepth.mul(-0.009));
+    const uvSample = clamp(uvBase.sub(0.5).mul(zoom).add(0.5).add(shift).add(uUvOffset), vec2(0.002), vec2(0.998));
+
+    const baseCol = uMap.sample(uvSample).rgb;
+    const texCol = select(
+      uDetailMix.greaterThan(0.001),
+      mix(baseCol, uDetailMap.sample(uvSample).rgb, clamp(uDetailMix, 0.0, 1.0)),
+      baseCol
+    );
+    const luma = dot(texCol, vec3(0.2126, 0.7152, 0.0722));
+    const chroma = max(texCol.r, max(texCol.g, texCol.b)).sub(min(texCol.r, min(texCol.g, texCol.b)));
+    const signal = max(luma, chroma.mul(0.90));
+    const bgKey = smoothstep(uBgLow, uBgHigh, signal);
+
+    const nb = max(sampleSignal(uvSample.add(vec2(0.032, 0.032))), sampleSignal(uvSample.sub(vec2(0.032, 0.032))));
+    const innerEnv = float(1.0).sub(smoothstep(0.22, 0.62, r)).mul(smoothstep(0.09, 0.28, nb));
+    const dustRetain = select(
+      uPreserveDust.greaterThan(0.5).and(r.lessThan(0.62)).and(bgKey.lessThan(0.85)),
+      innerEnv.mul(0.85),
+      float(0.0)
+    );
+
+    const n = tslNoise2D(centered.mul(3.8).add(uSeed.mul(0.19)));
+    const radialMask = float(1.0).sub(smoothstep(0.42, 0.96, r.add(n.sub(0.5).mul(0.14))));
+
+    const isHalo = abs(uLayerDepth).greaterThan(0.5);
+    const baseGraded = select(
+      isHalo,
+      pow(max(texCol, vec3(0.0)), vec3(1.16)).mul(0.95),
+      pow(max(texCol, vec3(0.0)), vec3(0.94)).mul(1.08)
+    );
+
+    const knotPhase = tslNoise2D(uvSample.mul(18.0)).mul(6.2831);
+    const shimmer = mix(float(1.0), float(0.95).add(sin(uTime.mul(0.65).add(knotPhase)).mul(0.07)), smoothstep(0.18, 0.65, signal));
+    const brightScale = mix(float(0.55), float(1.38), clamp(uBrightness.div(1.2), 0.0, 1.3));
+    const col = baseGraded.mul(shimmer).mul(brightScale);
+
+    const V = normalize(cameraPosition.sub(positionWorld));
+    const ndotv = abs(dot(normalWorld.normalize(), V));
+    const viewFade = select(
+      uPreserveDust.greaterThan(0.5),
+      pow(smoothstep(0.10, 0.58, ndotv), 1.10),
+      pow(smoothstep(0.14, 0.78, ndotv), 1.30)
+    );
+    const alpha = clamp(max(bgKey, dustRetain).mul(radialMask).mul(uOpacity).mul(viewFade), 0.0, 1.0);
+    If(alpha.lessThan(0.005), () => {
+      Discard();
+    });
+
+    const dustCol = mix(vec3(0.032, 0.020, 0.016), col, smoothstep(0.02, 0.15, signal));
+    const rgb = select(uPreserveDust.greaterThan(0.5), dustCol, col.mul(alpha));
+    return vec4(rgb, alpha);
+  })();
+
+  mat.colorNode = outNode.rgb;
+  mat.opacityNode = outNode.a;
+
+  return attachUniforms(mat, {
+    uMap,
+    uDetailMap,
+    uDetailMix,
+    uLayerDepth,
+    uOpacity,
+    uBrightness,
+    uTime,
+    uSeed,
+    uUvOffset,
+    uBgLow,
+    uBgHigh,
+    uPreserveDust,
   });
 }

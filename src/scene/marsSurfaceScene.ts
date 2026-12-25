@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { Discard, Fn, If, clamp, dot, float, max, mix, normalize, positionLocal, pow, smoothstep, uniform, vec3, vec4 } from 'three/tsl';
+import type { AppRenderer } from '../core/rendererTypes.ts';
+import { getRendererMaxAnisotropy } from '../core/rendererTypes.ts';
+import { attachUniforms } from '../shaders/tslHelpers.ts';
 import { type LocalEnuFrame, computeLocalEnuFrame } from '../astronomy/groundObserver.ts';
 import { textureCache } from '../core/textureCache.ts';
 import { MARS_ROVER_SITES } from './marsRoverLayer.ts';
@@ -159,7 +164,7 @@ export class MarsSurfaceScene {
   private initialized = false;
   private generationId = 0;
 
-  private atmoMat!: THREE.ShaderMaterial;
+  private atmoMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
   private terrainMat!: THREE.MeshStandardMaterial;
   private rockMat!: THREE.MeshStandardMaterial;
   private dustMat!: THREE.PointsMaterial;
@@ -181,7 +186,7 @@ export class MarsSurfaceScene {
   private rotorWashPoints!: THREE.Points;
   private dustPoints!: THREE.Points;
 
-  private readonly renderer: THREE.WebGLRenderer;
+  private readonly renderer: AppRenderer;
   private skyDimFactor = 0.0;
   private sunsetMode = false;
   public lastSunAltDeg = 28;
@@ -191,7 +196,7 @@ export class MarsSurfaceScene {
   private readonly tmpPhobosLocal = new THREE.Vector3();
   private readonly tmpInvEnu = new THREE.Quaternion();
 
-  constructor(renderer: THREE.WebGLRenderer) {
+  constructor(renderer: AppRenderer) {
     this.renderer = renderer;
     this.group.name = 'MarsSurfaceWorld';
     this.group.visible = false;
@@ -230,53 +235,44 @@ export class MarsSurfaceScene {
     this.group.add(this.ambientLight, this.hemiLight, this.sunLight, this.sunLight.target);
 
     // 1. Martian Butterscotch Atmosphere + Iconic Bluish Mie Halo around Sun
-    this.atmoMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uSunDirLocal: { value: new THREE.Vector3(0.45, 0.48, -0.75).normalize() },
-        uOpacity: { value: 1.0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec3 vDir;
-        void main() {
-          vDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform vec3 uSunDirLocal;
-        uniform float uOpacity;
-        varying vec3 vDir;
-        void main() {
-          vec3 d = normalize(vDir);
-          if (d.y < -0.14) discard;
-          vec3 sun = normalize(uSunDirLocal);
-          float horiz = pow(1.0 - clamp(d.y, 0.0, 1.0), 2.4);
-          float sunCos = max(0.0, dot(d, sun));
-          float dayWeight = smoothstep(-0.08, 0.25, sun.y);
-          float sunsetWeight = smoothstep(-0.18, 0.03, sun.y) * (1.0 - smoothstep(0.08, 0.28, sun.y));
-
-          vec3 zenithDay = vec3(0.52, 0.30, 0.19);
-          vec3 horizDay = vec3(0.84, 0.52, 0.31);
-          vec3 col = mix(zenithDay, horizDay, horiz) * (0.28 + 0.72 * dayWeight);
-
-          // Martian dusty sky scatters warm ochre wide, but BLUE forward Mie glow near the Sun!
-          float sunHalo = pow(sunCos, 16.0);
-          float coreGlow = pow(sunCos, 90.0);
-          vec3 marsBlue = vec3(0.56, 0.76, 0.98);
-          col += marsBlue * sunHalo * (0.48 + 0.42 * sunsetWeight) + vec3(0.92, 0.96, 1.0) * coreGlow * 0.75;
-
-          float alpha = mix(0.32, 0.97, max(dayWeight, sunsetWeight * 0.85));
-          float finalAlpha = clamp(alpha * uOpacity, 0.0, 1.0);
-          if (finalAlpha < 0.004) discard;
-          gl_FragColor = vec4(col, finalAlpha);
-        }
-      `,
-      side: THREE.BackSide,
-      transparent: true,
-      depthWrite: false,
-      depthTest: true,
-      depthFunc: THREE.LessEqualDepth,
-    });
+    {
+      const uSunDirLocal = uniform(new THREE.Vector3(0.45, 0.48, -0.75).normalize());
+      const uOpacity = uniform(1.0);
+      const atmoMat = new MeshBasicNodeMaterial({
+        side: THREE.BackSide,
+        transparent: true,
+        depthWrite: false,
+        depthTest: true,
+        depthFunc: THREE.LessEqualDepth,
+      });
+      const outNode = Fn(() => {
+        const d = normalize(positionLocal);
+        If(d.y.lessThan(-0.14), () => {
+          Discard();
+        });
+        const sun = normalize(uSunDirLocal);
+        const horiz = pow(float(1.0).sub(clamp(d.y, 0.0, 1.0)), 2.4);
+        const sunCos = max(float(0.0), dot(d, sun));
+        const dayWeight = smoothstep(-0.08, 0.25, sun.y);
+        const sunsetWeight = smoothstep(-0.18, 0.03, sun.y).mul(float(1.0).sub(smoothstep(0.08, 0.28, sun.y)));
+        const zenithDay = vec3(0.52, 0.30, 0.19);
+        const horizDay = vec3(0.84, 0.52, 0.31);
+        const sunHalo = pow(sunCos, 16.0);
+        const coreGlow = pow(sunCos, 90.0);
+        const col = mix(zenithDay, horizDay, horiz)
+          .mul(float(0.28).add(dayWeight.mul(0.72)))
+          .add(vec3(0.56, 0.76, 0.98).mul(sunHalo).mul(float(0.48).add(sunsetWeight.mul(0.42))))
+          .add(vec3(0.92, 0.96, 1.0).mul(coreGlow).mul(0.75));
+        const alpha = clamp(mix(float(0.32), float(0.97), max(dayWeight, sunsetWeight.mul(0.85))).mul(uOpacity), 0.0, 1.0);
+        If(alpha.lessThan(0.004), () => {
+          Discard();
+        });
+        return vec4(col, alpha);
+      })();
+      atmoMat.colorNode = outNode.rgb;
+      atmoMat.opacityNode = outNode.a;
+      this.atmoMat = attachUniforms(atmoMat, { uSunDirLocal, uOpacity });
+    }
     const atmoMesh = new THREE.Mesh(new THREE.SphereGeometry(4200, 48, 24), this.atmoMat);
     atmoMesh.renderOrder = -800;
     atmoMesh.frustumCulled = false;
@@ -418,7 +414,7 @@ export class MarsSurfaceScene {
     });
     void textureCache.load(
       '/textures/moons/phobos.jpg',
-      { srgb: true, anisotropy: Math.min(4, this.renderer.capabilities.getMaxAnisotropy()) },
+      { srgb: true, anisotropy: Math.min(4, getRendererMaxAnisotropy(this.renderer)) },
       (tex) => {
         this.phobosMat.map = tex;
         this.phobosMat.needsUpdate = true;

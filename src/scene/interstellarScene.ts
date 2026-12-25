@@ -7,6 +7,7 @@ import { createNebulaPhotoMaterial } from '../shaders/nebulaPhotoShader.ts';
 import { createNebulaMaterial } from '../shaders/nebulaShader.ts';
 import { computeNebulaPuffDepth, createNebulaVolumeMaterial } from '../shaders/nebulaVolumeShader.ts';
 import { createStar3DMaterial } from '../shaders/star3dShader.ts';
+import { createInstancedSpriteCloud } from '../shaders/tslHelpers.ts';
 import { bvToRgb } from '../shaders/starfieldShader.ts';
 import { shouldShowInterstellarLabel } from '../ui/labelContext.ts';
 import { ExtragalacticScene } from './extragalacticScene.ts';
@@ -98,9 +99,9 @@ export interface InterstellarNebulaHandle {
   group: THREE.Group;
   solAlignedGroup?: THREE.Group;
   solNormal: THREE.Vector3;
-  volMat?: THREE.ShaderMaterial;
-  volumeMat?: THREE.ShaderMaterial;
-  photoMats: THREE.ShaderMaterial[];
+  volMat?: THREE.Material & { uniforms: Record<string, { value: any }> };
+  volumeMat?: THREE.Material & { uniforms: Record<string, { value: any }> };
+  photoMats: Array<THREE.Material & { uniforms: Record<string, { value: any }> }>;
   baseMap?: THREE.Texture;
   heroUrl?: string;
   heroTex?: THREE.Texture | null;
@@ -231,8 +232,8 @@ export class InterstellarScene {
   public readonly deepSkySculpturesLayer = new DeepSkySculpturesLayer();
   public readonly extremeCosmosLayer = new ExtremeCosmosLayer();
 
-  public starPoints3D: THREE.Points | null = null;
-  public starMaterial3D: THREE.ShaderMaterial | null = null;
+  public starPoints3D: THREE.Sprite | null = null;
+  public starMaterial3D: ReturnType<typeof createStar3DMaterial> | null = null;
   public solHitMesh: THREE.Mesh | null = null;
   public solBeaconGroup = new THREE.Group();
   private solGlowSprite?: THREE.Sprite;
@@ -441,7 +442,7 @@ export class InterstellarScene {
     img: CanvasImageSource,
     sampleCanvas: HTMLCanvasElement,
     sampleCtx: CanvasRenderingContext2D
-  ): { points: THREE.Points; material: THREE.ShaderMaterial } | null {
+  ): { points: THREE.Sprite; material: ReturnType<typeof createNebulaVolumeMaterial> } | null {
     const N = sampleCanvas.width;
     sampleCtx.clearRect(0, 0, N, N);
     sampleCtx.drawImage(img, 0, 0, N, N);
@@ -517,16 +518,17 @@ export class InterstellarScene {
       alphas[i] = 0.13 + c.sig * 0.21;
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
-    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
-
-    const material = createNebulaVolumeMaterial({ opacity: 0.45 });
-    const points = new THREE.Points(geo, material);
+    const posAttr = new THREE.InstancedBufferAttribute(positions, 3);
+    const colAttr = new THREE.InstancedBufferAttribute(colors, 3);
+    const sizeAttr = new THREE.InstancedBufferAttribute(sizes, 1);
+    const alphaAttr = new THREE.InstancedBufferAttribute(alphas, 1);
+    const material = createNebulaVolumeMaterial(
+      { opacity: 0.45 },
+      { positions: posAttr, colors: colAttr, sizes: sizeAttr, alphas: alphaAttr }
+    );
+    const points = createInstancedSpriteCloud(count, material);
     points.renderOrder = 10;
-    points.frustumCulled = true;
+    points.frustumCulled = false;
     return { points, material };
   }
 
@@ -760,13 +762,15 @@ export class InterstellarScene {
       colors.push(r, g, b);
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geo.setAttribute('aAbsMag', new THREE.Float32BufferAttribute(absMags, 1));
-    geo.setAttribute('aColor', new THREE.Float32BufferAttribute(colors, 3));
-
-    this.starMaterial3D = createStar3DMaterial();
-    this.starPoints3D = new THREE.Points(geo, this.starMaterial3D);
+    const posAttr = new THREE.InstancedBufferAttribute(new Float32Array(positions), 3);
+    const magAttr = new THREE.InstancedBufferAttribute(new Float32Array(absMags), 1);
+    const colAttr = new THREE.InstancedBufferAttribute(new Float32Array(colors), 3);
+    this.starMaterial3D = createStar3DMaterial({
+      positions: posAttr,
+      absMags: magAttr,
+      colors: colAttr,
+    });
+    this.starPoints3D = createInstancedSpriteCloud(absMags.length, this.starMaterial3D);
     this.starPoints3D.frustumCulled = false;
     this.starPoints3D.renderOrder = 1;
     this.starPoints3D.visible = this.starsVisible;

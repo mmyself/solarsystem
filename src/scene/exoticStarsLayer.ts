@@ -192,9 +192,9 @@ function createRadialGlowTex(inner: string, mid: string, outer = 'rgba(0,0,0,0)'
   return tex;
 }
 
-function createCircleLoop(radius: number, color: string, opacity: number, segments = 128, depthTest = true): THREE.LineLoop {
+function createCircleLoop(radius: number, color: string, opacity: number, segments = 128, depthTest = true): THREE.Line {
   const pts: THREE.Vector3[] = [];
-  for (let i = 0; i < segments; i++) {
+  for (let i = 0; i <= segments; i++) {
     const a = (i / segments) * Math.PI * 2;
     pts.push(new THREE.Vector3(Math.cos(a) * radius, 0, Math.sin(a) * radius));
   }
@@ -206,7 +206,7 @@ function createCircleLoop(radius: number, color: string, opacity: number, segmen
     depthWrite: false,
     depthTest,
   });
-  return new THREE.LineLoop(geo, mat);
+  return new THREE.Line(geo, mat);
 }
 
 function createVrLabel(text: string, color: string): THREE.Sprite {

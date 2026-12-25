@@ -1,5 +1,25 @@
 import * as THREE from 'three';
+import { SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  clamp,
+  exp,
+  float,
+  instancedBufferAttribute,
+  length,
+  max,
+  modelViewMatrix,
+  smoothstep,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import type { NebulaKind } from '../data/nebulaeData.ts';
+import { attachUniforms } from './tslHelpers.ts';
 
 /**
  * Computes a deterministic normalized 3D depth offset along the Sol-to-nebula axis
@@ -39,58 +59,64 @@ export function computeNebulaPuffDepth(
   return Math.max(-0.55, Math.min(0.55, z));
 }
 
-export function createNebulaVolumeMaterial(opts?: { opacity?: number }): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uViewportHeight: { value: 1080 },
-      uOpacity: { value: opts?.opacity ?? 0.65 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      attribute vec3 aColor;
-      attribute float aSize;
-      attribute float aAlpha;
-      uniform float uViewportHeight;
-      varying vec3 vColor;
-      varying float vAlpha;
+export interface NebulaVolumeInstancedBuffers {
+  positions: THREE.InstancedBufferAttribute;
+  colors: THREE.InstancedBufferAttribute;
+  sizes: THREE.InstancedBufferAttribute;
+  alphas: THREE.InstancedBufferAttribute;
+}
 
-      void main() {
-        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        float dist = max(-mvPosition.z, 0.1);
-        float pxSize = aSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / dist;
-        gl_PointSize = clamp(pxSize, 2.5, 165.0);
+export function createNebulaVolumeMaterial(
+  opts?: { opacity?: number },
+  buffers?: NebulaVolumeInstancedBuffers
+) {
+  const uViewportHeight = uniform(1080);
+  const uOpacity = uniform(opts?.opacity ?? 0.65);
 
-        float nearFade = smoothstep(0.6, 5.5, dist);
-        vColor = aColor;
-        vAlpha = aAlpha * nearFade;
-
-        gl_Position = projectionMatrix * mvPosition;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform float uOpacity;
-      varying vec3 vColor;
-      varying float vAlpha;
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec2 c = gl_PointCoord - vec2(0.5);
-        float r = length(c) * 2.0;
-        if (r > 1.0) discard;
-
-        float puff = exp(-r * r * 2.9) * (1.0 - smoothstep(0.05, 1.0, r));
-        float alpha = clamp(puff * vAlpha * uOpacity, 0.0, 1.0);
-        if (alpha < 0.004) discard;
-
-        gl_FragColor = vec4(vColor * alpha, alpha);
-      }
-    `,
+  const mat = new SpriteNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     toneMapped: false,
+  });
+  mat.sizeAttenuation = true;
+
+  if (buffers) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aPos: any = instancedBufferAttribute(buffers.positions, 'vec3');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aColor: any = instancedBufferAttribute(buffers.colors, 'vec3');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aSize: any = instancedBufferAttribute(buffers.sizes, 'float');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aAlpha: any = instancedBufferAttribute(buffers.alphas, 'float');
+
+    const mvPos = modelViewMatrix.mul(vec4(aPos, 1.0));
+    const dist = max(mvPos.z.negate(), float(0.1));
+    const nearFade = smoothstep(0.6, 5.5, dist);
+
+    mat.positionNode = aPos;
+    mat.scaleNode = vec2(aSize, aSize);
+
+    const outNode = Fn(() => {
+      const r = length(uv().sub(vec2(0.5)).mul(2.0));
+      If(r.greaterThan(1.0), () => {
+        Discard();
+      });
+      const puff = exp(r.mul(r).mul(-2.9)).mul(float(1.0).sub(smoothstep(0.05, 1.0, r)));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const alpha: any = clamp(puff.mul(aAlpha).mul(nearFade).mul(uOpacity), 0.0, 1.0);
+      If(alpha.lessThan(0.004), () => {
+        Discard();
+      });
+      return vec4(vec3(aColor).mul(alpha), alpha);
+    })();
+    mat.colorNode = outNode.rgb;
+    mat.opacityNode = outNode.a;
+  }
+
+  return attachUniforms(mat, {
+    uViewportHeight,
+    uOpacity,
   });
 }

@@ -1,4 +1,31 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  abs,
+  cameraPosition,
+  clamp,
+  dot,
+  exp,
+  float,
+  fract,
+  length,
+  max,
+  mix,
+  normalMap,
+  normalWorld,
+  normalize,
+  positionWorld,
+  pow,
+  select,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+} from 'three/tsl';
+import { attachUniforms } from './tslHelpers.ts';
 
 export interface EarthTextureSet {
   dayMap: THREE.Texture;
@@ -8,154 +35,112 @@ export interface EarthTextureSet {
   cloudsMap: THREE.Texture;
 }
 
-export function createEarthMaterial(tex: EarthTextureSet): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uDayMap: { value: tex.dayMap },
-      uNightMap: { value: tex.nightMap },
-      uNormalMap: { value: tex.normalMap },
-      uSpecularMap: { value: tex.specularMap },
-      uCloudsMap: { value: tex.cloudsMap },
-      uCloudPhase: { value: 0 },
-      uSunPos: { value: new THREE.Vector3(0, 0, 0) },
-      uSunRadius: { value: 5.0 },
-      uMoonPos: { value: new THREE.Vector3(1e9, 0, 0) },
-      uMoonRadius: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      void main() {
-        vUv = uv;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform sampler2D uDayMap;
-      uniform sampler2D uNightMap;
-      uniform sampler2D uNormalMap;
-      uniform sampler2D uSpecularMap;
-      uniform sampler2D uCloudsMap;
-      uniform float uCloudPhase;
-      uniform vec3 uSunPos;
-      uniform float uSunRadius;
-      uniform vec3 uMoonPos;
-      uniform float uMoonRadius;
+export function createEarthMaterial(tex: EarthTextureSet) {
+  const uDayMap = texture(tex.dayMap);
+  const uNightMap = texture(tex.nightMap);
+  const uNormalMap = texture(tex.normalMap);
+  const uSpecularMap = texture(tex.specularMap);
+  const uCloudsMap = texture(tex.cloudsMap);
+  const uCloudPhase = uniform(0);
+  const uSunPos = uniform(new THREE.Vector3(0, 0, 0));
+  const uSunRadius = uniform(5.0);
+  const uMoonPos = uniform(new THREE.Vector3(1e9, 0, 0));
+  const uMoonRadius = uniform(0.0);
 
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
+  const moonEclipseFactor = Fn(([fragPosIn]: [any]) => {
+    const fragPos = vec3(fragPosIn);
+    const toSun = uSunPos.sub(fragPos);
+    const sunDist = length(toSun);
+    const L = toSun.div(max(sunDist, float(1e-5)));
+    const toMoon = uMoonPos.sub(fragPos);
+    const proj = dot(toMoon, L);
+    const perpDist = length(toMoon.sub(L.mul(proj)));
+    const sunAng = uSunRadius.div(max(sunDist, float(1e-5)));
+    const moonAng = uMoonRadius.div(max(proj, float(1e-5)));
+    const fragAng = perpDist.div(max(proj, float(1e-5)));
+    const diff = abs(moonAng.sub(sunAng));
+    const t = clamp(fragAng.sub(diff).div(max(float(1e-5), sunAng.add(moonAng).sub(diff))), 0.0, 1.0);
+    const penumbra = mix(float(0.08), float(1.0), smoothstep(0.0, 1.0, t));
+    const inside = select(moonAng.greaterThan(sunAng).and(fragAng.lessThanEqual(moonAng.sub(sunAng))), float(0.06), penumbra);
+    const active = uMoonRadius.greaterThan(0.0).and(proj.greaterThan(0.0)).and(proj.lessThan(sunDist)).and(fragAng.lessThan(sunAng.add(moonAng)));
+    return select(active, inside, float(1.0));
+  });
 
-      // Analytical Moon eclipse umbra/penumbra on Earth's surface
-      float moonEclipseFactor(vec3 fragPos) {
-        if (uMoonRadius <= 0.0) return 1.0;
-        vec3 toSun = uSunPos - fragPos;
-        float sunDist = length(toSun);
-        vec3 L = toSun / max(sunDist, 1e-5);
-        vec3 toMoon = uMoonPos - fragPos;
-        float proj = dot(toMoon, L);
-        if (proj <= 0.0 || proj >= sunDist) return 1.0;
+  const mat = new MeshBasicNodeMaterial();
 
-        float perpDist = length(toMoon - L * proj);
-        float sunAng = uSunRadius / sunDist;
-        float moonAng = uMoonRadius / proj;
-        float fragAng = perpDist / proj;
+  mat.colorNode = Fn(() => {
+    const vUv = uv();
+    const Ngeom = normalWorld.normalize();
+    const N = normalize(mix(Ngeom, normalMap(uNormalMap.sample(vUv), vec2(0.65, 0.65)), 0.75));
+    const L = normalize(uSunPos.sub(positionWorld));
+    const V = normalize(cameraPosition.sub(positionWorld));
 
-        if (fragAng >= sunAng + moonAng) return 1.0;
-        if (moonAng > sunAng && fragAng <= moonAng - sunAng) return 0.06;
+    const dayCol = uDayMap.sample(vUv).rgb;
+    const nightCol = uNightMap.sample(vUv).rgb;
+    const specMask = uSpecularMap.sample(vUv).r;
 
-        float t = clamp((fragAng - abs(moonAng - sunAng)) / max(1e-5, (sunAng + moonAng) - abs(moonAng - sunAng)), 0.0, 1.0);
-        return mix(0.08, 1.0, smoothstep(0.0, 1.0, t));
-      }
+    const primaryCloudUv = vec2(fract(vUv.x.sub(uCloudPhase)), vUv.y);
+    const cTexAbove = uCloudsMap.sample(primaryCloudUv);
+    const cloudAbove = cTexAbove.r.mul(cTexAbove.a);
 
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec3 Ngeom = normalize(vWorldNormal);
-        vec3 L = normalize(uSunPos - vWorldPos);
-        vec3 V = normalize(cameraPosition - vWorldPos);
+    const ndotlGeom = dot(Ngeom, L);
+    const shadowUv = vec2(
+      fract(primaryCloudUv.x.sub(0.0005)),
+      clamp(primaryCloudUv.y.add(0.0002), 0.002, 0.998)
+    );
+    const cTexShadow = uCloudsMap.sample(shadowUv);
+    const cloudShadow = cTexShadow.r.mul(cTexShadow.a);
 
-        // Compute surface tangent frame once per fragment for both normal relief & cloud shadow projection
-        vec3 dp1 = dFdx(vWorldPos);
-        vec3 dp2 = dFdy(vWorldPos);
-        vec2 duv1 = dFdx(vUv);
-        vec2 duv2 = dFdy(vUv);
-        vec3 dp2perp = cross(dp2, Ngeom);
-        vec3 dp1perp = cross(Ngeom, dp1);
-        vec3 Traw = dp2perp * duv1.x + dp1perp * duv2.x;
-        vec3 Braw = dp2perp * duv1.y + dp1perp * duv2.y;
-        vec3 T = Traw * inversesqrt(max(dot(Traw, Traw), 1e-8));
-        vec3 B = Braw * inversesqrt(max(dot(Braw, Braw), 1e-8));
+    const ndotl = max(float(0.0), dot(N, L));
+    const eclipse = moonEclipseFactor(positionWorld);
 
-        vec3 mapN = texture2D(uNormalMap, vUv).xyz * 2.0 - 1.0;
-        mapN.xy *= 0.65;
-        vec3 N = normalize(mat3(T, B, Ngeom) * mapN);
+    const dayTerm = ndotl.mul(eclipse).mul(float(1.0).sub(cloudShadow.mul(0.30)));
+    const oceanCol = dayCol.add(vec3(0.016, 0.088, 0.22).mul(specMask).mul(0.42));
+    const earthshine = mix(vec3(0.008, 0.014, 0.028), vec3(0.016, 0.028, 0.052), specMask).mul(float(1.0).sub(cloudAbove.mul(0.45)));
+    let litDay = oceanCol
+      .mul(dayTerm.mul(1.35).add(0.018))
+      .add(earthshine.mul(float(1.0).sub(smoothstep(0.0, 0.25, ndotlGeom))));
 
-        vec3 dayCol = texture2D(uDayMap, vUv).rgb;
-        vec3 nightCol = texture2D(uNightMap, vUv).rgb;
-        float specMask = texture2D(uSpecularMap, vUv).r;
+    const H = normalize(L.add(V));
+    const spec = pow(max(float(0.0), dot(N, H)), 56.0)
+      .mul(specMask)
+      .mul(smoothstep(0.0, 0.2, ndotlGeom))
+      .mul(float(1.0).sub(cloudAbove.mul(0.85)))
+      .mul(eclipse);
+    litDay = litDay.add(vec3(1.0, 0.95, 0.88).mul(spec).mul(0.62));
 
-        vec2 primaryCloudUv = vec2(fract(vUv.x - uCloudPhase), vUv.y);
-        vec4 cTexAbove = texture2D(uCloudsMap, primaryCloudUv);
-        float cloudAbove = cTexAbove.r * cTexAbove.a;
+    const tw = ndotlGeom.add(0.01).div(0.08);
+    const twilight = exp(tw.mul(tw).negate()).mul(eclipse);
+    litDay = litDay.add(vec3(0.95, 0.34, 0.10).mul(twilight).mul(0.075).mul(float(1.0).sub(cloudAbove.mul(0.45))));
 
-        // Project Sun vector into tangent plane for realistic offset cloud shadows
-        float ndotlGeom = dot(Ngeom, L);
-        vec2 sunTangent = vec2(dot(L, T), dot(L, B)) / max(0.32, abs(ndotlGeom));
-        vec2 shadowShift = clamp(-sunTangent * 0.00048, vec2(-0.0016), vec2(0.0016));
-        vec4 cTexShadow = texture2D(
-          uCloudsMap,
-          vec2(fract(primaryCloudUv.x + shadowShift.x), clamp(primaryCloudUv.y + shadowShift.y, 0.002, 0.998))
-        );
-        float cloudShadow = cTexShadow.r * cTexShadow.a;
+    const fresnel = pow(max(float(0.0), float(1.0).sub(max(float(0.0), dot(Ngeom, V)))), 3.8);
+    const dayAtmos = smoothstep(-0.18, 0.45, ndotlGeom).mul(eclipse);
+    litDay = litDay.add(vec3(0.14, 0.42, 0.95).mul(float(0.045).add(fresnel.mul(0.40))).mul(dayAtmos));
 
-        float ndotl = max(0.0, dot(N, L));
-        float eclipse = moonEclipseFactor(vWorldPos);
+    const nightLuma = dot(nightCol, vec3(0.299, 0.587, 0.114));
+    const nightBlueCast = max(float(0.0), nightCol.b.sub(nightCol.r));
+    const nightCitySignal = max(float(0.0), nightLuma.sub(nightBlueCast.mul(1.15)));
+    const nightCityMask = smoothstep(0.035, 0.14, nightCitySignal);
+    const cleanNightCol = mix(nightCol.mul(0.04), nightCol, nightCityMask);
+    const nightMask = float(1.0).sub(smoothstep(-0.18, 0.05, ndotlGeom));
+    const eclipseDark = float(1.0).sub(eclipse).mul(smoothstep(-0.1, 0.3, ndotlGeom));
+    const cities = cleanNightCol.mul(
+      nightMask.mul(float(1.0).sub(cloudAbove.mul(0.45))).mul(1.85).add(eclipseDark.mul(0.55))
+    );
 
-        // Day diffuse + enriched ocean water reflectance & subtle nightside earthshine
-        float dayTerm = ndotl * eclipse * (1.0 - cloudShadow * 0.30);
-        vec3 oceanCol = dayCol + vec3(0.016, 0.088, 0.22) * specMask * 0.42;
-        vec3 earthshine = mix(vec3(0.008, 0.014, 0.028), vec3(0.016, 0.028, 0.052), specMask) * (1.0 - cloudAbove * 0.45);
-        vec3 litDay = oceanCol * (dayTerm * 1.35 + 0.018) + earthshine * (1.0 - smoothstep(0.0, 0.25, ndotlGeom));
+    return litDay.add(cities);
+  })();
 
-        // Ocean specular glint
-        vec3 H = normalize(L + V);
-        float spec = pow(max(0.0, dot(N, H)), 56.0) * specMask * smoothstep(0.0, 0.2, ndotlGeom) * (1.0 - cloudAbove * 0.85) * eclipse;
-        litDay += vec3(1.0, 0.95, 0.88) * spec * 0.62;
-
-        // Warm sunset scattering along terminator
-        float twilight = exp(-pow((ndotlGeom + 0.01) / 0.08, 2.0)) * eclipse;
-        litDay += vec3(0.95, 0.34, 0.10) * twilight * 0.075 * (1.0 - cloudAbove * 0.45);
-
-        // Daytime atmospheric Rayleigh haze & blue limb
-        float fresnel = pow(max(0.0, 1.0 - max(0.0, dot(Ngeom, V))), 3.8);
-        float dayAtmos = smoothstep(-0.18, 0.45, ndotlGeom) * eclipse;
-        litDay += vec3(0.14, 0.42, 0.95) * (0.045 + fresnel * 0.40) * dayAtmos;
-
-        // City lights on the night side (suppress Black Marble blue moonlight wash & grain; keep crisp warm city cores)
-        float nightLuma = dot(nightCol, vec3(0.299, 0.587, 0.114));
-        float nightBlueCast = max(0.0, nightCol.b - nightCol.r);
-        float nightCitySignal = max(0.0, nightLuma - nightBlueCast * 1.15);
-        float nightCityMask = smoothstep(0.035, 0.14, nightCitySignal);
-        vec3 cleanNightCol = mix(nightCol * 0.04, nightCol, nightCityMask);
-        float nightMask = 1.0 - smoothstep(-0.18, 0.05, ndotlGeom);
-        vec3 cities = cleanNightCol * nightMask * (1.0 - cloudAbove * 0.45) * 1.85;
-
-        // Solar eclipse reveals city lights subtly too if total
-        float eclipseDark = (1.0 - eclipse) * smoothstep(-0.1, 0.3, ndotlGeom);
-        cities += cleanNightCol * eclipseDark * 0.55;
-
-        gl_FragColor = vec4(litDay + cities, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
+  return attachUniforms(mat, {
+    uDayMap,
+    uNightMap,
+    uNormalMap,
+    uSpecularMap,
+    uCloudsMap,
+    uCloudPhase,
+    uSunPos,
+    uSunRadius,
+    uMoonPos,
+    uMoonRadius,
   });
 }

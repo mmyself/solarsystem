@@ -70,6 +70,8 @@ function sampleGradient(stops: Array<[number, string]>, t: number): THREE.Color 
 
 export function createSolidDataTexture(r: number, g: number, b: number, a = 255): THREE.DataTexture {
   const tex = new THREE.DataTexture(new Uint8Array([r, g, b, a]), 1, 1, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
 }

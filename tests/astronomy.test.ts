@@ -2708,7 +2708,8 @@ test('Calmer phased northern Aurora bounds and Ærø North tip (Skjoldnæs Fyr) 
   assert.ok(
     geltingSrc.includes('float northFocus = smoothstep(0.18, 0.78, -d.z);') &&
       geltingSrc.includes('if (d.y < 0.075 || d.y > 0.78) return vec4(0.0);') &&
-      geltingSrc.includes('if (light.a < 0.004) discard;') &&
+      geltingSrc.includes('light.a.lessThan(0.004)') &&
+      geltingSrc.includes('Discard()') &&
       geltingSrc.includes('goldPhase') &&
       geltingSrc.includes('redPhase') &&
       geltingSrc.includes('cyanPhase'),
@@ -3152,9 +3153,9 @@ test('Night launch from Gelting Dike suppresses daytime tile washout & tints han
   // 2. Shader & main wiring preserve night darkness and city lights during launch clarity fades
   const tileShaderSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/shaders/earthTileShader.ts'), 'utf8');
   assert.ok(
-    tileShaderSrc.includes('float localDay = smoothstep(-0.12, 0.14, ndotlGeom) * eclipse;') &&
-      tileShaderSrc.includes('float dayClar = clar * localDay;') &&
-      tileShaderSrc.includes('float nightMask = (1.0 - smoothstep(-0.18, 0.05, ndotlGeom)) * (1.0 - dayClar);'),
+    tileShaderSrc.includes('const localDay = smoothstep(-0.12, 0.14, ndotlGeom).mul(eclipse);') &&
+      tileShaderSrc.includes('const dayClar = clar.mul(localDay);') &&
+      tileShaderSrc.includes('const nightMask = float(1.0).sub(smoothstep(-0.18, 0.05, ndotlGeom)).mul(float(1.0).sub(dayClar));'),
     'earthTileShader.ts must gate bright clarity boost and nightMask suppression to local daytime'
   );
 
@@ -3954,7 +3955,7 @@ test('Smooth orbital arc orientation, hover precompilation & overland landmark d
   const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.ts'), 'utf8');
   assert.ok(mainSrc.includes('earthOverviewHoverMix'));
   assert.ok(mainSrc.includes('precompiledGroundSites'));
-  assert.ok(mainSrc.includes('renderer.compile('));
+  assert.ok(mainSrc.includes('renderer.compileAsync('));
   assert.ok(mainSrc.includes('landmarkApproachEyeMeters'));
 });
 

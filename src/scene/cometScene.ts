@@ -1,4 +1,31 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  cameraPosition,
+  clamp,
+  dot,
+  float,
+  fract,
+  instancedBufferAttribute,
+  length,
+  mix,
+  normalWorld,
+  normalize,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { attachUniforms, createInstancedSpriteCloud, createPixelScaledSpriteScale } from '../shaders/tslHelpers.ts';
 import { DAY_MS, type Vec3D, vec3d } from '../core/coordinates.ts';
 import type { ScaleSystem } from '../core/scaleSystem.ts';
 import { makeRandom } from './proceduralTextures.ts';
@@ -62,56 +89,34 @@ function buildIcyNucleusBump(): THREE.CanvasTexture {
   return tex;
 }
 
-function createTailShader(colA: THREE.Color, colB: THREE.Color, opacity: number): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uOpacity: { value: opacity },
-      uColA: { value: colA },
-      uColB: { value: colB },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vViewDir;
-      void main() {
-        vUv = uv;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        vViewDir = normalize(cameraPosition - wp.xyz);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform float uTime;
-      uniform float uOpacity;
-      uniform vec3 uColA;
-      uniform vec3 uColB;
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vViewDir;
-      void main() {
-        #include <logdepthbuf_fragment>
-        // ConeGeometry UV.y = 1.0 at nucleus apex -> 0.0 at far mouth
-        float fromHead = smoothstep(0.0, 0.88, vUv.y) * (1.0 - smoothstep(0.92, 1.0, vUv.y));
-        float rimSoft = pow(abs(dot(normalize(vWorldNormal), normalize(vViewDir))), 1.25);
-        float filaments = 0.65 + 0.35 * sin(vUv.x * 24.0 + vUv.y * 8.0 - uTime * 1.4);
-        float alpha = fromHead * rimSoft * filaments * uOpacity;
-        if (alpha < 0.004) discard;
-        vec3 col = mix(uColA, uColB, 1.0 - vUv.y);
-        gl_FragColor = vec4(col * alpha * 1.3, alpha);
-      }
-    `,
+function createTailShader(colA: THREE.Color, colB: THREE.Color, opacity: number) {
+  const uTime = uniform(0);
+  const uOpacity = uniform(opacity);
+  const uColA = uniform(colA);
+  const uColB = uniform(colB);
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
     toneMapped: false,
   });
+  const outNode = Fn(() => {
+    const vUv = uv();
+    const fromHead = smoothstep(0.0, 0.88, vUv.y).mul(float(1.0).sub(smoothstep(0.92, 1.0, vUv.y)));
+    const V = normalize(cameraPosition.sub(positionWorld));
+    const rimSoft = pow(abs(dot(normalWorld.normalize(), V)), 1.25);
+    const filaments = float(0.65).add(sin(vUv.x.mul(24.0).add(vUv.y.mul(8.0)).sub(uTime.mul(1.4))).mul(0.35));
+    const alpha = fromHead.mul(rimSoft).mul(filaments).mul(uOpacity);
+    If(alpha.lessThan(0.004), () => {
+      Discard();
+    });
+    const col = mix(uColA, uColB, float(1.0).sub(vUv.y));
+    return vec4(col.mul(alpha).mul(1.3), alpha);
+  })();
+  mat.colorNode = outNode.rgb;
+  mat.opacityNode = outNode.a;
+  return attachUniforms(mat, { uTime, uOpacity, uColA, uColB });
 }
 
 export class CometScene {
@@ -125,9 +130,9 @@ export class CometScene {
   private comaSprite: THREE.Sprite;
   private ionTailPivot = new THREE.Group();
   private dustTailPivot = new THREE.Group();
-  private ionTailMat!: THREE.ShaderMaterial;
-  private dustTailMat!: THREE.ShaderMaterial;
-  private dustGrainMat!: THREE.ShaderMaterial;
+  private ionTailMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
+  private dustTailMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
+  private dustGrainMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
 
   private readonly tmpVelDir = new THREE.Vector3();
   private readonly tmpAntiSun = new THREE.Vector3();
@@ -224,52 +229,47 @@ export class CometScene {
       pPhase[i] = rnd();
       pSize[i] = 1.6 + rnd() * 3.0;
     }
-    const gGeo = new THREE.BufferGeometry();
-    gGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-    gGeo.setAttribute('aPhase', new THREE.BufferAttribute(pPhase, 1));
-    gGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
-    this.dustGrainMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 }, uOpacity: { value: 0.9 } },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        attribute float aPhase;
-        attribute float aSize;
-        uniform float uTime;
-        varying float vAlpha;
-        void main() {
-          float flow = fract(aPhase + uTime * 0.16);
-          vec3 p = vec3(
-            position.x * (0.4 + flow * 3.2) + flow * flow * 0.24,
-            position.y * (0.4 + flow * 2.8),
-            0.04 + flow * 3.1
-          );
-          vAlpha = smoothstep(0.0, 0.10, flow) * (1.0 - smoothstep(0.45, 1.0, flow));
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
-          gl_PointSize = clamp(aSize * (1.2 - flow * 0.5), 1.0, 4.5);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uOpacity;
-        varying float vAlpha;
-        void main() {
-          #include <logdepthbuf_fragment>
-          vec2 c = gl_PointCoord - vec2(0.5);
-          float r = length(c) * 2.0;
-          if (r > 1.0) discard;
-          float spark = (1.0 - smoothstep(0.1, 1.0, r)) * vAlpha * uOpacity;
-          if (spark < 0.005) discard;
-          gl_FragColor = vec4(vec3(0.96, 0.92, 0.80) * spark, spark);
-        }
-      `,
+    const posAttr = new THREE.InstancedBufferAttribute(pPos, 3);
+    const phaseAttr = new THREE.InstancedBufferAttribute(pPhase, 1);
+    const sizeAttr = new THREE.InstancedBufferAttribute(pSize, 1);
+    const uTime = uniform(0);
+    const uOpacity = uniform(0.9);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aPos: any = instancedBufferAttribute(posAttr, 'vec3');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aPhase: any = instancedBufferAttribute(phaseAttr, 'float');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aSize: any = instancedBufferAttribute(sizeAttr, 'float');
+    const flow = fract(aPhase.add(uTime.mul(0.16)));
+    const dustMat = new SpriteNodeMaterial({
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     });
-    this.dustTailPivot.add(new THREE.Points(gGeo, this.dustGrainMat));
+    dustMat.sizeAttenuation = false;
+    dustMat.positionNode = vec3(
+      aPos.x.mul(float(0.4).add(flow.mul(3.2))).add(flow.mul(flow).mul(0.24)),
+      aPos.y.mul(float(0.4).add(flow.mul(2.8))),
+      float(0.04).add(flow.mul(3.1))
+    );
+    dustMat.scaleNode = createPixelScaledSpriteScale(clamp(aSize.mul(float(1.2).sub(flow.mul(0.5))), 1.0, 4.5));
+    const grainOut = Fn(() => {
+      const r = length(uv().sub(vec2(0.5)).mul(2.0));
+      If(r.greaterThan(1.0), () => {
+        Discard();
+      });
+      const vAlpha = smoothstep(0.0, 0.10, flow).mul(float(1.0).sub(smoothstep(0.45, 1.0, flow)));
+      const spark = float(1.0).sub(smoothstep(0.1, 1.0, r)).mul(vAlpha).mul(uOpacity);
+      If(spark.lessThan(0.005), () => {
+        Discard();
+      });
+      return vec4(vec3(0.96, 0.92, 0.80).mul(spark), spark);
+    })();
+    dustMat.colorNode = grainOut.rgb;
+    dustMat.opacityNode = grainOut.a;
+    this.dustGrainMat = attachUniforms(dustMat, { uTime, uOpacity });
+    this.dustTailPivot.add(createInstancedSpriteCloud(pPhase.length, dustMat));
     this.detailGroup.add(this.dustTailPivot);
   }
 

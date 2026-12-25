@@ -1,4 +1,36 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  abs,
+  atan,
+  attribute,
+  clamp,
+  cos,
+  dot,
+  exp,
+  float,
+  floor,
+  fract,
+  length,
+  max,
+  mix,
+  normalLocal,
+  normalize,
+  positionLocal,
+  positionView,
+  pow,
+  reflect,
+  select,
+  sin,
+  smoothstep,
+  texture,
+  uniform,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { attachUniforms, makePlaceholderTexture } from '../shaders/tslHelpers.ts';
 import {
   DUSTUPS_TEXAS_LOCATION,
   type GeocentricSkyBodyState,
@@ -25,7 +57,7 @@ export interface EarthLandmarkSkyTelemetry {
   moonAltDeg: number;
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
+function jsSmoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / Math.max(1e-6, edge1 - edge0)));
   return t * t * (3 - 2 * t);
 }
@@ -48,16 +80,16 @@ export function sampleDustupsHeightM(eastM: number, southM: number): number {
   // Carved dry arroyo channel (~1.85 m deep)
   const arroyoX = dustupsArroyoCenterEastM(southM);
   const dx = Math.abs(eastM - arroyoX);
-  const arroyoDepth = 1.85 * (1 - smoothstep(1.8, 7.6, dx));
+  const arroyoDepth = 1.85 * (1 - jsSmoothstep(1.8, 7.6, dx));
   y -= arroyoDepth;
 
   // Three contour earthwork swales (trough uphill, compacted berm downhill)
   const swaleArcs = [-16, -36, -58];
-  const offArroyo = smoothstep(6.2, 11.5, dx);
+  const offArroyo = jsSmoothstep(6.2, 11.5, dx);
   for (const s0 of swaleArcs) {
     const curveS = s0 + Math.sin(eastM * 0.038) * 3.4 + eastM * 0.06;
     const ds = southM - curveS;
-    const insideSpan = 1 - smoothstep(28, 48, Math.abs(eastM - (eastM < arroyoX ? -24 : 26)));
+    const insideSpan = 1 - jsSmoothstep(28, 48, Math.abs(eastM - (eastM < arroyoX ? -24 : 26)));
     const berm = Math.exp(-((ds - 1.35) * (ds - 1.35)) / 1.8) * 0.56;
     const trough = Math.exp(-((ds + 1.15) * (ds + 1.15)) / 1.6) * 0.36;
     y += (berm - trough) * offArroyo * insideSpan;
@@ -96,16 +128,16 @@ export function sampleIrhoudHeightM(eastM: number, southM: number): number {
   // Main north-south limestone ridge edge curving slightly around the lookout brow
   const ridgeEdgeE = 8.5 + Math.cos(southM * 0.018) * 4.5 + Math.sin(southM * 0.042) * 1.6;
   const distEast = eastM - ridgeEdgeE;
-  const slopeDown = 1 - smoothstep(0, 88, distEast);
+  const slopeDown = 1 - jsSmoothstep(0, 88, distEast);
 
   // Taper slowly along north/south ridge ends so the hill reads naturally as an outcrop massif
-  const ridgeAlong = 1 - smoothstep(95, 290, Math.abs(southM));
+  const ridgeAlong = 1 - jsSmoothstep(95, 290, Math.abs(southM));
   const terraceH = 40.8 * slopeDown * (0.28 + 0.72 * ridgeAlong);
 
   // Limestone wall/crest rising west behind the cave brow (eastM < -6)
-  const backRise = 22.0 * smoothstep(6.0, 52.0, -eastM) * (0.35 + 0.65 * ridgeAlong);
+  const backRise = 22.0 * jsSmoothstep(6.0, 52.0, -eastM) * (0.35 + 0.65 * ridgeAlong);
   // Gently carve a flat walkable lookout apron right around (0, 0)
-  const flatApron = (1 - smoothstep(4.5, 13.0, Math.hypot(eastM - 2.0, southM * 0.45)));
+  const flatApron = (1 - jsSmoothstep(4.5, 13.0, Math.hypot(eastM - 2.0, southM * 0.45)));
   const terraceBase = 42.0;
 
   let y = plainRoll + terraceH + backRise;
@@ -115,7 +147,7 @@ export function sampleIrhoudHeightM(eastM: number, southM: number): number {
   if (eastM > 240) {
     const wadiE = 380 + Math.sin(southM * 0.007) * 55 + Math.cos(southM * 0.003) * 25;
     const dw = Math.abs(eastM - wadiE);
-    y -= 2.1 * (1 - smoothstep(8, 28, dw));
+    y -= 2.1 * (1 - jsSmoothstep(8, 28, dw));
   }
 
   return y;
@@ -201,7 +233,7 @@ function createGroundTexture(site: EarthLandmarkSiteId): THREE.CanvasTexture {
   return tex;
 }
 
-function createSkyMaterial(site: EarthLandmarkSiteId): THREE.ShaderMaterial {
+function createSkyMaterial(site: EarthLandmarkSiteId) {
   const noise = new Uint8Array(256 * 256);
   const perm = makePerm(232);
   for (let i = 0; i < noise.length; i++) noise[i] = fbm2D(i % 256 / 256, (i >> 8) / 256, perm, 6, 4) * 255;
@@ -215,285 +247,225 @@ function createSkyMaterial(site: EarthLandmarkSiteId): THREE.ShaderMaterial {
       ? new THREE.Color(0.83, 0.80, 0.74)
       : new THREE.Color(0.85, 0.81, 0.73);
 
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uSunDirLocal: { value: new THREE.Vector3(0.4, 0.6, 0.6).normalize() },
-      uOpacity: { value: 1.0 },
-      uHazeColor: { value: hazeCol },
-      uCirrus: { value: cirrus },
-      uTime: { value: 0 },
-    },
-    vertexShader: /* glsl */ `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform vec3 uSunDirLocal;
-      uniform float uOpacity;
-      uniform vec3 uHazeColor;
-      uniform sampler2D uCirrus;
-      uniform float uTime;
-      varying vec3 vDir;
-      void main() {
-        vec3 d = normalize(vDir);
-        vec3 sunDir = normalize(uSunDirLocal);
-        float elev = clamp(d.y, -0.25, 1.0);
-        float sunAlt = sunDir.y;
+  const uSunDirLocal = uniform(new THREE.Vector3(0.4, 0.6, 0.6).normalize());
+  const uOpacity = uniform(1.0);
+  const uHazeColor = uniform(hazeCol);
+  const uCirrus = texture(cirrus);
+  const uTime = uniform(0);
 
-        float dayT = smoothstep(-0.12, 0.22, sunAlt);
-        float sunsetT = exp(-pow(abs(sunAlt - 0.03) / 0.14, 2.0));
-
-        vec3 zenithDay = vec3(0.095, 0.30, 0.59);
-        vec3 horizonDay = uHazeColor;
-        vec3 zenithNight = vec3(0.012, 0.018, 0.042);
-        vec3 horizonNight = vec3(0.025, 0.032, 0.062);
-
-        vec3 zenith = mix(zenithNight, zenithDay, dayT);
-        vec3 horizon = mix(horizonNight, horizonDay, dayT);
-
-        float grad = pow(clamp(1.0 - max(0.0, elev), 0.0, 1.0), 4.1);
-        vec3 col = mix(zenith, horizon, grad);
-
-        // Warm golden-terracotta sunset glow around the Sun azimuth
-        float muSun = max(0.0, dot(d, sunDir));
-        float antiHorizon = pow(clamp(1.0 - abs(elev), 0.0, 1.0), 3.4);
-        vec3 sunsetGlow = vec3(1.0, 0.44, 0.18) * (0.25 + 0.75 * pow(muSun, 3.0)) * antiHorizon * sunsetT;
-        col += sunsetGlow * 0.92;
-        vec2 layer = d.xz / max(.04, d.y + .035) * vec2(.085, .19) + uTime * vec2(.00046, .00012);
-        float wisps = texture2D(uCirrus, layer).r * .75 + .25 * texture2D(uCirrus, layer * 3.4).r;
-        float cloud = smoothstep(.525, .78, wisps) * smoothstep(.02, .24, d.y);
-        col = mix(col, vec3(.94,.93,.92) + sunsetGlow, cloud * .62 * dayT);
-
-        // Crisp solar disc + subtle desert aureole
-        float disc = smoothstep(0.999979, 0.999995, muSun) * smoothstep(-0.04, 0.02, sunAlt);
-        float aureole = pow(muSun, 26.0) * 0.28 * dayT;
-        col += vec3(1.0, 0.94, 0.80) * (disc * 2.4 + aureole);
-
-        // Night sky lets real starfield/Milky Way shine cleanly through
-        float skyAlpha = mix(0.12, 0.995, dayT) * uOpacity;
-        if (d.y < -0.02) {
-          col = mix(col, horizon * 0.45, smoothstep(0.02, 0.18, -d.y));
-        }
-        gl_FragColor = vec4(col, clamp(skyAlpha, 0.0, 1.0));
-      }
-    `,
+  const mat = new MeshBasicNodeMaterial({
     side: THREE.BackSide,
     depthWrite: false,
     transparent: true,
   });
+
+  const outNode = Fn(() => {
+    const d = normalize(positionLocal);
+    const sunDir = normalize(uSunDirLocal);
+    const elev = clamp(d.y, -0.25, 1.0);
+    const sunAlt = sunDir.y;
+
+    const dayT = smoothstep(-0.12, 0.22, sunAlt);
+    const st = abs(sunAlt.sub(0.03)).div(0.14);
+    const sunsetT = exp(st.mul(st).negate());
+
+    const zenith = mix(vec3(0.012, 0.018, 0.042), vec3(0.095, 0.30, 0.59), dayT);
+    const horizon = mix(vec3(0.025, 0.032, 0.062), uHazeColor, dayT);
+    const grad = pow(clamp(float(1.0).sub(max(float(0.0), elev)), 0.0, 1.0), 4.1);
+    let col: any = mix(zenith, horizon, grad);
+
+    const muSun = max(float(0.0), dot(d, sunDir));
+    const antiHorizon = pow(clamp(float(1.0).sub(abs(elev)), 0.0, 1.0), 3.4);
+    const sunsetGlow = vec3(1.0, 0.44, 0.18).mul(float(0.25).add(pow(muSun, 3.0).mul(0.75))).mul(antiHorizon).mul(sunsetT);
+    col = col.add(sunsetGlow.mul(0.92));
+
+    const layer = d.xz.div(max(float(0.04), d.y.add(0.035))).mul(vec2(0.085, 0.19)).add(uTime.mul(vec2(0.00046, 0.00012)));
+    const wisps = uCirrus.sample(layer).r.mul(0.75).add(uCirrus.sample(layer.mul(3.4)).r.mul(0.25));
+    const cloud = smoothstep(0.525, 0.78, wisps).mul(smoothstep(0.02, 0.24, d.y));
+    col = mix(col, vec3(0.94, 0.93, 0.92).add(sunsetGlow), cloud.mul(0.62).mul(dayT));
+
+    const disc = smoothstep(0.999979, 0.999995, muSun).mul(smoothstep(-0.04, 0.02, sunAlt));
+    const aureole = pow(muSun, 26.0).mul(0.28).mul(dayT);
+    col = col.add(vec3(1.0, 0.94, 0.80).mul(disc.mul(2.4).add(aureole)));
+
+    const below = select(d.y.lessThan(-0.02), mix(col, horizon.mul(0.45), smoothstep(0.02, 0.18, d.y.negate())), col);
+    const skyAlpha = clamp(mix(float(0.12), float(0.995), dayT).mul(uOpacity), 0.0, 1.0);
+    return vec4(below, skyAlpha);
+  })();
+  mat.colorNode = outNode.rgb;
+  mat.opacityNode = outNode.a;
+
+  return attachUniforms(mat, { uSunDirLocal, uOpacity, uHazeColor, uCirrus, uTime });
 }
 
 function createTerrainMaterial(
   site: EarthLandmarkSiteId,
   hearthPos = new THREE.Vector3()
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    lights: true,
-    uniforms: {
-      ...THREE.UniformsUtils.clone(THREE.UniformsLib.lights),
-      uGroundTex: { value: createGroundTexture(site) },
-      uGravel: { value: null },
-      uGravelReady: { value: 0 },
-      uRegion: { value: null },
-      uRanch: { value: null },
-      uRegionReady: { value: 0 },
-      uRanchReady: { value: 0 },
-      uTexas: { value: site === 'dustups' },
-      uPrehistoric: { value: false },
-      uSunDirLocal: { value: new THREE.Vector3(0.4, 0.6, 0.6).normalize() },
-      uDayT: { value: 1.0 },
-      uSunsetT: { value: 0.0 },
-      uHearthPos: { value: hearthPos.clone() },
-      uEmberIntensity: { value: 0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      #include <shadowmap_pars_vertex>
-      attribute vec3 aTerrainColor;
-      varying vec3 vColor;
-      varying vec3 vLocalPos;
-      varying vec3 vNormal;
-      varying float vCamDist;
-      void main() {
-        vColor = aTerrainColor;
-        vLocalPos = position;
-        vNormal = normalize(normal);
-        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
-        vec4 worldPosition = modelMatrix * vec4(position, 1.);
-        vec3 transformedNormal = normalMatrix * normal;
-        #include <shadowmap_vertex>
-        vCamDist = length(mvPosition.xyz);
-        gl_Position = projectionMatrix * mvPosition;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_fragment>
-      #include <bsdfs>
-      #include <lights_pars_begin>
-      #include <shadowmap_pars_fragment>
-      #include <shadowmask_pars_fragment>
-      uniform sampler2D uGroundTex;
-      uniform sampler2D uGravel;
-      uniform float uGravelReady;
-      uniform sampler2D uRegion;
-      uniform sampler2D uRanch;
-      uniform float uRegionReady;
-      uniform float uRanchReady;
-      uniform bool uTexas;
-      uniform bool uPrehistoric;
-      uniform vec3 uSunDirLocal;
-      uniform float uDayT;
-      uniform float uSunsetT;
-      uniform vec3 uHearthPos;
-      uniform float uEmberIntensity;
-      varying vec3 vColor;
-      varying vec3 vLocalPos;
-      varying vec3 vNormal;
-      varying float vCamDist;
-      vec3 acesFilm(vec3 x) {
-        return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-      }
-      // Sub-pixel clumps on the far slopes, dispersed rather than aligned to the satellite pixels.
-      float scrub(vec2 ground) {
-        vec2 cell = ground * .23;
-        vec2 id = floor(cell);
-        vec2 offset = fract(sin(vec2(dot(id, vec2(17.7, 121.5)), dot(id, vec2(83.2, 18.4)))) * 14326.3);
-        vec2 delta = fract(cell) - (.22 + offset * .56);
-        float footprint = length(fwidth(cell));
-        float speck = 1. - smoothstep(.025, .185 + min(.14, footprint * .4), length(delta));
-        return speck * smoothstep(.36, .75, offset.y) * (1. - smoothstep(.22, .8, footprint));
-      }
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec3 n = normalize(vNormal);
-        vec3 sunDir = normalize(uSunDirLocal);
+) {
+  const placeholder = makePlaceholderTexture(128, 128, 128, 255);
+  const uGroundTex = texture(createGroundTexture(site));
+  const uGravel = texture(placeholder);
+  const uGravelReady = uniform(0);
+  const uRegion = texture(placeholder);
+  const uRanch = texture(placeholder);
+  const uRegionReady = uniform(0);
+  const uRanchReady = uniform(0);
+  const uTexas = uniform(site === 'dustups');
+  const uPrehistoric = uniform(false);
+  const uSunDirLocal = uniform(new THREE.Vector3(0.4, 0.6, 0.6).normalize());
+  const uDayT = uniform(1.0);
+  const uSunsetT = uniform(0.0);
+  const uHearthPos = uniform(hearthPos.clone());
+  const uEmberIntensity = uniform(0);
 
-        // World-space ground grain faded gently with distance (no stretching or moiré)
-        vec2 ground = vLocalPos.xz;
-        float radius = length(ground);
-        vec3 fine = texture2D(uGroundTex, ground * 0.325).rgb;
-        vec3 grain = texture2D(uGroundTex, ground * mat2(.069,.031,-.031,.069)).rgb;
-        float pebbles = texture2D(uGravel, ground * .29).r;
-        float grit = mix(fine.r * 1.9, clamp(pebbles * 2.55, .16, 2.), uGravelReady)
-          * clamp(grain.r * 1.94, .66, 1.28);
-        float mottling = texture2D(uGroundTex, ground * .008).r;
+  const mat = new MeshBasicNodeMaterial({
+    toneMapped: false,
+  });
 
-        // Subtle large-scale savanna grass vs. warm olive steppe sweeps across kilometres
-        float macroA = 0.5 + 0.5 * sin(vLocalPos.x * 0.0042 + sin(vLocalPos.z * 0.0029) * 1.4) * cos(vLocalPos.z * 0.0038);
-        float macroB = 0.5 + 0.5 * cos(vLocalPos.x * 0.0011 - vLocalPos.z * 0.0013 + 0.7);
-        float plainMask = 1.0 - smoothstep(6.0, 24.0, vLocalPos.y);
-        vec3 goldenSavanna = vec3(0.51, 0.39, 0.14);
-        vec3 oliveSteppe = vec3(0.32, 0.30, 0.12);
-        vec3 sweepCol = mix(oliveSteppe, goldenSavanna, macroA * 0.65 + macroB * 0.35);
-        vec3 baseAlbedo = mix(vColor, sweepCol, uPrehistoric ? max(plainMask, smoothstep(16., 48., ground.x)) * .69 : 0.);
-        vec2 northUp = ground * vec2(1., -1.);
-        vec3 region = texture2D(uRegion, .5 + northUp / 16384., -.7).rgb;
-        vec3 ranch = texture2D(uRanch, .5 + northUp / 2560.).rgb;
-        region = mix(region, ranch, uRanchReady * (1. - smoothstep(1080., 1280., max(abs(ground.x), abs(ground.y)))));
-        float cover = uTexas ? smoothstep(52., 122., radius) : (uPrehistoric ? smoothstep(65., 420., radius) : smoothstep(48., 270., radius));
-        if (uPrehistoric) region = sweepCol * (.58 + .62 * mottling);
-        baseAlbedo = mix(baseAlbedo, region, cover * uRegionReady);
-        baseAlbedo *= mix(1., grit * (.64 + mottling * .6), 1. - smoothstep(24., 110., vCamDist));
-        vec2 drift = texture2D(uGroundTex, ground * .00074).rg;
-        float patches = texture2D(uGroundTex, ground * .0017 + drift * .098).r;
-        float gravel = texture2D(uGravel, ground * .0087 + drift * .04).r;
-        float variation = (patches - .54) * .92 + (gravel - .38) * .86 * uGravelReady;
-        float scrubMask = scrub(ground) + .7 * scrub(ground * mat2(.36, .31, -.31, .36));
-        float farDetail = smoothstep(26., 92., radius);
-        baseAlbedo *= 1. + farDetail * clamp(variation, -.38, .35);
-        baseAlbedo *= 1. - farDetail * min(.83, scrubMask * .84);
-        baseAlbedo *= 1. - .24 * smoothstep(.04, .38, 1. - n.y);
-        if (!uTexas) {
-          float shade = (1. - smoothstep(-5., 1., ground.x)) * (1. - smoothstep(8., 17., abs(ground.y + 3.)));
-          baseAlbedo *= 1. - shade * .68;
-        }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const aTerrainColor: any = attribute('aTerrainColor', 'vec3');
 
-        // Pleistocene meandering savanna stream (Oued) & watering hole in the mid-far valley floor
-        float waterMask = 0.0;
-        if (!uTexas && uPrehistoric) {
-          float streamE = 1650.0 + sin(ground.y * 0.0018) * 260.0 + cos(ground.y * 0.00085) * 140.0;
-          float streamW = (13.0 + 4.5 * sin(ground.y * 0.0045)) * (1.0 - smoothstep(1400.0, 2600.0, abs(ground.y)));
-          float dStream = abs(ground.x - streamE);
-          vec2 poolDelta = (ground - vec2(1595.0, 240.0)) / vec2(78.0, 48.0);
-          float poolShape = length(poolDelta) + 0.14 * sin(atan(poolDelta.y, poolDelta.x) * 3.0 + 0.8);
-          float valleyGate = smoothstep(600.0, 820.0, ground.x);
-          waterMask = valleyGate * max(
-            1.0 - smoothstep(streamW * 0.65, streamW * 1.15, dStream),
-            1.0 - smoothstep(0.76, 1.04, poolShape)
-          );
-          float bankMask = valleyGate * max(
-            1.0 - smoothstep(streamW * 0.9, streamW * 4.8 + 42.0, dStream),
-            1.0 - smoothstep(0.95, 1.85, poolShape)
-          );
-          float mudEdge = valleyGate * max(
-            1.0 - smoothstep(streamW * 0.8, streamW * 1.85, dStream),
-            1.0 - smoothstep(0.88, 1.22, poolShape)
-          );
-          baseAlbedo = mix(baseAlbedo, vec3(0.22, 0.30, 0.11), bankMask * 0.62);
-          baseAlbedo = mix(baseAlbedo, vec3(0.20, 0.16, 0.10), mudEdge * (1.0 - waterMask) * 0.48);
-        }
+  const acesFilm = (x: any) =>
+    clamp(x.mul(x.mul(2.51).add(0.03)).div(x.mul(x.mul(2.43).add(0.59)).add(0.14)), 0.0, 1.0);
 
-        // Directional Sun diffuse (Lambertian 1/PI matching MeshStandardMaterial)
-        vec3 sunCol = vec3(1.0, 0.92 - uSunsetT * 0.28, 0.82 - uSunsetT * 0.44);
-        float sunInt = 0.08 + uDayT * 2.35;
-        float ndl = max(0.0, dot(n, sunDir)) * smoothstep(-0.04, 0.06, sunDir.y);
-        vec3 lit = baseAlbedo * sunCol * sunInt * ndl * 0.3183 * getShadowMask();
+  const scrub = (ground: any) => {
+    const cell = vec2(ground).mul(0.23);
+    const id = floor(cell);
+    const ox = fract(sin(dot(id, vec2(17.7, 121.5))).mul(14326.3));
+    const oy = fract(sin(dot(id, vec2(83.2, 18.4))).mul(14326.3));
+    const delta = fract(cell).sub(vec2(0.22).add(vec2(ox, oy).mul(0.56)));
+    const speck = float(1.0).sub(smoothstep(0.025, 0.24, length(delta)));
+    return speck.mul(smoothstep(0.36, 0.75, oy));
+  };
 
-        // Hemisphere sky/ground fill + ambient (dark cool moonlight fill at night)
-        float hemiUp = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-        vec3 skyFill = mix(vec3(0.06, 0.09, 0.18), vec3(0.76, 0.84, 0.98), uDayT);
-        vec3 groundFill = mix(vec3(0.03, 0.03, 0.05), vec3(0.32, 0.22, 0.12), uDayT);
-        vec3 hemiCol = mix(groundFill, skyFill, hemiUp);
-        float hemiInt = 0.14 + uDayT * 0.85;
-        lit += baseAlbedo * hemiCol * hemiInt * 0.3183;
-        lit += baseAlbedo * mix(vec3(0.05, 0.06, 0.10), vec3(0.92, 0.82, 0.66), uDayT) * (0.08 + uDayT * 0.24) * 0.3183;
+  mat.colorNode = Fn(() => {
+    const n = normalize(normalLocal);
+    const sunDir = normalize(uSunDirLocal);
+    const ground = positionLocal.xz;
+    const radius = length(ground);
+    const camDist = length(positionView.xyz);
 
-        // Warm cave hearth ember light falloff
-        float dH = length(vLocalPos - uHearthPos);
-        float emberAtten = 1.0 / (1.0 + dH * dH * 0.14);
-        float emberMask = 1.0 - smoothstep(2.0, 20.0, dH);
-        lit += baseAlbedo * vec3(1.0, 0.48, 0.14) * uEmberIntensity * emberAtten * emberMask * 0.35;
+    const fine = uGroundTex.sample(ground.mul(0.325)).rgb;
+    const rotG = vec2(
+      ground.x.mul(0.069).sub(ground.y.mul(0.031)),
+      ground.x.mul(0.031).add(ground.y.mul(0.069))
+    );
+    const grain = uGroundTex.sample(rotG).rgb;
+    const pebbles = uGravel.sample(ground.mul(0.29)).r;
+    const grit = mix(fine.r.mul(1.9), clamp(pebbles.mul(2.55), 0.16, 2.0), uGravelReady)
+      .mul(clamp(grain.r.mul(1.94), 0.66, 1.28));
+    const mottling = uGroundTex.sample(ground.mul(0.008)).r;
 
-        // Reflective stream & watering hole shading (matching Day / Sunset / Night before ACES & haze)
-        if (waterMask > 0.001) {
-          vec3 viewDir = normalize(vec3(23.0, 43.0, 0.0) - vLocalPos);
-          float fresnel = mix(0.28, 0.92, pow(1.0 - clamp(viewDir.y, 0.0, 1.0), 3.0));
-          vec3 waterBase = vec3(0.05, 0.11, 0.13) * (0.14 + uDayT * 0.86);
-          vec3 reflSky = mix(vec3(0.03, 0.05, 0.10), vec3(0.52, 0.68, 0.84), uDayT);
-          reflSky += vec3(0.85, 0.45, 0.18) * uSunsetT * 0.65;
-          float ripple = 0.88 + 0.24 * (0.5 * mottling + 0.5 * fine.r);
-          float glint = pow(max(0.0, dot(reflect(-sunDir, vec3(0.0, 1.0, 0.0)), viewDir)), 48.0) * uDayT * 0.85;
-          vec3 waterCol = mix(waterBase, reflSky * ripple, fresnel) + vec3(1.0, 0.95, 0.84) * glint;
-          lit = mix(lit, waterCol, waterMask);
-        }
+    const macroA = float(0.5).add(
+      sin(positionLocal.x.mul(0.0042).add(sin(positionLocal.z.mul(0.0029)).mul(1.4))).mul(cos(positionLocal.z.mul(0.0038))).mul(0.5)
+    );
+    const macroB = float(0.5).add(cos(positionLocal.x.mul(0.0011).sub(positionLocal.z.mul(0.0013)).add(0.7)).mul(0.5));
+    const plainMask = float(1.0).sub(smoothstep(6.0, 24.0, positionLocal.y));
+    const sweepCol = mix(vec3(0.32, 0.30, 0.12), vec3(0.51, 0.39, 0.14), macroA.mul(0.65).add(macroB.mul(0.35)));
+    let baseAlbedo: any = mix(
+      vec3(aTerrainColor),
+      sweepCol,
+      select(uPrehistoric, max(plainMask, smoothstep(16.0, 48.0, ground.x)).mul(0.69), float(0.0))
+    );
 
-        // ACESFilmic tone mapping (exposure 1.05) -> sRGB matching MeshStandardMaterial
-        vec3 terrainSrgb = pow(acesFilm(lit * 1.05), vec3(1.0 / 2.2));
+    const northUp = vec2(ground.x, ground.y.negate());
+    const regRaw = uRegion.sample(vec2(0.5).add(northUp.div(16384.0))).rgb;
+    const ranchTex = uRanch.sample(vec2(0.5).add(northUp.div(2560.0))).rgb;
+    const ranchMask = uRanchReady.mul(float(1.0).sub(smoothstep(1080.0, 1280.0, max(abs(ground.x), abs(ground.y)))));
+    const regBlended = mix(regRaw, ranchTex, ranchMask);
+    const region = select(uPrehistoric, sweepCol.mul(float(0.58).add(mottling.mul(0.62))), regBlended);
+    const cover = select(
+      uTexas,
+      smoothstep(52.0, 122.0, radius),
+      select(uPrehistoric, smoothstep(65.0, 420.0, radius), smoothstep(48.0, 270.0, radius))
+    );
+    baseAlbedo = mix(baseAlbedo, region, cover.mul(uRegionReady));
+    baseAlbedo = baseAlbedo.mul(mix(float(1.0), grit.mul(float(0.64).add(mottling.mul(0.6))), float(1.0).sub(smoothstep(24.0, 110.0, camDist))));
 
-        // Match exact alpha-composited sky dome horizon color at Day, Sunset, and Night
-        float skyAlt = sunDir.y;
-        float skyDayT = smoothstep(-0.12, 0.22, skyAlt);
-        float skySunsetT = exp(-pow(abs(skyAlt - 0.03) / 0.14, 2.0));
-        vec3 horizonCol = mix(vec3(0.025, 0.032, 0.062), uTexas ? vec3(.83,.80,.74) : vec3(.85,.81,.73), skyDayT);
-        vec3 horizDir = normalize(vec3(vLocalPos.x, 0.0, vLocalPos.z) + vec3(1e-5, 0.0, 0.0));
-        float muSun = max(0.0, dot(horizDir, sunDir));
-        horizonCol += vec3(1.0, 0.44, 0.18) * (0.25 + 0.75 * pow(muSun, 3.0)) * skySunsetT * 0.92;
-        float skyAlpha = mix(0.12, 0.995, skyDayT);
-        vec3 compositedHorizon = mix(vec3(0.015, 0.020, 0.035), horizonCol, skyAlpha);
+    const drift = uGroundTex.sample(ground.mul(0.00074)).rg;
+    const patches = uGroundTex.sample(ground.mul(0.0017).add(drift.mul(0.098))).r;
+    const gravel = uGravel.sample(ground.mul(0.0087).add(drift.mul(0.04))).r;
+    const variation = patches.sub(0.54).mul(0.92).add(gravel.sub(0.38).mul(0.86).mul(uGravelReady));
+    const scrubMask = scrub(ground);
+    const farDetail = smoothstep(26.0, 92.0, radius);
+    baseAlbedo = baseAlbedo
+      .mul(float(1.0).add(farDetail.mul(clamp(variation, -0.38, 0.35))))
+      .mul(float(1.0).sub(farDetail.mul(scrubMask.mul(0.84).min(0.83))))
+      .mul(float(1.0).sub(smoothstep(0.04, 0.38, float(1.0).sub(n.y)).mul(0.24)));
 
-        float hazeT = 1.0 - exp(-max(0.0, vCamDist - 80.0) / 5700.0);
-        vec3 aerial = mix(compositedHorizon, vec3(.45,.56,.72), .72 * skyDayT);
-        vec3 finalCol = mix(terrainSrgb, aerial, hazeT);
-        finalCol = mix(finalCol, compositedHorizon, smoothstep(7250., 8160., radius) * (1. - smoothstep(100., 390., vLocalPos.y)));
-        gl_FragColor = vec4(finalCol, 1.0);
-      }
-    `,
+    const caveShade = float(1.0).sub(smoothstep(-5.0, 1.0, ground.x)).mul(float(1.0).sub(smoothstep(8.0, 17.0, abs(ground.y.add(3.0)))));
+    baseAlbedo = baseAlbedo.mul(select(uTexas, float(1.0), float(1.0).sub(caveShade.mul(0.68))));
+
+    // Pleistocene meandering savanna stream & watering hole (Jebel Irhoud prehistoric)
+    const streamE = float(1650.0).add(sin(ground.y.mul(0.0018)).mul(260.0)).add(cos(ground.y.mul(0.00085)).mul(140.0));
+    const streamW = float(13.0).add(sin(ground.y.mul(0.0045)).mul(4.5)).mul(float(1.0).sub(smoothstep(1400.0, 2600.0, abs(ground.y))));
+    const dStream = abs(ground.x.sub(streamE));
+    const poolDelta = ground.sub(vec2(1595.0, 240.0)).div(vec2(78.0, 48.0));
+    const poolShape = length(poolDelta).add(sin(atan(poolDelta.y, poolDelta.x).mul(3.0).add(0.8)).mul(0.14));
+    const valleyGate = select(uTexas.not().and(uPrehistoric), smoothstep(600.0, 820.0, ground.x), float(0.0));
+    const waterMask = valleyGate.mul(
+      max(float(1.0).sub(smoothstep(streamW.mul(0.65), streamW.mul(1.15), dStream)), float(1.0).sub(smoothstep(0.76, 1.04, poolShape)))
+    );
+    const bankMask = valleyGate.mul(
+      max(float(1.0).sub(smoothstep(streamW.mul(0.9), streamW.mul(4.8).add(42.0), dStream)), float(1.0).sub(smoothstep(0.95, 1.85, poolShape)))
+    );
+    baseAlbedo = mix(baseAlbedo, vec3(0.22, 0.30, 0.11), bankMask.mul(0.62));
+
+    const sunCol = vec3(float(1.0), float(0.92).sub(uSunsetT.mul(0.28)), float(0.82).sub(uSunsetT.mul(0.44)));
+    const sunInt = float(0.08).add(uDayT.mul(2.35));
+    const ndl = max(float(0.0), dot(n, sunDir)).mul(smoothstep(-0.04, 0.06, sunDir.y));
+    let lit: any = baseAlbedo.mul(sunCol).mul(sunInt).mul(ndl).mul(0.3183);
+
+    const hemiUp = clamp(n.y.mul(0.5).add(0.5), 0.0, 1.0);
+    const skyFill = mix(vec3(0.06, 0.09, 0.18), vec3(0.76, 0.84, 0.98), uDayT);
+    const groundFill = mix(vec3(0.03, 0.03, 0.05), vec3(0.32, 0.22, 0.12), uDayT);
+    lit = lit.add(baseAlbedo.mul(mix(groundFill, skyFill, hemiUp)).mul(float(0.14).add(uDayT.mul(0.85))).mul(0.3183));
+    lit = lit.add(baseAlbedo.mul(mix(vec3(0.05, 0.06, 0.10), vec3(0.92, 0.82, 0.66), uDayT)).mul(float(0.08).add(uDayT.mul(0.24))).mul(0.3183));
+
+    const dH = length(positionLocal.sub(uHearthPos));
+    const emberMask = float(1.0).sub(smoothstep(2.0, 20.0, dH));
+    lit = lit.add(baseAlbedo.mul(vec3(1.0, 0.48, 0.14)).mul(uEmberIntensity).div(float(1.0).add(dH.mul(dH).mul(0.14))).mul(emberMask).mul(0.35));
+
+    const viewDir = normalize(vec3(23.0, 43.0, 0.0).sub(positionLocal));
+    const fresnel = mix(float(0.28), float(0.92), pow(float(1.0).sub(clamp(viewDir.y, 0.0, 1.0)), 3.0));
+    const waterBase = vec3(0.05, 0.11, 0.13).mul(float(0.14).add(uDayT.mul(0.86)));
+    const reflSky = mix(vec3(0.03, 0.05, 0.10), vec3(0.52, 0.68, 0.84), uDayT).add(vec3(0.85, 0.45, 0.18).mul(uSunsetT).mul(0.65));
+    const ripple = float(0.88).add(mottling.mul(0.5).add(fine.r.mul(0.5)).mul(0.24));
+    const glint = pow(max(float(0.0), dot(reflect(sunDir.negate(), vec3(0.0, 1.0, 0.0)), viewDir)), 48.0).mul(uDayT).mul(0.85);
+    const waterCol = mix(waterBase, reflSky.mul(ripple), fresnel).add(vec3(1.0, 0.95, 0.84).mul(glint));
+    lit = mix(lit, waterCol, waterMask);
+
+    const terrainSrgb = pow(acesFilm(lit.mul(1.05)), vec3(1.0 / 2.2));
+    const skyDayT = smoothstep(-0.12, 0.22, sunDir.y);
+    const sst = abs(sunDir.y.sub(0.03)).div(0.14);
+    const skySunsetT = exp(sst.mul(sst).negate());
+    const dayHoriz = select(uTexas, vec3(0.83, 0.80, 0.74), vec3(0.85, 0.81, 0.73));
+    const horizDir = normalize(vec3(positionLocal.x, 0.0, positionLocal.z).add(vec3(1e-5, 0.0, 0.0)));
+    const muSun = max(float(0.0), dot(horizDir, sunDir));
+    const horizonCol = mix(vec3(0.025, 0.032, 0.062), dayHoriz, skyDayT)
+      .add(vec3(1.0, 0.44, 0.18).mul(float(0.25).add(pow(muSun, 3.0).mul(0.75))).mul(skySunsetT).mul(0.92));
+    const compositedHorizon = mix(vec3(0.015, 0.020, 0.035), horizonCol, mix(float(0.12), float(0.995), skyDayT));
+    const hazeT = float(1.0).sub(exp(max(float(0.0), camDist.sub(80.0)).div(5700.0).negate()));
+    const aerial = mix(compositedHorizon, vec3(0.45, 0.56, 0.72), skyDayT.mul(0.72));
+    const farFade = smoothstep(7250.0, 8160.0, radius).mul(float(1.0).sub(smoothstep(100.0, 390.0, positionLocal.y)));
+    return mix(mix(terrainSrgb, aerial, hazeT), compositedHorizon, farFade);
+  })();
+
+  return attachUniforms(mat, {
+    uGroundTex,
+    uGravel,
+    uGravelReady,
+    uRegion,
+    uRanch,
+    uRegionReady,
+    uRanchReady,
+    uTexas,
+    uPrehistoric,
+    uSunDirLocal,
+    uDayT,
+    uSunsetT,
+    uHearthPos,
+    uEmberIntensity,
   });
 }
 
@@ -510,8 +482,8 @@ export class EarthLandmarkScene {
 
   private initialized = false;
   private generationId = 0;
-  private skyMat!: THREE.ShaderMaterial;
-  private terrainMat!: THREE.ShaderMaterial;
+  private skyMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
+  private terrainMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
   private readonly prehistoric = new THREE.Group();
   private readonly excavation = new THREE.Group();
   public finds?: IrhoudFinds;
@@ -583,7 +555,7 @@ export class EarthLandmarkScene {
       pos.setY(i, y);
 
       const arroyoDx = Math.abs(e - dustupsArroyoCenterEastM(s));
-      const inWash = 1 - smoothstep(2.0, 7.2, arroyoDx);
+      const inWash = 1 - jsSmoothstep(2.0, 7.2, arroyoDx);
       const patch = 0.5 + 0.5 * Math.sin(e * 0.045 + s * 0.03);
       cTmp.copy(cHardpan).lerp(cRedSoil, patch * 0.52);
       cTmp.lerp(cSilt, inWash * 0.72);
@@ -1050,7 +1022,7 @@ export class EarthLandmarkScene {
       pos.setXYZ(i, e, y, s);
 
       if (y > 32) {
-        cTmp.copy(cLimestone).lerp(cOchreSlope, smoothstep(42, 62, y) * 0.42);
+        cTmp.copy(cLimestone).lerp(cOchreSlope, jsSmoothstep(42, 62, y) * 0.42);
       } else if (y > 8) {
         cTmp.copy(cOchreSlope).lerp(cLimestone, 0.25 + 0.2 * Math.sin(e * 0.08 + s * 0.06));
       } else {
@@ -1058,7 +1030,7 @@ export class EarthLandmarkScene {
         cTmp.copy(cSteppe).lerp(cDryGrass, patch * 0.72);
         if (e > 240) {
           const wadiE = 380 + Math.sin(s * 0.007) * 55 + Math.cos(s * 0.003) * 25;
-          cTmp.lerp(cWadi, (1 - smoothstep(7, 24, Math.abs(e - wadiE))) * 0.7);
+          cTmp.lerp(cWadi, (1 - jsSmoothstep(7, 24, Math.abs(e - wadiE))) * 0.7);
         }
       }
       colors[i * 3] = cTmp.r;
@@ -1186,7 +1158,7 @@ export class EarthLandmarkScene {
       dummy.updateMatrix();
       canopyInst.setMatrixAt(i, dummy.matrix);
 
-      cTree.copy(cCanopyNear).lerp(cCanopyFar, smoothstep(4500, 6300, e) * 0.68);
+      cTree.copy(cCanopyNear).lerp(cCanopyFar, jsSmoothstep(4500, 6300, e) * 0.68);
       canopyInst.setColorAt(i, cTree);
     }
     trunkInst.instanceMatrix.needsUpdate = true;
@@ -1235,13 +1207,13 @@ export class EarthLandmarkScene {
       placedXZ.push([e, s]);
       const baseScale =
         zone === 'flank'
-          ? 0.85 + smoothstep(140, 260, e) * 0.14
-          : 1.02 + smoothstep(560, 1450, e) * 0.36 + smoothstep(1600, 4300, e) * 0.52;
-      const distT = smoothstep(120, 2200, e);
+          ? 0.85 + jsSmoothstep(140, 260, e) * 0.14
+          : 1.02 + jsSmoothstep(560, 1450, e) * 0.36 + jsSmoothstep(1600, 4300, e) * 0.52;
+      const distT = jsSmoothstep(120, 2200, e);
       const tint = new THREE.Color()
         .copy(cFolNear)
         .lerp(cFolMid, distT * 0.72)
-        .lerp(cFolFar, smoothstep(2000, 4300, e) * 0.65);
+        .lerp(cFolFar, jsSmoothstep(2000, 4300, e) * 0.65);
       const jitter = 0.94 + acaciaRng() * 0.12;
       tint.multiplyScalar(Math.min(1.0, jitter));
       acaciaSpots.push({
@@ -1640,7 +1612,7 @@ export class EarthLandmarkScene {
   }
 
   public getStarDimFactor(): number {
-    return smoothstep(-10, 8, this.lastSunAltDeg);
+    return jsSmoothstep(-10, 8, this.lastSunAltDeg);
   }
 
   public update(
@@ -1679,7 +1651,7 @@ export class EarthLandmarkScene {
     this.skyMat.uniforms.uTime.value = elapsedSec;
     this.skyMat.uniforms.uOpacity.value = Math.max(0, Math.min(1, opacityMix));
 
-    const dayT = smoothstep(-6, 18, sunAltDeg);
+    const dayT = jsSmoothstep(-6, 18, sunAltDeg);
     const sunsetT = Math.exp(-Math.pow((sunAltDeg - 3) / 10, 2));
     this.sunLight.position.copy(sunLocalDir).multiplyScalar(240).add(this.sunLight.target.position);
     this.sunLight.intensity = 0.08 + dayT * 2.35;

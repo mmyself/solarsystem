@@ -1,10 +1,17 @@
 import './style.css';
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
-import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import {
+  MeshBasicNodeMaterial,
+  PMREMGenerator,
+  QuadMesh,
+  RenderPipeline,
+  RenderTarget,
+  TimestampQuery,
+  WebGPURenderer,
+} from 'three/webgpu';
+import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
+import { float, pass, smoothstep, uniform, uv } from 'three/tsl';
+import { createSwappableTextureNode, makePlaceholderTexture } from './shaders/tslHelpers.ts';
 import { getBodyLiveInfo, getGalacticToSceneMatrix } from './astronomy/ephemeris.ts';
 import {
   DUSTUPS_TEXAS_LOCATION,
@@ -68,11 +75,12 @@ const camera = new THREE.PerspectiveCamera(
   300_000_000_000
 );
 
-const renderer = new THREE.WebGLRenderer({
+const renderer = new WebGPURenderer({
   antialias: true,
   alpha: false,
   powerPreference: 'high-performance',
   reversedDepthBuffer: true,
+  trackTimestamp: true,
 });
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -81,10 +89,12 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.05;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.autoUpdate = false;
 renderer.shadowMap.type = THREE.PCFShadowMap;
-initSharedKtx2Loader(renderer);
 document.body.appendChild(renderer.domElement);
+
+async function startApp(): Promise<void> {
+  await renderer.init();
+  initSharedKtx2Loader(renderer);
 
 type QualityPreset = 'auto' | 'high' | 'quest';
 let qualityPreset: QualityPreset = 'auto';
@@ -96,51 +106,29 @@ function getTargetPixelRatio(): number {
   return Math.min(window.devicePixelRatio, cap);
 }
 
-let composerRt: THREE.WebGLRenderTarget | null = null;
-let composer: EffectComposer | null = null;
-let bloomPass: UnrealBloomPass | null = null;
+let renderPipeline: RenderPipeline | null = null;
 
-function ensureComposer(): EffectComposer {
-  if (composer && composerRt && bloomPass) return composer;
-  const pr = getTargetPixelRatio();
-  composerRt = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
-    type: THREE.HalfFloatType,
-    samples: 2,
-  });
-  composer = new EffectComposer(renderer, composerRt);
-  composer.setPixelRatio(pr);
-  composer.setSize(window.innerWidth, window.innerHeight);
-  const renderPass = new RenderPass(scene, camera);
-  bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(
-      Math.max(256, Math.round(window.innerWidth * 0.5)),
-      Math.max(256, Math.round(window.innerHeight * 0.5))
-    ),
-    0.34,
-    0.42,
-    0.96
-  );
-  const outputPass = new OutputPass();
-  composer.addPass(renderPass);
-  composer.addPass(bloomPass);
-  composer.addPass(outputPass);
-  return composer;
+function ensureRenderPipeline(): RenderPipeline {
+  if (renderPipeline) return renderPipeline;
+  const scenePass = pass(scene, camera);
+  const sceneColor = scenePass.getTextureNode('output');
+  const bloomPassNode = bloom(sceneColor, 0.34, 0.42, 0.96);
+  bloomPassNode.setResolutionScale(0.5);
+  renderPipeline = new RenderPipeline(renderer);
+  renderPipeline.outputNode = sceneColor.add(bloomPassNode);
+  return renderPipeline;
 }
 
 function disposeComposer(): void {
-  if (!composer) return;
-  composer.dispose();
-  composerRt?.dispose();
-  bloomPass?.dispose();
-  composer = null;
-  composerRt = null;
-  bloomPass = null;
+  if (!renderPipeline) return;
+  renderPipeline.dispose();
+  renderPipeline = null;
 }
 
 const soundscape = new CosmicSoundscape();
 
-function createSpaceEnvironment(glRenderer: THREE.WebGLRenderer): THREE.Texture {
-  const pmrem = new THREE.PMREMGenerator(glRenderer);
+function createSpaceEnvironment(gpuRenderer: WebGPURenderer): THREE.Texture {
+  const pmrem = new PMREMGenerator(gpuRenderer);
   const envScene = new THREE.Scene();
   envScene.background = new THREE.Color(0x060a16);
   const warmSun = new THREE.DirectionalLight(0xfff1d6, 3.2);
@@ -183,7 +171,10 @@ const approachUpAxis = new THREE.Vector3(0, 1, 0);
 const approachHeadingQuat = new THREE.Quaternion().setFromAxisAngle(approachUpAxis, DIKE_HEADING_OFFSET_RAD);
 const tmpApproachFalshoftOff = new THREE.Vector3();
 const coastalCamera = new THREE.PerspectiveCamera(50, 1, 0.25, 250_000);
-let approachFrame: THREE.FramebufferTexture | null = null;
+let approachRt: RenderTarget | null = null;
+const approachPlaceholder = makePlaceholderTexture(0, 0, 0, 255);
+const approachMapNode = createSwappableTextureNode(approachPlaceholder);
+const approachMixU = uniform(0);
 const precompiledGroundSites = new Set<string>();
 const GROUND_IDLE_EVICT_MS = 20_000;
 const groundLastActiveMs: Record<'dustups' | 'irhoud' | 'mars', number> = {
@@ -191,25 +182,19 @@ const groundLastActiveMs: Record<'dustups' | 'irhoud' | 'mars', number> = {
   irhoud: 0,
   mars: 0,
 };
-const approachMaterial = new THREE.ShaderMaterial({
-  uniforms: { mapFrame: { value: null }, landscapeMix: { value: 0 } },
-  depthTest: false, depthWrite: false, transparent: true, toneMapped: false,
-  vertexShader: `
-    varying vec2 screenUv;
-    void main() {
-      screenUv = uv;
-      gl_Position = vec4(position.xy, 0.0, 1.0);
-    }`,
-  fragmentShader: `
-    uniform sampler2D mapFrame;
-    uniform float landscapeMix;
-    varying vec2 screenUv;
-    void main() {
-      float reveal = smoothstep(0.0, 1.0, landscapeMix * 1.35 - 0.35 * (1.0 - screenUv.y));
-      gl_FragColor = vec4(texture2D(mapFrame, screenUv).rgb, 1.0 - reveal);
-    }`,
+const approachMaterial = new MeshBasicNodeMaterial({
+  depthTest: false,
+  depthWrite: false,
+  transparent: true,
+  toneMapped: true,
 });
-const approachQuad = new FullScreenQuad(approachMaterial);
+{
+  const screenUv = uv();
+  const reveal = smoothstep(0.0, 1.0, approachMixU.mul(1.35).sub(float(1.0).sub(screenUv.y).mul(0.35)));
+  approachMaterial.colorNode = approachMapNode.sample(screenUv).rgb;
+  approachMaterial.opacityNode = float(1.0).sub(reveal);
+}
+const approachQuad = new QuadMesh(approachMaterial);
 const marsSurfaceScene = new MarsSurfaceScene(renderer);
 const dustupsScene = new EarthLandmarkScene('dustups');
 const ranchOverlay = document.getElementById('ranchOverlay')!;
@@ -1404,13 +1389,6 @@ function applyQualityPreset(): void {
   renderer.setPixelRatio(pr);
   if (qualityPreset !== 'high') {
     disposeComposer();
-  } else if (composer && bloomPass) {
-    composer.setPixelRatio(pr);
-    composer.setSize(window.innerWidth, window.innerHeight);
-    bloomPass.resolution.set(
-      Math.max(256, Math.round(window.innerWidth * 0.5)),
-      Math.max(256, Math.round(window.innerHeight * 0.5))
-    );
   }
   updateQualityBadge();
 }
@@ -1504,14 +1482,6 @@ window.addEventListener('resize', () => {
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(pr);
-  if (composer && bloomPass) {
-    composer.setSize(window.innerWidth, window.innerHeight);
-    composer.setPixelRatio(pr);
-    bloomPass.resolution.set(
-      Math.max(256, Math.round(window.innerWidth * 0.5)),
-      Math.max(256, Math.round(window.innerHeight * 0.5))
-    );
-  }
 });
 
 const timer = new THREE.Timer();
@@ -1579,25 +1549,22 @@ async function initStartupOrbit() {
 
 void initStartupOrbit();
 
-const gl2 = renderer.getContext() as WebGL2RenderingContext;
-const timerExt =
-  gl2 && typeof gl2.createQuery === 'function'
-    ? gl2.getExtension('EXT_disjoint_timer_query_webgl2')
-    : null;
-const pendingGpuQueries: WebGLQuery[] = [];
+const backendRef = renderer.backend as { isWebGPUBackend?: boolean; trackTimestamp?: boolean };
+const isWebGPUBackend = Boolean(backendRef?.isWebGPUBackend);
+let resolvingTs = false;
 let lastGpuMs = 0;
 let smoothGpuMs = 0;
 let lastCpuMs = 0;
 let smoothCpuMs = 0;
 
 (window as unknown as Record<string, unknown>).__perfDiag = () => ({
-  calls: renderer.info.render.calls,
+  calls: renderer.info.render.drawCalls ?? renderer.info.render.calls,
   triangles: renderer.info.render.triangles,
   points: renderer.info.render.points,
   lines: renderer.info.render.lines,
   geometries: renderer.info.memory.geometries,
   textures: renderer.info.memory.textures,
-  programs: renderer.info.programs?.length ?? 0,
+  programs: renderer.info.memory.programs,
   fps: currentFps,
   pixelRatio: renderer.getPixelRatio(),
   qualityPreset,
@@ -1606,27 +1573,13 @@ let smoothCpuMs = 0;
   gpuMs: +smoothGpuMs.toFixed(2),
   lastGpuMs: +lastGpuMs.toFixed(2),
   cpuMs: +smoothCpuMs.toFixed(2),
-  timerExt: Boolean(timerExt),
-  reversedDepth: renderer.capabilities.reversedDepthBuffer,
+  timerExt: Boolean(backendRef?.trackTimestamp),
+  backend: isWebGPUBackend ? 'webgpu' : 'webgl2',
+  reversedDepth: renderer.reversedDepthBuffer,
 });
 
 renderer.setAnimationLoop(() => {
   const frameCpuT0 = performance.now();
-  if (timerExt && pendingGpuQueries.length > 0) {
-    const disjoint = gl2.getParameter(timerExt.GPU_DISJOINT_EXT);
-    while (pendingGpuQueries.length > 0) {
-      const q = pendingGpuQueries[0];
-      const avail = gl2.getQueryParameter(q, gl2.QUERY_RESULT_AVAILABLE);
-      if (!avail) break;
-      pendingGpuQueries.shift();
-      if (!disjoint) {
-        const ns = gl2.getQueryParameter(q, gl2.QUERY_RESULT) as number;
-        lastGpuMs = ns / 1e6;
-        smoothGpuMs = smoothGpuMs === 0 ? lastGpuMs : smoothGpuMs * 0.85 + lastGpuMs * 0.15;
-      }
-      gl2.deleteQuery(q);
-    }
-  }
   timer.update();
   const dt = Math.min(timer.getDelta(), 0.1);
   const elapsed = timer.getElapsed();
@@ -1743,14 +1696,14 @@ renderer.setAnimationLoop(() => {
     cameraCtrl.earthOverviewHoverMix > 0.05 &&
     Boolean(earthBody);
 
-  // During the ~9.5 km aerial overview pause, finish tile uploads, allocate approachFrame, and GPU-compile the 3D scene
+  // During the ~9.5 km aerial overview pause, finish tile uploads, allocate approachRt, and GPU-compile the 3D scene
   if (hoveringForPreload && earthBody) {
     solarScene.pumpEarthTilePrewarm(8);
     renderer.getDrawingBufferSize(drawBufSize);
-    if (approachFrame?.image.width !== drawBufSize.x || approachFrame.image.height !== drawBufSize.y) {
-      approachFrame?.dispose();
-      approachFrame = new THREE.FramebufferTexture(drawBufSize.x, drawBufSize.y);
-      approachMaterial.uniforms.mapFrame.value = approachFrame;
+    if (!approachRt || approachRt.width !== drawBufSize.x || approachRt.height !== drawBufSize.y) {
+      approachRt?.dispose();
+      approachRt = new RenderTarget(drawBufSize.x, drawBufSize.y);
+      approachMapNode.value = approachRt.texture;
     }
     const gSite = cameraCtrl.groundSite;
     if (!precompiledGroundSites.has(gSite) && (gSite === 'gelting' || gSite === 'dustups' || gSite === 'irhoud')) {
@@ -1770,14 +1723,14 @@ renderer.setAnimationLoop(() => {
           qualityPreset === 'quest'
         );
         geltingDikeScene.group.visible = true;
-        renderer.compile(geltingDikeScene.group, coastalCamera, scene);
+        void renderer.compileAsync(geltingDikeScene.group, coastalCamera, scene);
         geltingDikeScene.group.visible = false;
       } else {
         const targetScene = gSite === 'dustups' ? dustupsScene : irhoudScene;
         targetScene.ensureInitialized();
         targetScene.update(elapsed, simDate, earthBody.mesh.quaternion, 1, qualityPreset === 'quest');
         targetScene.group.visible = true;
-        renderer.compile(targetScene.group, coastalCamera, scene);
+        void renderer.compileAsync(targetScene.group, coastalCamera, scene);
         targetScene.group.visible = false;
       }
     }
@@ -2074,7 +2027,6 @@ renderer.setAnimationLoop(() => {
   if (wantShadows) {
     shadowTimer += dt;
     if (!wasShadowGround || shadowTimer >= 0.35) {
-      renderer.shadowMap.needsUpdate = true;
       shadowTimer = 0;
     }
   } else {
@@ -2082,29 +2034,19 @@ renderer.setAnimationLoop(() => {
   }
   wasShadowGround = wantShadows;
 
-  let activeQuery: WebGLQuery | null = null;
-  if (timerExt && pendingGpuQueries.length < 4) {
-    activeQuery = gl2.createQuery();
-    if (activeQuery) gl2.beginQuery(timerExt.TIME_ELAPSED_EXT, activeQuery);
-  }
-
   const useDirectRender = xrManager.inXr || qualityPreset !== 'high' || inGroundScene;
-  if (useDirectRender) {
-    renderer.render(scene, camera);
-  } else {
-    ensureComposer().render();
-  }
-
   if (activeDissolveMix > 0) {
-    // Blend two live, already tone-mapped views. Never share depth between orbital and metre scales.
+    // Blend two live views without sharing depth between orbital and metre scales.
     renderer.getDrawingBufferSize(drawBufSize);
-    if (approachFrame?.image.width !== drawBufSize.x || approachFrame.image.height !== drawBufSize.y) {
-      approachFrame?.dispose();
-      approachFrame = new THREE.FramebufferTexture(drawBufSize.x, drawBufSize.y);
-      approachMaterial.uniforms.mapFrame.value = approachFrame;
+    if (!approachRt || approachRt.width !== drawBufSize.x || approachRt.height !== drawBufSize.y) {
+      approachRt?.dispose();
+      approachRt = new RenderTarget(drawBufSize.x, drawBufSize.y);
+      approachMapNode.value = approachRt.texture;
     }
-    renderer.copyFramebufferToTexture(approachFrame);
-    approachMaterial.uniforms.landscapeMix.value = activeDissolveMix;
+    renderer.setRenderTarget(approachRt);
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    approachMixU.value = activeDissolveMix;
     solarScene.solarRoot.visible = sunPoint.visible = beltAmbient.visible = false;
     const dissolveGroup =
       landmarkDissolveSite === 'dustups'
@@ -2120,14 +2062,34 @@ renderer.setAnimationLoop(() => {
     renderer.autoClear = true;
     dissolveGroup.visible = false;
     solarScene.solarRoot.visible = sunPoint.visible = beltAmbient.visible = true;
-  } else if (approachFrame && !hoveringForPreload) {
-    approachFrame.dispose();
-    approachFrame = approachMaterial.uniforms.mapFrame.value = null;
+  } else {
+    if (approachRt && !hoveringForPreload) {
+      approachRt.dispose();
+      approachRt = null;
+      approachMapNode.value = approachPlaceholder;
+    }
+    if (useDirectRender) {
+      renderer.render(scene, camera);
+    } else {
+      ensureRenderPipeline().render();
+    }
   }
 
-  if (timerExt && activeQuery) {
-    gl2.endQuery(timerExt.TIME_ELAPSED_EXT);
-    pendingGpuQueries.push(activeQuery);
+  if (!resolvingTs && backendRef?.trackTimestamp && typeof renderer.resolveTimestampsAsync === 'function') {
+    resolvingTs = true;
+    void renderer.resolveTimestampsAsync(TimestampQuery.RENDER).then(
+      (ms) => {
+        if (typeof ms === 'number' && Number.isFinite(ms) && ms > 0) {
+          lastGpuMs = ms;
+          smoothGpuMs = smoothGpuMs === 0 ? lastGpuMs : smoothGpuMs * 0.85 + lastGpuMs * 0.15;
+        }
+      },
+      () => {
+        /* GPU timestamp query unavailable on this adapter */
+      }
+    ).finally(() => {
+      resolvingTs = false;
+    });
   }
 
   lastCpuMs = performance.now() - frameCpuT0;
@@ -2139,3 +2101,6 @@ renderer.setAnimationLoop(() => {
     }
   }
 });
+}
+
+void startApp();

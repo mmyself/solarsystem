@@ -1,5 +1,36 @@
 import * as THREE from 'three';
-import { coastalEyeGLSL, coastalSkyGLSL, type CoastalUniforms } from './geltingSky.ts';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  attribute,
+  clamp,
+  dot,
+  exp,
+  float,
+  length,
+  max,
+  mix,
+  normalize,
+  positionLocal,
+  pow,
+  reflect,
+  select,
+  sin,
+  smoothstep,
+  texture,
+  uniform,
+  vec2,
+  vec3,
+} from 'three/tsl';
+import {
+  coastalEyeNode,
+  createCoastalSkyTsl,
+  tslSolarTint,
+  tslSunlightDay,
+  tslTwilightLight,
+  type CoastalUniforms,
+} from './geltingSky.ts';
+import { attachUniforms } from './tslHelpers.ts';
 
 export function createPondWater(
   weather: CoastalUniforms,
@@ -8,93 +39,80 @@ export function createPondWater(
   heronRipple: THREE.Vector3,
   fishRipple: THREE.Vector3
 ) {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      ...weather,
-      uBed: { value: bed },
-      uBounds: { value: bounds },
-      uHeronRipple: { value: heronRipple },
-      uFishRipple: { value: fishRipple },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      ${coastalEyeGLSL}
-      attribute float aRadialFrac;
-      varying vec3 vEye;
-      varying vec3 vCoastPos;
-      varying float vRadialFrac;
-      void main() {
-        vEye = coastalEye();
-        vCoastPos = position;
-        vRadialFrac = aRadialFrac;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      ${coastalSkyGLSL}
-      uniform float uWaveTime;
-      uniform vec4 uBounds;
-      uniform sampler2D uBed;
-      uniform vec3 uHeronRipple;
-      uniform vec3 uFishRipple;
-      varying vec3 vEye;
-      varying vec3 vCoastPos;
-      varying float vRadialFrac;
+  const sky = createCoastalSkyTsl(weather);
+  const weatherTex = weather.uWeather;
+  const uBed = texture(bed);
+  const uBounds = uniform(bounds);
+  const uHeronRipple = uniform(heronRipple);
+  const uFishRipple = uniform(fishRipple);
 
-      // The wave packet travels outwards from the actual impact, not from the pond centre.
-      vec2 ripple(vec2 p, vec3 impact, float radius) {
-        if (impact.z < 0.0) return vec2(0.0);
-        vec2 delta = p - impact.xy;
-        float r = length(delta);
-        float d = r - impact.z * radius;
-        float envelope = exp(-9.0 * d * d) * (1.0 - impact.z);
-        return delta / max(0.03, r) * (0.27 * sin(32.0 * d) * envelope);
-      }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const ripple = (p: any, impact: any, radius: number) => {
+    const pv = vec2(p);
+    const delta = pv.sub(impact.xy);
+    const r = length(delta);
+    const d = r.sub(impact.z.mul(radius));
+    const envelope = exp(d.mul(d).mul(-9.0)).mul(float(1.0).sub(impact.z));
+    const wave = delta.div(max(float(0.03), r)).mul(sin(d.mul(32.0)).mul(envelope).mul(0.27));
+    return select(impact.z.lessThan(0.0), vec2(0.0), wave);
+  };
 
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec2 p = vCoastPos.xz;
-        vec2 drift = vec2(0.063, 0.204) * uWaveTime;
-        vec2 slope = texture2D(uWeather, (p - drift) * vec2(0.12, 0.32)).gb - 0.5;
-        slope += 0.54 * (texture2D(uWeather, (p + drift * 0.46) * vec2(0.38, 0.54)).gb - 0.5);
-        slope *= (0.095 + 0.16 * uConditions.w + 0.045 * uConditions.z) * (1.0 - 0.65 * uConditions.y);
-        slope += ripple(p, uHeronRipple, 1.65) + ripple(p, uFishRipple, 2.48);
-        vec3 N = normalize(vec3(-slope.x, 1.0, -slope.y));
-        vec3 V = normalize(vEye - vCoastPos);
-        float facing = clamp(dot(N, V), 0.0, 1.0);
-        vec3 ray = reflect(-V, N);
-        ray.y = abs(ray.y);
-        vec3 sun = uSunDirLocal;
-        float day = sunlightDay(sun.y);
-        float twilight = twilightLight(sun.y);
-        vec3 sky = skyLight(ray, sun, day, twilight);
-        if (!uLite && twilight > 0.001) sky = thinClouds(sky, ray, vCoastPos, day, twilight);
-        sky = cloudFront(sky, ray, vCoastPos, uCoastalHaze.rgb);
+  const mat = new MeshBasicNodeMaterial({ transparent: false });
+  const radialFrac = float(attribute('aRadialFrac', 'float'));
 
-        vec2 bottom = p - slope * 0.58;
-        float silt = texture2D(uWeather, bottom * 0.066).r;
-        float sand = texture2D(uWeather, bottom * 0.41).r;
-        float depth = max(0.0, 1.0 - vRadialFrac + (silt - 0.5) * 0.17);
-        vec3 mud = mix(vec3(0.075, 0.085, 0.032), vec3(0.34, 0.236, 0.106), sand);
-        vec3 water = mix(vec3(0.012, 0.045, 0.042), vec3(0.032, 0.11, 0.082), silt);
-        water = mix(water, mud, exp(-depth * 8.0 / max(0.42, facing)));
-        float shade = texture2D(uBed, (p - uBounds.xy) / uBounds.zw + 0.5).r;
-        float clear = 1.0 - max(uConditions.x, uConditions.y);
-        float moon = uMoonPhase * smoothstep(0.0, 0.14, uMoonDirLocal.y);
-        float fresnel = 0.021 + 0.979 * pow(1.0 - facing, 5.0);
-        vec3 col = water * (0.042 + 0.08 * moon + day * (0.36 + 0.58 * clear));
-        col = mix(col, sky * vec3(0.68, 0.82, 0.85), fresnel);
-        float glint = pow(max(0.0, dot(ray, sun)), 940.0);
-        col += solarTint(sun.y) * glint * 3.0 * clear * smoothstep(0.0, 0.04, sun.y);
-        col += vec3(0.58, 0.75, 1.0) * moon * clear * pow(max(0.0, dot(ray, uMoonDirLocal)), 600.0);
-        col *= mix(0.31, 1.0, shade) * (0.69 + 0.31 * smoothstep(0.0, 0.05, depth));
-        gl_FragColor = vec4(col, uOpacity);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
-      }
-    `,
+  mat.colorNode = Fn(() => {
+    const eye = coastalEyeNode();
+    const p = positionLocal.xz;
+    const drift = vec2(0.063, 0.204).mul(weather.uWaveTime);
+    const s1 = weatherTex.sample(p.sub(drift).mul(vec2(0.12, 0.32))).gb.sub(0.5);
+    const s2 = weatherTex.sample(p.add(drift.mul(0.46)).mul(vec2(0.38, 0.54))).gb.sub(0.5).mul(0.54);
+    const slope = s1
+      .add(s2)
+      .mul(float(0.095).add(weather.uConditions.w.mul(0.16)).add(weather.uConditions.z.mul(0.045)))
+      .mul(float(1.0).sub(weather.uConditions.y.mul(0.65)))
+      .add(ripple(p, uHeronRipple, 1.65))
+      .add(ripple(p, uFishRipple, 2.48));
+    const N = normalize(vec3(slope.x.negate(), 1.0, slope.y.negate()));
+    const V = normalize(eye.sub(positionLocal));
+    const facing = clamp(dot(N, V), 0.0, 1.0);
+    const rawRay = reflect(V.negate(), N);
+    const ray = vec3(rawRay.x, rawRay.y.abs(), rawRay.z);
+    const sun = weather.uSunDirLocal;
+    const day = tslSunlightDay(sun.y);
+    const twilight = tslTwilightLight(sun.y);
+    let skyCol: any = sky.skyLight(ray, sun, day, twilight);
+    skyCol = select(
+      weather.uLite.or(twilight.lessThanEqual(0.001)),
+      skyCol,
+      sky.thinClouds(skyCol, ray, positionLocal, day, twilight)
+    );
+    skyCol = sky.cloudFront(skyCol, ray, positionLocal, weather.uCoastalHaze.rgb);
+
+    const bottom = p.sub(slope.mul(0.58));
+    const silt = weatherTex.sample(bottom.mul(0.066)).r;
+    const sand = weatherTex.sample(bottom.mul(0.41)).r;
+    const depth = max(float(0.0), float(1.0).sub(radialFrac).add(silt.sub(0.5).mul(0.17)));
+    const mud = mix(vec3(0.075, 0.085, 0.032), vec3(0.34, 0.236, 0.106), sand);
+    const baseWater = mix(vec3(0.012, 0.045, 0.042), vec3(0.032, 0.11, 0.082), silt);
+    const water = mix(baseWater, mud, exp(depth.mul(-8.0).div(max(float(0.42), facing))));
+    const shade = uBed.sample(p.sub(uBounds.xy).div(uBounds.zw).add(0.5)).r;
+    const clear = float(1.0).sub(max(weather.uConditions.x, weather.uConditions.y));
+    const moon = weather.uMoonPhase.mul(smoothstep(0.0, 0.14, weather.uMoonDirLocal.y));
+    const fresnel = float(0.021).add(pow(float(1.0).sub(facing), 5.0).mul(0.979));
+    let col: any = water.mul(float(0.042).add(moon.mul(0.08)).add(day.mul(float(0.36).add(clear.mul(0.58)))));
+    col = mix(col, skyCol.mul(vec3(0.68, 0.82, 0.85)), fresnel);
+    const glint = pow(max(float(0.0), dot(ray, sun)), 940.0);
+    col = col.add(tslSolarTint(sun.y).mul(glint).mul(3.0).mul(clear).mul(smoothstep(0.0, 0.04, sun.y)));
+    col = col.add(vec3(0.58, 0.75, 1.0).mul(moon).mul(clear).mul(pow(max(float(0.0), dot(ray, weather.uMoonDirLocal)), 600.0)));
+    return col.mul(mix(float(0.31), float(1.0), shade)).mul(float(0.69).add(smoothstep(0.0, 0.05, depth).mul(0.31)));
+  })();
+
+  mat.opacityNode = weather.uOpacity;
+  return attachUniforms(mat, {
+    ...weather,
+    uBed,
+    uBounds,
+    uHeronRipple,
+    uFishRipple,
   });
 }

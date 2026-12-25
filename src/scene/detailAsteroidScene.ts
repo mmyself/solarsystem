@@ -1,4 +1,32 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  cameraPosition,
+  clamp,
+  cos,
+  dot,
+  float,
+  fract,
+  instancedBufferAttribute,
+  length,
+  mix,
+  normalWorld,
+  normalize,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { attachUniforms, createInstancedSpriteCloud, createPixelScaledSpriteScale } from '../shaders/tslHelpers.ts';
 import { DAY_MS, type Vec3D, vec3d } from '../core/coordinates.ts';
 import type { ScaleSystem } from '../core/scaleSystem.ts';
 import { makeRandom } from './proceduralTextures.ts';
@@ -418,9 +446,9 @@ export class DetailAsteroidScene {
   private dimorphosGroup!: THREE.Group;
   private dimorphosBody!: THREE.Group;
   private tailMesh!: THREE.Mesh;
-  private tailMat!: THREE.ShaderMaterial;
-  private ejectaFanMat!: THREE.ShaderMaterial;
-  private ejectaMat!: THREE.ShaderMaterial;
+  private tailMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
+  private ejectaFanMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
+  private ejectaMat!: THREE.Material & { uniforms: Record<string, { value: any }> };
   private boulderSwarmMesh!: THREE.InstancedMesh;
   private swarmOrbiters: SwarmOrbiter[] = [];
   private readonly swarmDummy = new THREE.Object3D();
@@ -691,46 +719,32 @@ export class DetailAsteroidScene {
     const ejectaFanGeo = new THREE.ConeGeometry(rMoon * 1.15, 0.42, 24, 1, true);
     ejectaFanGeo.translate(0, 0.21, 0);
     ejectaFanGeo.rotateX(Math.PI / 2);
-    this.ejectaFanMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 }, uOpacity: { value: 0.20 } },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec2 vUv;
-        varying vec3 vWorldNormal;
-        varying vec3 vViewDir;
-        void main() {
-          vUv = uv;
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldNormal = normalize(mat3(modelMatrix) * normal);
-          vViewDir = normalize(cameraPosition - wp.xyz);
-          gl_Position = projectionMatrix * viewMatrix * wp;
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uTime;
-        uniform float uOpacity;
-        varying vec2 vUv;
-        varying vec3 vWorldNormal;
-        varying vec3 vViewDir;
-        void main() {
-          #include <logdepthbuf_fragment>
-          float along = smoothstep(0.05, 0.88, vUv.y) * (1.0 - smoothstep(0.88, 1.0, vUv.y));
-          float rim = pow(abs(dot(normalize(vWorldNormal), normalize(vViewDir))), 1.5);
-          float rays = 0.65 + 0.35 * sin(vUv.x * 38.0 + uTime * 0.25) * cos(vUv.x * 19.0 - 1.2);
-          float alpha = along * rim * rays * uOpacity;
-          if (alpha < 0.004) discard;
-          gl_FragColor = vec4(vec3(0.92, 0.90, 0.86) * alpha, alpha);
-        }
-      `,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
+    {
+      const uTime = uniform(0);
+      const uOpacity = uniform(0.20);
+      const fanMat = new MeshBasicNodeMaterial({
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+      const outNode = Fn(() => {
+        const vUv = uv();
+        const along = smoothstep(0.05, 0.88, vUv.y).mul(float(1.0).sub(smoothstep(0.88, 1.0, vUv.y)));
+        const V = normalize(cameraPosition.sub(positionWorld));
+        const rim = pow(abs(dot(normalWorld.normalize(), V)), 1.5);
+        const rays = float(0.65).add(sin(vUv.x.mul(38.0).add(uTime.mul(0.25))).mul(cos(vUv.x.mul(19.0).sub(1.2))).mul(0.35));
+        const alpha = along.mul(rim).mul(rays).mul(uOpacity);
+        If(alpha.lessThan(0.004), () => {
+          Discard();
+        });
+        return vec4(vec3(0.92, 0.90, 0.86).mul(alpha), alpha);
+      })();
+      fanMat.colorNode = outNode.rgb;
+      fanMat.opacityNode = outNode.a;
+      this.ejectaFanMat = attachUniforms(fanMat, { uTime, uOpacity });
+    }
     const ejectaFanMesh = new THREE.Mesh(ejectaFanGeo, this.ejectaFanMat);
     ejectaFanMesh.position.copy(CRATER_DIR).multiplyScalar(rMoon * 0.68);
     ejectaFanMesh.lookAt(CRATER_DIR.clone().multiplyScalar(2));
@@ -742,47 +756,33 @@ export class DetailAsteroidScene {
     const tailGeo = new THREE.ConeGeometry(0.145, 2.35, 24, 1, true);
     tailGeo.translate(0, 1.175, 0);
     tailGeo.rotateX(Math.PI / 2);
-    this.tailMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 }, uOpacity: { value: 0.26 } },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec2 vUv;
-        varying vec3 vWorldNormal;
-        varying vec3 vViewDir;
-        void main() {
-          vUv = uv;
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldNormal = normalize(mat3(modelMatrix) * normal);
-          vViewDir = normalize(cameraPosition - wp.xyz);
-          gl_Position = projectionMatrix * viewMatrix * wp;
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uTime;
-        uniform float uOpacity;
-        varying vec2 vUv;
-        varying vec3 vWorldNormal;
-        varying vec3 vViewDir;
-        void main() {
-          #include <logdepthbuf_fragment>
-          float fromOrigin = smoothstep(0.0, 0.86, vUv.y) * (1.0 - smoothstep(0.92, 1.0, vUv.y));
-          float rimSoft = pow(abs(dot(normalize(vWorldNormal), normalize(vViewDir))), 1.45);
-          float streak = 0.70 + 0.30 * sin(vUv.x * 32.0 + vUv.y * 7.0 - uTime * 0.35);
-          float alpha = fromOrigin * rimSoft * streak * uOpacity;
-          if (alpha < 0.004) discard;
-          vec3 col = mix(vec3(0.76, 0.84, 0.96), vec3(0.95, 0.89, 0.81), 1.0 - vUv.y);
-          gl_FragColor = vec4(col * alpha, alpha);
-        }
-      `,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      toneMapped: false,
-    });
+    {
+      const uTime = uniform(0);
+      const uOpacity = uniform(0.26);
+      const tailMat = new MeshBasicNodeMaterial({
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        toneMapped: false,
+      });
+      const outNode = Fn(() => {
+        const vUv = uv();
+        const fromOrigin = smoothstep(0.0, 0.86, vUv.y).mul(float(1.0).sub(smoothstep(0.92, 1.0, vUv.y)));
+        const V = normalize(cameraPosition.sub(positionWorld));
+        const rimSoft = pow(abs(dot(normalWorld.normalize(), V)), 1.45);
+        const streak = float(0.70).add(sin(vUv.x.mul(32.0).add(vUv.y.mul(7.0)).sub(uTime.mul(0.35))).mul(0.30));
+        const alpha = fromOrigin.mul(rimSoft).mul(streak).mul(uOpacity);
+        If(alpha.lessThan(0.004), () => {
+          Discard();
+        });
+        const col = mix(vec3(0.76, 0.84, 0.96), vec3(0.95, 0.89, 0.81), float(1.0).sub(vUv.y));
+        return vec4(col.mul(alpha), alpha);
+      })();
+      tailMat.colorNode = outNode.rgb;
+      tailMat.opacityNode = outNode.a;
+      this.tailMat = attachUniforms(tailMat, { uTime, uOpacity });
+    }
     this.tailMesh = new THREE.Mesh(tailGeo, this.tailMat);
 
     // Secondary split filament observed in HST post-impact images (~7 deg off main dust axis)
@@ -811,48 +811,47 @@ export class DetailAsteroidScene {
       ejPhase[i] = rndP();
       ejSize[i] = 1.4 + rndP() * 3.0;
     }
-    const ejGeo = new THREE.BufferGeometry();
-    ejGeo.setAttribute('position', new THREE.BufferAttribute(ejPos, 3));
-    ejGeo.setAttribute('aPhase', new THREE.BufferAttribute(ejPhase, 1));
-    ejGeo.setAttribute('aSize', new THREE.BufferAttribute(ejSize, 1));
-    this.ejectaMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 }, uOpacity: { value: 0.78 } },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        attribute float aPhase;
-        attribute float aSize;
-        uniform float uTime;
-        varying float vAlpha;
-        void main() {
-          float flow = fract(aPhase + uTime * 0.14);
-          vec3 p = vec3(position.x * (0.45 + flow * 2.6), position.y * (0.45 + flow * 2.6), 0.06 + flow * 2.40);
-          vAlpha = smoothstep(0.0, 0.12, flow) * (1.0 - smoothstep(0.35, 1.0, flow));
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
-          gl_PointSize = clamp(aSize * (1.15 - flow * 0.45), 1.0, 4.2);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uOpacity;
-        varying float vAlpha;
-        void main() {
-          #include <logdepthbuf_fragment>
-          vec2 c = gl_PointCoord - vec2(0.5);
-          float r = length(c) * 2.0;
-          if (r > 1.0) discard;
-          float spark = (1.0 - smoothstep(0.1, 1.0, r)) * vAlpha * uOpacity;
-          if (spark < 0.005) discard;
-          gl_FragColor = vec4(vec3(0.95, 0.90, 0.82) * spark, spark);
-        }
-      `,
+    const posAttr = new THREE.InstancedBufferAttribute(ejPos, 3);
+    const phaseAttr = new THREE.InstancedBufferAttribute(ejPhase, 1);
+    const sizeAttr = new THREE.InstancedBufferAttribute(ejSize, 1);
+    const uTime = uniform(0);
+    const uOpacity = uniform(0.78);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aPos: any = instancedBufferAttribute(posAttr, 'vec3');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aPhase: any = instancedBufferAttribute(phaseAttr, 'float');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aSize: any = instancedBufferAttribute(sizeAttr, 'float');
+    const flow = fract(aPhase.add(uTime.mul(0.14)));
+    const ejectaSpriteMat = new SpriteNodeMaterial({
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     });
-    const ejectaPoints = new THREE.Points(ejGeo, this.ejectaMat);
+    ejectaSpriteMat.sizeAttenuation = false;
+    ejectaSpriteMat.positionNode = vec3(
+      aPos.x.mul(float(0.45).add(flow.mul(2.6))),
+      aPos.y.mul(float(0.45).add(flow.mul(2.6))),
+      float(0.06).add(flow.mul(2.40))
+    );
+    ejectaSpriteMat.scaleNode = createPixelScaledSpriteScale(clamp(aSize.mul(float(1.15).sub(flow.mul(0.45))), 1.0, 4.2));
+    const ejOut = Fn(() => {
+      const r = length(uv().sub(vec2(0.5)).mul(2.0));
+      If(r.greaterThan(1.0), () => {
+        Discard();
+      });
+      const vAlpha = smoothstep(0.0, 0.12, flow).mul(float(1.0).sub(smoothstep(0.35, 1.0, flow)));
+      const spark = float(1.0).sub(smoothstep(0.1, 1.0, r)).mul(vAlpha).mul(uOpacity);
+      If(spark.lessThan(0.005), () => {
+        Discard();
+      });
+      return vec4(vec3(0.95, 0.90, 0.82).mul(spark), spark);
+    })();
+    ejectaSpriteMat.colorNode = ejOut.rgb;
+    ejectaSpriteMat.opacityNode = ejOut.a;
+    this.ejectaMat = attachUniforms(ejectaSpriteMat, { uTime, uOpacity });
+    const ejectaPoints = createInstancedSpriteCloud(ejPhase.length, ejectaSpriteMat);
     this.tailMesh.add(ejectaPoints);
 
     this.detailGroup.add(this.dimorphosGroup);

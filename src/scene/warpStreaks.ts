@@ -1,11 +1,14 @@
 import * as THREE from 'three';
+import { LineBasicNodeMaterial } from 'three/webgpu';
+import { Fn, attribute, clamp, float, mod, positionLocal, smoothstep, uniform, vec3 } from 'three/tsl';
+import { attachUniforms } from '../shaders/tslHelpers.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
 const NEG_Z = new THREE.Vector3(0, 0, -1);
 
 export class WarpStreaks {
   public readonly group = new THREE.Group();
-  private readonly material: THREE.ShaderMaterial;
+  private readonly material: THREE.Material & { uniforms: Record<string, { value: any }> };
   private readonly lines: THREE.LineSegments;
   private smoothedIntensity = 0;
   private scrollPhase = 0;
@@ -59,54 +62,43 @@ export class WarpStreaks {
     geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
     geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
 
-    this.material = new THREE.ShaderMaterial({
-      uniforms: {
-        uIntensity: { value: 0.0 },
-        uScroll: { value: 0.0 },
-        uSpan: { value: SPAN },
-      },
-      vertexShader: /* glsl */ `
-        attribute float aEnd;
-        attribute float aSeed;
-        attribute vec3 aColor;
-        uniform float uIntensity;
-        uniform float uScroll;
-        uniform float uSpan;
-        varying vec3 vColor;
-        varying float vAlpha;
+    const uIntensity = uniform(0.0);
+    const uScroll = uniform(0.0);
+    const uSpan = uniform(SPAN);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aEnd: any = attribute('aEnd', 'float');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aSeed: any = attribute('aSeed', 'float');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const aColor: any = attribute('aColor', 'vec3');
 
-        void main() {
-          float headZ = mod(position.z + uScroll * (0.7 + 0.6 * aSeed), uSpan) - 60.0;
-          float streakLen = 1.4 + uIntensity * 11.5 * (0.6 + 0.8 * aSeed);
-          float z = headZ - aEnd * streakLen;
-
-          vec3 pos = vec3(position.x, position.y, z);
-          float farFade = smoothstep(-60.0, -40.0, z);
-          float nearFade = 1.0 - smoothstep(-2.0, 10.0, z);
-          float tailTaper = 1.0 - aEnd;
-
-          vColor = aColor;
-          vAlpha = farFade * nearFade * tailTaper;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uIntensity;
-        varying vec3 vColor;
-        varying float vAlpha;
-
-        void main() {
-          float a = clamp(vAlpha * uIntensity * 0.65, 0.0, 1.0);
-          if (a < 0.004) discard;
-          gl_FragColor = vec4(vColor * a, a);
-        }
-      `,
+    const lineMat = new LineBasicNodeMaterial({
       transparent: true,
       depthTest: false,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
       toneMapped: false,
     });
+    const evalPos = Fn(() => {
+      const headZ = mod(positionLocal.z.add(uScroll.mul(float(0.7).add(aSeed.mul(0.6)))), uSpan).sub(60.0);
+      const streakLen = float(1.4).add(uIntensity.mul(11.5).mul(float(0.6).add(aSeed.mul(0.8))));
+      const z = headZ.sub(aEnd.mul(streakLen));
+      return vec3(positionLocal.x, positionLocal.y, z);
+    });
+    const evalAlpha = Fn(() => {
+      const headZ = mod(positionLocal.z.add(uScroll.mul(float(0.7).add(aSeed.mul(0.6)))), uSpan).sub(60.0);
+      const streakLen = float(1.4).add(uIntensity.mul(11.5).mul(float(0.6).add(aSeed.mul(0.8))));
+      const z = headZ.sub(aEnd.mul(streakLen));
+      const farFade = smoothstep(-60.0, -40.0, z);
+      const nearFade = float(1.0).sub(smoothstep(-2.0, 10.0, z));
+      const tailTaper = float(1.0).sub(aEnd);
+      return clamp(farFade.mul(nearFade).mul(tailTaper).mul(uIntensity).mul(0.65), 0.0, 1.0);
+    });
+    lineMat.positionNode = evalPos();
+    const alphaNode = evalAlpha();
+    lineMat.colorNode = vec3(aColor).mul(alphaNode);
+    lineMat.opacityNode = alphaNode;
+    this.material = attachUniforms(lineMat, { uIntensity, uScroll, uSpan });
 
     this.lines = new THREE.LineSegments(geo, this.material);
     this.lines.frustumCulled = false;

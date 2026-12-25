@@ -745,8 +745,8 @@ export class MilkyWay3D {
 
   private readonly lmcPos: THREE.Vector3;
   private readonly smcPos: THREE.Vector3;
-  private readonly lmcPhotoMats: THREE.ShaderMaterial[] = [];
-  private readonly smcPhotoMats: THREE.ShaderMaterial[] = [];
+  private readonly lmcPhotoMats: ReturnType<typeof createGalaxyPhotoMaterial>[] = [];
+  private readonly smcPhotoMats: ReturnType<typeof createGalaxyPhotoMaterial>[] = [];
   private readonly lmcPhotoGroup = new THREE.Group();
   private readonly smcPhotoGroup = new THREE.Group();
 
@@ -1440,7 +1440,7 @@ export class MilkyWay3D {
     height: number,
     uvOffset: [number, number],
     seed: number,
-    matsOut: THREE.ShaderMaterial[]
+    matsOut: ReturnType<typeof createGalaxyPhotoMaterial>[]
   ): void {
     group.position.copy(pos);
     const solNormal = pos.clone().negate();

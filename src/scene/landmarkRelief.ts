@@ -29,7 +29,7 @@ export function landmarkGrid(): THREE.PlaneGeometry {
 export function loadLandmarkRelief(
   site: EarthLandmarkSiteId,
   geo: THREE.BufferGeometry,
-  material: THREE.ShaderMaterial,
+  material: THREE.Material & { uniforms: Record<string, { value: any }> },
   height: (east: number, south: number) => number,
   onRelief: (sample: typeof height) => void
 ): void {

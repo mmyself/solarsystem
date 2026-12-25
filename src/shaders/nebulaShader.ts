@@ -1,5 +1,35 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  atan,
+  cameraPosition,
+  clamp,
+  dot,
+  exp,
+  float,
+  length,
+  max,
+  mix,
+  normalWorld,
+  normalize,
+  positionWorld,
+  pow,
+  select,
+  sin,
+  smoothstep,
+  texture,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
 import type { NebulaDefinition, NebulaKind } from '../data/nebulaeData.ts';
+import { attachUniforms } from './tslHelpers.ts';
 
 const KIND_INDEX: Record<NebulaKind, number> = {
   emission: 0,
@@ -21,7 +51,6 @@ function getNebulaNoiseTexture(): THREE.DataTexture {
     const h = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
     grid[i] = h - Math.floor(h);
   }
-  // Box-smooth tileably once so bilinear GPU samples give C1 value noise
   const data = new Uint8Array(N * N * 4);
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
@@ -55,145 +84,126 @@ function getNebulaNoiseTexture(): THREE.DataTexture {
 export function createNebulaMaterial(
   nebula: NebulaDefinition,
   opts: { opacityScale?: number; is3D?: boolean } = {}
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uPrimary: { value: new THREE.Color(nebula.primaryColor) },
-      uSecondary: { value: new THREE.Color(nebula.secondaryColor) },
-      uAccent: { value: new THREE.Color(nebula.accentColor) },
-      uSeed: { value: nebula.seed },
-      uKind: { value: KIND_INDEX[nebula.kind] },
-      uOpacity: { value: opts.opacityScale ?? 1.0 },
-      uIs3D: { value: opts.is3D ? 1.0 : 0.0 },
-      uNoiseMap: { value: getNebulaNoiseTexture() },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
-      void main() {
-        vUv = uv;
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform vec3 uPrimary;
-      uniform vec3 uSecondary;
-      uniform vec3 uAccent;
-      uniform float uSeed;
-      uniform float uKind;
-      uniform float uOpacity;
-      uniform float uIs3D;
-      uniform sampler2D uNoiseMap;
-      varying vec2 vUv;
-      varying vec3 vWorldNormal;
-      varying vec3 vWorldPos;
+) {
+  const uPrimary = uniform(new THREE.Color(nebula.primaryColor));
+  const uSecondary = uniform(new THREE.Color(nebula.secondaryColor));
+  const uAccent = uniform(new THREE.Color(nebula.accentColor));
+  const uSeed = uniform(nebula.seed);
+  const kind = KIND_INDEX[nebula.kind];
+  const uKind = uniform(kind);
+  const uOpacity = uniform(opts.opacityScale ?? 1.0);
+  const uIs3D = uniform(opts.is3D ? 1.0 : 0.0);
+  const uNoiseMap = texture(getNebulaNoiseTexture());
 
-      float noise(vec2 p) {
-        return texture2D(uNoiseMap, p * 0.0625 + vec2(uSeed * 0.037, uSeed * 0.071)).r;
-      }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const noise = (p: any) =>
+    uNoiseMap.sample(vec2(p).mul(0.0625).add(vec2(uSeed.mul(0.037), uSeed.mul(0.071)))).r;
 
-      float fbm(vec2 p) {
-        float sum = 0.0;
-        float amp = 0.54;
-        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
-        for (int i = 0; i < 3; i++) {
-          sum += amp * noise(p);
-          p = rot * p * 2.03 + vec2(1.7, 9.2);
-          amp *= 0.5;
-        }
-        return sum * 1.06;
-      }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const fbm = (pIn: any) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let sum: any = float(0.0);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let amp: any = float(0.54);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let p: any = vec2(pIn);
+    for (let i = 0; i < 3; i++) {
+      sum = sum.add(amp.mul(noise(p)));
+      const rx = p.x.mul(0.8).sub(p.y.mul(0.6));
+      const ry = p.x.mul(0.6).add(p.y.mul(0.8));
+      p = vec2(rx, ry).mul(2.03).add(vec2(1.7, 9.2));
+      amp = amp.mul(0.5);
+    }
+    return sum.mul(1.06);
+  };
 
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec2 p = (vUv - 0.5) * 2.0;
-        float r = length(p);
-        if (r > 1.0) discard;
-
-        // Soft outer envelope ensuring zero square-quad edges
-        float edgeFade = 1.0 - smoothstep(0.25, 1.0, r);
-        float ang = atan(p.y, p.x);
-
-        // Domain-warped coordinates
-        vec2 q = vec2(
-          fbm(p * 2.2 + vec2(uSeed * 0.11, 0.0)),
-          fbm(p * 2.2 + vec2(5.2, uSeed * 0.17))
-        );
-        float n = fbm(p * 2.8 + q * 1.6);
-        float ridge = 1.0 - abs(fbm(p * 3.8 + q * 1.4) * 2.0 - 1.0);
-
-        vec3 col = vec3(0.0);
-        float alpha = 0.0;
-
-        if (uKind < 0.5) {
-          // 0: Emission nebula (wispy H-alpha + ionized O-III center + dust lanes)
-          float cloud = smoothstep(0.28, 0.85, n * 0.8 + ridge * 0.35) * exp(-r * r * 2.2);
-          float dust = smoothstep(0.55, 0.82, fbm(p * 4.5 - q));
-          cloud *= (1.0 - dust * 0.45);
-          float core = exp(-r * r * 6.5) * (0.65 + 0.35 * n);
-          col = mix(uPrimary, uSecondary, smoothstep(0.15, 0.75, q.x));
-          col = mix(col, uAccent, core * 0.65);
-          alpha = (cloud * 0.75 + core * 0.55) * edgeFade;
-        } else if (uKind < 1.5) {
-          // 1: Reflection nebula (rich luminous sapphire gas veil & wisps, no artificial star dots)
-          float veil = pow(n, 1.25) * exp(-r * r * 2.6);
-          float wisps = pow(ridge, 2.1) * exp(-r * r * 3.0);
-          col = mix(uPrimary, uSecondary, wisps * 0.72 + 0.22);
-          col = mix(col, uAccent, wisps * 0.25);
-          alpha = (veil * 0.82 + wisps * 0.52) * edgeFade;
-        } else if (uKind < 2.5) {
-          // 2: Planetary nebula (glowing double ring shell + central white dwarf)
-          float rWarp = r + (n - 0.5) * 0.14;
-          float innerRing = exp(-pow((rWarp - 0.34) / 0.11, 2.0));
-          float outerRing = exp(-pow((rWarp - 0.49) / 0.095, 2.0));
-          float core = exp(-r * r * 65.0);
-          float cavity = exp(-r * r * 5.5) * 0.35;
-          col = uPrimary * (innerRing + cavity) + uSecondary * outerRing + uAccent * core * 1.4;
-          alpha = (innerRing * 0.78 + outerRing * 0.65 + cavity + core) * edgeFade;
-        } else if (uKind < 3.5) {
-          // 3: Supernova remnant (shockwave filaments)
-          float shell = exp(-pow((r - 0.54 + (n - 0.5) * 0.18) / 0.16, 2.0));
-          float fil = pow(ridge, 3.0) * (0.35 + 0.65 * shell);
-          float sweep = 0.55 + 0.45 * sin(ang * 2.0 + uSeed);
-          col = mix(uPrimary, uSecondary, smoothstep(0.3, 0.7, q.y));
-          col = mix(col, uAccent, pow(ridge, 4.0) * 0.55);
-          alpha = (fil * 0.95 + shell * 0.28) * sweep * edgeFade;
-        } else {
-          // 4: Open cluster (warm-blue halo + dense jewel-box star points)
-          float halo = exp(-r * r * 3.8) * (0.4 + 0.6 * n);
-          float sparkles = pow(max(0.0, noise(p * 14.0 + uSeed) - 0.78) * 4.5, 2.2) * exp(-r * r * 2.4);
-          col = mix(uPrimary, uSecondary, q.x) * halo * 0.55 + uAccent * sparkles * 1.8;
-          alpha = (halo * 0.42 + sparkles * 0.8) * edgeFade;
-        }
-
-        // Fade edge-on planes in 3D multi-plane mode so there are zero intersecting streak lines
-        float viewFade = 1.0;
-        if (uIs3D > 0.5) {
-          vec3 V = normalize(cameraPosition - vWorldPos);
-          float ndotv = abs(dot(normalize(vWorldNormal), V));
-          viewFade = smoothstep(0.08, 0.48, ndotv);
-        }
-
-        // Richer overlapping volumetric gas planes in 3D mode
-        float layerScale = mix(0.92, 0.76, uIs3D);
-        alpha = clamp(alpha * uOpacity * layerScale * viewFade, 0.0, 1.0);
-        if (alpha < 0.005) discard;
-
-        gl_FragColor = vec4(col * alpha, alpha);
-      }
-    `,
+  const mat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     side: THREE.DoubleSide,
     toneMapped: false,
+  });
+
+  const outNode = Fn(() => {
+    const p = uv().sub(vec2(0.5)).mul(2.0);
+    const r = length(p);
+    If(r.greaterThan(1.0), () => {
+      Discard();
+    });
+    const edgeFade = float(1.0).sub(smoothstep(0.25, 1.0, r));
+    const ang = atan(p.y, p.x);
+
+    const q = vec2(
+      fbm(p.mul(2.2).add(vec2(uSeed.mul(0.11), 0.0))),
+      fbm(p.mul(2.2).add(vec2(5.2, uSeed.mul(0.17))))
+    );
+    const n = fbm(p.mul(2.8).add(q.mul(1.6)));
+    const ridge = float(1.0).sub(abs(fbm(p.mul(3.8).add(q.mul(1.4))).mul(2.0).sub(1.0)));
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let col: any = vec3(0.0);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let alpha: any = float(0.0);
+
+    if (kind === 0) {
+      const cloud = smoothstep(0.28, 0.85, n.mul(0.8).add(ridge.mul(0.35)))
+        .mul(exp(r.mul(r).mul(-2.2)))
+        .mul(float(1.0).sub(smoothstep(0.55, 0.82, fbm(p.mul(4.5).sub(q))).mul(0.45)));
+      const core = exp(r.mul(r).mul(-6.5)).mul(float(0.65).add(n.mul(0.35)));
+      col = mix(mix(uPrimary, uSecondary, smoothstep(0.15, 0.75, q.x)), uAccent, core.mul(0.65));
+      alpha = cloud.mul(0.75).add(core.mul(0.55)).mul(edgeFade);
+    } else if (kind === 1) {
+      const veil = pow(max(n, float(0.001)), 1.25).mul(exp(r.mul(r).mul(-2.6)));
+      const wisps = pow(max(ridge, float(0.001)), 2.1).mul(exp(r.mul(r).mul(-3.0)));
+      col = mix(mix(uPrimary, uSecondary, wisps.mul(0.72).add(0.22)), uAccent, wisps.mul(0.25));
+      alpha = veil.mul(0.82).add(wisps.mul(0.52)).mul(edgeFade);
+    } else if (kind === 2) {
+      const rWarp = r.add(n.sub(0.5).mul(0.14));
+      const d1 = rWarp.sub(0.34).div(0.11);
+      const d2 = rWarp.sub(0.49).div(0.095);
+      const innerRing = exp(d1.mul(d1).negate());
+      const outerRing = exp(d2.mul(d2).negate());
+      const core = exp(r.mul(r).mul(-65.0));
+      const cavity = exp(r.mul(r).mul(-5.5)).mul(0.35);
+      col = uPrimary.mul(innerRing.add(cavity)).add(uSecondary.mul(outerRing)).add(uAccent.mul(core.mul(1.4)));
+      alpha = innerRing.mul(0.78).add(outerRing.mul(0.65)).add(cavity).add(core).mul(edgeFade);
+    } else if (kind === 3) {
+      const ds = r.sub(0.54).add(n.sub(0.5).mul(0.18)).div(0.16);
+      const shell = exp(ds.mul(ds).negate());
+      const fil = pow(max(ridge, float(0.001)), 3.0).mul(float(0.35).add(shell.mul(0.65)));
+      const sweep = float(0.55).add(sin(ang.mul(2.0).add(uSeed)).mul(0.45));
+      col = mix(mix(uPrimary, uSecondary, smoothstep(0.3, 0.7, q.y)), uAccent, pow(max(ridge, float(0.001)), 4.0).mul(0.55));
+      alpha = fil.mul(0.95).add(shell.mul(0.28)).mul(sweep).mul(edgeFade);
+    } else {
+      const halo = exp(r.mul(r).mul(-3.8)).mul(float(0.4).add(n.mul(0.6)));
+      const sparkles = pow(max(float(0.0), noise(p.mul(14.0).add(uSeed)).sub(0.78)).mul(4.5), 2.2).mul(exp(r.mul(r).mul(-2.4)));
+      col = mix(uPrimary, uSecondary, q.x).mul(halo.mul(0.55)).add(uAccent.mul(sparkles.mul(1.8)));
+      alpha = halo.mul(0.42).add(sparkles.mul(0.8)).mul(edgeFade);
+    }
+
+    const V = normalize(cameraPosition.sub(positionWorld));
+    const ndotv = abs(dot(normalWorld.normalize(), V));
+    const viewFade = select(uIs3D.greaterThan(0.5), smoothstep(0.08, 0.48, ndotv), float(1.0));
+    const layerScale = mix(float(0.92), float(0.76), uIs3D);
+    const finalAlpha = clamp(alpha.mul(uOpacity).mul(layerScale).mul(viewFade), 0.0, 1.0);
+    If(finalAlpha.lessThan(0.005), () => {
+      Discard();
+    });
+    return vec4(col.mul(finalAlpha), finalAlpha);
+  })();
+
+  mat.colorNode = outNode.rgb;
+  mat.opacityNode = outNode.a;
+
+  return attachUniforms(mat, {
+    uPrimary,
+    uSecondary,
+    uAccent,
+    uSeed,
+    uKind,
+    uOpacity,
+    uIs3D,
+    uNoiseMap,
   });
 }

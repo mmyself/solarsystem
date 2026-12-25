@@ -1,4 +1,21 @@
 import * as THREE from 'three';
+import { MeshStandardNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  clamp,
+  float,
+  min,
+  mix,
+  positionLocal,
+  select,
+  smoothstep,
+  texture,
+  uniform,
+  vec2,
+  vec3,
+  vertexColor,
+} from 'three/tsl';
+import { makePlaceholderTexture } from '../shaders/tslHelpers.ts';
 import { textureCache } from '../core/textureCache.ts';
 import { createCoastalCrown } from './coastalVegetation.ts';
 import { makeRandom } from './proceduralTextures.ts';
@@ -98,34 +115,51 @@ function fieldShelter(lite: boolean) {
 }
 
 export function addGeltingHinterland(
-  terrain: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial>,
+  terrain: THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardMaterial | MeshStandardNodeMaterial>,
   schematic: THREE.Group,
   lite: boolean
 ) {
   const shelter = fieldShelter(lite);
   shelter.visible = false;
-  const photo = { value: null as THREE.Texture | null };
+  const birkTexNode = texture(makePlaceholderTexture(0, 0, 0, 0));
+  const uHasPhoto = uniform(0);
   // The DOP20 crop reserves the middle 2048 x 1024 texels for the 1536 x 768 m near field.
   // Alpha excludes both modelled campsites, the pond, lighthouse and the entire seaward slope.
-  terrain.material.onBeforeCompile = shader => {
-    shader.uniforms.uBirkPhoto = photo;
-    shader.vertexShader = 'varying vec2 vFieldPos;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>', '#include <begin_vertex>\n vFieldPos = position.xz;'
-    );
-    shader.fragmentShader = 'varying vec2 vFieldPos;\nuniform sampler2D uBirkPhoto;\n' +
-      shader.fragmentShader.replace('#include <color_fragment>', /* glsl */ `
-        #include <color_fragment>
-        vec2 local = clamp(vFieldPos, vec2(-768.0, 0.0), vec2(768.0));
-        vec2 farScale = vec2(vFieldPos.x < 0.0 ? 512.0 / 2432.0 : 1.0 / 3.0, 1.0 / 3.0);
-        vec2 pixel = vec2(1536.0, 0.0) + local * (4.0 / 3.0) + (vFieldPos - local) * farScale;
-        vec4 fields = texture2D(uBirkPhoto, vec2(pixel.x / 3072.0, 1.0 - pixel.y / 1536.0));
-        float edge = min(min(vFieldPos.x + 3200.0, 2304.0 - vFieldPos.x), 2304.0 - vFieldPos.y);
-        float cover = smoothstep(0.0, 520.0, edge) * smoothstep(12.0, 25.0, vFieldPos.y);
-        diffuseColor.rgb = mix(diffuseColor.rgb, fields.rgb * vec3(0.96, 1.06, 0.84), fields.a * cover);
-      `);
-  };
+  const srcMat = terrain.material;
+  const nodeMat =
+    srcMat instanceof MeshStandardNodeMaterial
+      ? srcMat
+      : new MeshStandardNodeMaterial({
+          color: srcMat.color,
+          map: srcMat.map,
+          bumpMap: srcMat.bumpMap,
+          bumpScale: srcMat.bumpScale,
+          roughness: srcMat.roughness,
+          metalness: srcMat.metalness,
+          vertexColors: srcMat.vertexColors,
+          side: srcMat.side,
+        });
+
+  nodeMat.colorNode = Fn(() => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let baseCol: any = vec3(srcMat.color.r, srcMat.color.g, srcMat.color.b);
+    if (srcMat.vertexColors) baseCol = baseCol.mul(vertexColor().rgb);
+    if (srcMat.map) baseCol = baseCol.mul(texture(srcMat.map).rgb);
+    const fieldPos = positionLocal.xz;
+    const local = clamp(fieldPos, vec2(-768.0, 0.0), vec2(768.0));
+    const farScaleX = select(fieldPos.x.lessThan(0.0), float(512.0 / 2432.0), float(1.0 / 3.0));
+    const farScale = vec2(farScaleX, float(1.0 / 3.0));
+    const pixel = vec2(1536.0, 0.0).add(local.mul(4.0 / 3.0)).add(fieldPos.sub(local).mul(farScale));
+    const fields = birkTexNode.sample(vec2(pixel.x.div(3072.0), float(1.0).sub(pixel.y.div(1536.0))));
+    const edge = min(min(fieldPos.x.add(3200.0), float(2304.0).sub(fieldPos.x)), float(2304.0).sub(fieldPos.y));
+    const cover = smoothstep(0.0, 520.0, edge).mul(smoothstep(12.0, 25.0, fieldPos.y)).mul(uHasPhoto);
+    return mix(baseCol, fields.rgb.mul(vec3(0.96, 1.06, 0.84)), fields.a.mul(cover));
+  })();
+  terrain.material = nodeMat;
+
   void textureCache.load('/textures/gelting_birk.webp', { maxDim: lite ? 1536 : 3072 }).then(texture => {
-    photo.value = texture;
+    birkTexNode.value = texture;
+    uHasPhoto.value = 1;
     const positions = terrain.geometry.getAttribute('position');
     for (let i = 0; i < positions.count; i++) {
       positions.setY(i, positions.getY(i) + hinterlandRiseM(positions.getX(i), positions.getZ(i)));
