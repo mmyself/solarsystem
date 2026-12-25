@@ -61,3 +61,14 @@ test('Self-hosted Basis transcoder assets exist in public/basis/', () => {
   assert.ok(fs.existsSync(path.resolve('public/basis/basis_transcoder.js')));
   assert.ok(fs.existsSync(path.resolve('public/basis/basis_transcoder.wasm')));
 });
+
+test('Etappe 3: Web Worker tile decoder exists and AsteroidBelt runs layout/update cleanly', async () => {
+  const workerSrc = fs.readFileSync(path.resolve('src/workers/tileDecodeWorker.ts'), 'utf8');
+  assert.ok(workerSrc.includes('createImageBitmap') && workerSrc.includes('postMessage'));
+  const { AsteroidBelt } = await import('../src/scene/asteroidBelt.ts');
+  const { ScaleSystem } = await import('../src/core/scaleSystem.ts');
+  const belt = new AsteroidBelt(false);
+  assert.equal(belt.group.children.length, 3);
+  belt.layout(new ScaleSystem());
+  belt.update(120, new THREE.Vector3(0, 0, 0));
+});

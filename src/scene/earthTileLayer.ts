@@ -64,6 +64,103 @@ function getEnvGoogleMapsKey(): string {
   }
 }
 
+const SHARED_TILE_INDICES_CACHE = new Map<number, THREE.BufferAttribute>();
+
+function getSharedTileIndices(segments: number): THREE.BufferAttribute {
+  const cached = SHARED_TILE_INDICES_CACHE.get(segments);
+  if (cached) return cached;
+  const cols = segments + 1;
+  const indices = new Uint16Array(segments * segments * 6);
+  let k = 0;
+  for (let iy = 0; iy < segments; iy++) {
+    for (let ix = 0; ix < segments; ix++) {
+      const a = iy * cols + ix;
+      const b = a + 1;
+      const c = (iy + 1) * cols + ix;
+      const d = c + 1;
+      indices[k++] = a;
+      indices[k++] = b;
+      indices[k++] = d;
+      indices[k++] = a;
+      indices[k++] = d;
+      indices[k++] = c;
+    }
+  }
+  const attr = new THREE.BufferAttribute(indices, 1);
+  attr.setUsage(THREE.StaticDrawUsage);
+  SHARED_TILE_INDICES_CACHE.set(segments, attr);
+  return attr;
+}
+
+function closeTextureBitmap(tex: THREE.Texture | null): void {
+  if (!tex) return;
+  const img = tex.image as ImageBitmap | undefined;
+  tex.dispose();
+  if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap && typeof img.close === 'function') {
+    img.close();
+  }
+}
+
+interface WorkerPending {
+  resolve: (bitmap: ImageBitmap) => void;
+  reject: (err: Error) => void;
+}
+
+class TileDecodeWorkerPool {
+  private readonly workers: Worker[] = [];
+  private readonly inflight = new Map<number, WorkerPending>();
+  private nextId = 1;
+  private rr = 0;
+  private failed = false;
+
+  private ensureWorkers(): Worker[] {
+    if (this.failed || this.workers.length > 0) return this.workers;
+    if (typeof Worker === 'undefined' || typeof createImageBitmap !== 'function') {
+      this.failed = true;
+      return this.workers;
+    }
+    try {
+      for (let i = 0; i < 2; i++) {
+        const w = new Worker(new URL('../workers/tileDecodeWorker.ts', import.meta.url), { type: 'module' });
+        w.onmessage = (ev: MessageEvent<{ id: number; bitmap?: ImageBitmap; error?: string }>) => {
+          const entry = this.inflight.get(ev.data.id);
+          if (!entry) {
+            if (ev.data.bitmap && typeof ev.data.bitmap.close === 'function') ev.data.bitmap.close();
+            return;
+          }
+          this.inflight.delete(ev.data.id);
+          if (ev.data.bitmap) entry.resolve(ev.data.bitmap);
+          else entry.reject(new Error(ev.data.error ?? 'Worker decode failed'));
+        };
+        w.onerror = () => {
+          this.failed = true;
+          for (const [id, pending] of this.inflight) {
+            this.inflight.delete(id);
+            pending.reject(new Error('Tile worker crashed'));
+          }
+        };
+        this.workers.push(w);
+      }
+    } catch {
+      this.failed = true;
+    }
+    return this.workers;
+  }
+
+  public fetchBitmap(url: string): Promise<ImageBitmap> | null {
+    const pool = this.ensureWorkers();
+    if (pool.length === 0) return null;
+    const id = this.nextId++;
+    const worker = pool[this.rr++ % pool.length];
+    return new Promise<ImageBitmap>((resolve, reject) => {
+      this.inflight.set(id, { resolve, reject });
+      worker.postMessage({ id, url });
+    });
+  }
+}
+
+const tileWorkerPool = new TileDecodeWorkerPool();
+
 function buildSphericalTileGeometry(z: number, x: number, y: number, segments = 24): THREE.BufferGeometry {
   const cols = segments + 1;
   const count = cols * cols;
@@ -100,23 +197,12 @@ function buildSphericalTileGeometry(z: number, x: number, y: number, segments = 
     }
   }
 
-  const indices: number[] = [];
-  for (let iy = 0; iy < segments; iy++) {
-    for (let ix = 0; ix < segments; ix++) {
-      const a = iy * cols + ix;
-      const b = a + 1;
-      const c = (iy + 1) * cols + ix;
-      const d = c + 1;
-      indices.push(a, b, d, a, d, c);
-    }
-  }
-
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setAttribute('aEarthUv', new THREE.BufferAttribute(earthUvs, 2));
-  geo.setIndex(indices);
+  geo.setIndex(getSharedTileIndices(segments));
   geo.computeBoundingSphere();
   return geo;
 }
@@ -179,10 +265,10 @@ export class EarthTileLayer {
       this.group.remove(tile.mesh);
       tile.mesh.geometry.dispose();
       tile.material.dispose();
-      tile.imageryTex?.dispose();
-      tile.labelTex?.dispose();
-      tile.elevationTex?.dispose();
-      tile.nightTex?.dispose();
+      closeTextureBitmap(tile.imageryTex);
+      closeTextureBitmap(tile.labelTex);
+      closeTextureBitmap(tile.elevationTex);
+      closeTextureBitmap(tile.nightTex);
     }
     this.cache.clear();
   }
@@ -211,7 +297,7 @@ export class EarthTileLayer {
     }
   }
 
-  public pumpPrewarmUploads(limit = 3): void {
+  public pumpPrewarmUploads(limit = 2): void {
     this.drainQueue();
     for (let i = 0; i < limit && this.readyUploads.length > 0; i++) {
       this.readyUploads.shift()!.run();
@@ -251,7 +337,7 @@ export class EarthTileLayer {
         }
       }
     }
-    this.pumpPrewarmUploads(6);
+    this.pumpPrewarmUploads(2);
   }
 
   public update(
@@ -350,7 +436,7 @@ export class EarthTileLayer {
       }
     }
 
-    this.pumpPrewarmUploads(6);
+    this.pumpPrewarmUploads(2);
 
     // Compute smooth circular feather radii per zoom ring covering the full halfSpan cleanly
     const cosLat = Math.max(0.38, Math.cos(latRad));
@@ -550,7 +636,24 @@ export class EarthTileLayer {
     return this.googleSessionPromise;
   }
 
-  private loadRawImage(url: string, gen: number, tile: CachedTile): Promise<HTMLImageElement> {
+  private loadRawImage(url: string, gen: number, tile: CachedTile): Promise<ImageBitmap | HTMLImageElement> {
+    const workerP = tileWorkerPool.fetchBitmap(url);
+    if (workerP) {
+      return workerP.then(
+        (bitmap) => {
+          if (gen !== this.cacheGeneration || !this.cache.has(tile.key)) {
+            if (typeof bitmap.close === 'function') bitmap.close();
+            throw new Error('Stale tile');
+          }
+          return bitmap;
+        },
+        () => this.loadRawHtmlImage(url, gen, tile)
+      );
+    }
+    return this.loadRawHtmlImage(url, gen, tile);
+  }
+
+  private loadRawHtmlImage(url: string, gen: number, tile: CachedTile): Promise<HTMLImageElement> {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.crossOrigin = 'anonymous';
@@ -572,6 +675,11 @@ export class EarthTileLayer {
     srgb: boolean,
     imgOrCanvas: CanvasImageSource
   ): Promise<THREE.Texture> {
+    const releaseBitmap = () => {
+      if (typeof ImageBitmap !== 'undefined' && imgOrCanvas instanceof ImageBitmap && typeof imgOrCanvas.close === 'function') {
+        imgOrCanvas.close();
+      }
+    };
     return new Promise((resolve, reject) => {
       let settled = false;
       this.readyUploads.push({
@@ -579,6 +687,7 @@ export class EarthTileLayer {
           if (settled) return;
           settled = true;
           if (gen !== this.cacheGeneration || !this.cache.has(tile.key)) {
+            releaseBitmap();
             reject(new Error('Stale tile upload'));
             return;
           }
@@ -601,6 +710,7 @@ export class EarthTileLayer {
         cancel: () => {
           if (settled) return;
           settled = true;
+          releaseBitmap();
           reject(new Error('Tile upload canceled'));
         },
       });
@@ -617,7 +727,7 @@ export class EarthTileLayer {
         return this.scheduleTextureUpload(gen, tile, true, osmImg);
       }
 
-      let baseImg: HTMLImageElement | null = null;
+      let baseImg: ImageBitmap | HTMLImageElement | null = null;
       const gSess = await this.ensureGoogleSession();
       if (gSess && !this.googleSessionUnavailable) {
         try {
@@ -747,10 +857,10 @@ export class EarthTileLayer {
       this.group.remove(victim.mesh);
       victim.mesh.geometry.dispose();
       victim.material.dispose();
-      victim.imageryTex?.dispose();
-      victim.labelTex?.dispose();
-      victim.elevationTex?.dispose();
-      victim.nightTex?.dispose();
+      closeTextureBitmap(victim.imageryTex);
+      closeTextureBitmap(victim.labelTex);
+      closeTextureBitmap(victim.elevationTex);
+      closeTextureBitmap(victim.nightTex);
     }
   }
 }

@@ -1576,6 +1576,8 @@ let smoothCpuMs = 0;
   timerExt: Boolean(backendRef?.trackTimestamp),
   backend: isWebGPUBackend ? 'webgpu' : 'webgl2',
   reversedDepth: renderer.reversedDepthBuffer,
+  computeActive: solarScene.asteroidBelt.isComputeActive,
+  computeCalls: renderer.info.compute.frameCalls ?? renderer.info.compute.calls,
 });
 
 renderer.setAnimationLoop(() => {
@@ -1698,7 +1700,7 @@ renderer.setAnimationLoop(() => {
 
   // During the ~9.5 km aerial overview pause, finish tile uploads, allocate approachRt, and GPU-compile the 3D scene
   if (hoveringForPreload && earthBody) {
-    solarScene.pumpEarthTilePrewarm(8);
+    solarScene.pumpEarthTilePrewarm(3);
     renderer.getDrawingBufferSize(drawBufSize);
     if (!approachRt || approachRt.width !== drawBufSize.x || approachRt.height !== drawBufSize.y) {
       approachRt?.dispose();

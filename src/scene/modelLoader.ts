@@ -93,15 +93,19 @@ export function mergeStaticMeshesByMaterial(root: THREE.Group): THREE.Group {
   if (meshCount <= 12) return root;
 
   root.updateMatrixWorld(true);
-  const buckets = new Map<THREE.Material, THREE.BufferGeometry[]>();
+  const buckets = new Map<
+    THREE.Material,
+    { geoms: THREE.BufferGeometry[]; castShadow: boolean; receiveShadow: boolean; renderOrder: number }
+  >();
   const outGroup = new THREE.Group();
 
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
     const isSkinned = (mesh as THREE.SkinnedMesh).isSkinnedMesh;
+    const isInstanced = (mesh as THREE.InstancedMesh).isInstancedMesh;
     const hasMorph = Boolean(mesh.morphTargetInfluences?.length);
-    if (isSkinned || hasMorph || Array.isArray(mesh.material) || !mesh.material) {
+    if (isSkinned || isInstanced || hasMorph || Array.isArray(mesh.material) || !mesh.material) {
       const clone = mesh.clone();
       mesh.matrixWorld.decompose(clone.position, clone.quaternion, clone.scale);
       clone.updateMatrix();
@@ -109,30 +113,40 @@ export function mergeStaticMeshesByMaterial(root: THREE.Group): THREE.Group {
       return;
     }
 
-    let list = buckets.get(mesh.material);
-    if (!list) {
-      list = [];
-      buckets.set(mesh.material, list);
+    let bucket = buckets.get(mesh.material);
+    if (!bucket) {
+      bucket = { geoms: [], castShadow: false, receiveShadow: false, renderOrder: 0 };
+      buckets.set(mesh.material, bucket);
     }
+    bucket.castShadow = bucket.castShadow || mesh.castShadow;
+    bucket.receiveShadow = bucket.receiveShadow || mesh.receiveShadow;
+    bucket.renderOrder = Math.max(bucket.renderOrder, mesh.renderOrder);
     const g = mesh.geometry.clone();
     ensureFloat32Attribute(g, 'position');
     ensureFloat32Attribute(g, 'normal');
     ensureFloat32Attribute(g, 'uv');
     g.applyMatrix4(mesh.matrixWorld);
-    list.push(g);
+    bucket.geoms.push(g);
   });
 
-  for (const [mat, geoms] of buckets) {
+  for (const [mat, bucket] of buckets) {
+    const { geoms, castShadow, receiveShadow, renderOrder } = bucket;
+    const applyProps = (m: THREE.Mesh) => {
+      m.castShadow = castShadow;
+      m.receiveShadow = receiveShadow;
+      m.renderOrder = renderOrder;
+      return m;
+    };
     if (geoms.length === 1) {
       geoms[0].computeBoundingSphere();
-      outGroup.add(new THREE.Mesh(geoms[0], mat));
+      outGroup.add(applyProps(new THREE.Mesh(geoms[0], mat)));
       continue;
     }
     const commonAttrs = ['position', 'normal', 'uv'].filter((name) =>
       geoms.every((g) => Boolean(g.getAttribute(name)))
     );
     if (!commonAttrs.includes('position')) {
-      for (const g of geoms) outGroup.add(new THREE.Mesh(g, mat));
+      for (const g of geoms) outGroup.add(applyProps(new THREE.Mesh(g, mat)));
       continue;
     }
     const anyIndexed = geoms.some((g) => g.index !== null);
@@ -153,11 +167,11 @@ export function mergeStaticMeshesByMaterial(root: THREE.Group): THREE.Group {
     if (merged) {
       for (const g of geoms) g.dispose();
       merged.computeBoundingSphere();
-      outGroup.add(new THREE.Mesh(merged, mat));
+      outGroup.add(applyProps(new THREE.Mesh(merged, mat)));
     } else {
       for (const g of geoms) {
         g.computeBoundingSphere();
-        outGroup.add(new THREE.Mesh(g, mat));
+        outGroup.add(applyProps(new THREE.Mesh(g, mat)));
       }
     }
   }

@@ -6752,7 +6752,7 @@ export class GeltingDikeScene {
       hedgeInst.setColorAt(i, new THREE.Color().setRGB(0.82 + hedgeRnd() * 0.55, 0.86 + hedgeRnd() * 0.28, 0.94));
     }
     hedgeInst.instanceMatrix.needsUpdate = true;
-    rec.add(terrace);
+    rec.add(mergeStaticMeshesByMaterial(terrace));
     return hedgeInst;
   }
 

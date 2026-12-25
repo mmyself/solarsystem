@@ -477,19 +477,17 @@ export class ExtragalacticScene {
     );
     stalks.frustumCulled = false;
 
-    const dotGeo = new THREE.BufferGeometry();
-    dotGeo.setAttribute('position', new THREE.BufferAttribute(dotPos, 3));
-    const dots = new THREE.Points(
-      dotGeo,
-      new THREE.PointsMaterial({
-        size: 3.0,
-        sizeAttenuation: false,
-        color: 0x9ec4ff,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-      })
-    );
+  const dotGeoAttr = instancedBufferAttribute(new THREE.InstancedBufferAttribute(dotPos, 3), 'vec3') as any;
+    const dotMat = new SpriteNodeMaterial({
+      color: 0x9ec4ff,
+      sizeAttenuation: false,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false,
+    });
+    dotMat.positionNode = dotGeoAttr;
+    dotMat.scaleNode = createPixelScaledSpriteScale(3.0);
+    const dots = createInstancedSpriteCloud(this.galaxyHandles.length, dotMat);
     dots.frustumCulled = false;
     this.mapGroup.add(stalks, dots);
   }

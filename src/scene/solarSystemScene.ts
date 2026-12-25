@@ -309,7 +309,7 @@ export class SolarSystemScene {
   public readonly solarRoot = new THREE.Group();
   public readonly orbitsGroup = new THREE.Group();
   public readonly vrLabelsGroup = new THREE.Group();
-  public readonly asteroidBelt = new AsteroidBelt();
+  public readonly asteroidBelt: AsteroidBelt;
   public readonly detailAsteroid = new DetailAsteroidScene();
   public readonly comet = new CometScene();
   public readonly dwarfExoticLayer = new DwarfAndExoticLayer();
@@ -391,6 +391,9 @@ export class SolarSystemScene {
   private readonly tmpMoonMat = new THREE.Matrix4();
 
   constructor(renderer: AppRenderer) {
+    const isWebGpu = Boolean((renderer as { backend?: { isWebGPUBackend?: boolean } }).backend?.isWebGPUBackend);
+    this.asteroidBelt = new AsteroidBelt(isWebGpu);
+    this.asteroidBelt.setComputeRenderer(renderer);
     this.solarRoot.name = 'SolarRoot';
     this.orbitsGroup.name = 'OrbitLines';
     this.vrLabelsGroup.name = 'VRLabels';

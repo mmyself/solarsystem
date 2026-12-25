@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
 
 export type MotorhomeVariant = 'semi-integrated' | 'alcove' | 'campervan';
 
@@ -501,5 +502,5 @@ export function buildMotorhomeFleet(
     fleet.add(rv);
   }
 
-  return fleet;
+  return mergeStaticMeshesByMaterial(fleet);
 }
