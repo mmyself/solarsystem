@@ -46,7 +46,7 @@ import { IrhoudFinds } from './irhoudFinds.ts';
 import { createSavanna } from './irhoudSavanna.ts';
 import { createCoastalCrown } from './coastalVegetation.ts';
 import { addDryScrub, buildExcavation, buildRockFace, detailCamp, weatherStone } from './landmarkDetails.ts';
-import { loadNormalizedGlb } from './modelLoader.ts';
+import { loadNormalizedGlb, loadRawGlbTemplate } from './modelLoader.ts';
 
 export type EarthLandmarkSiteId = 'dustups' | 'irhoud';
 
@@ -582,9 +582,46 @@ export class EarthLandmarkScene {
     const dustupsFloraCaps: Array<{ mesh: THREE.InstancedMesh; full: number; lite: number }> = [];
 
     const gen = this.generationId;
+    const campE = 38;
+    const campS = -26;
+    const campRoot = new THREE.Group();
+    const post = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 1.55, 0.11),
+      new THREE.MeshStandardMaterial({ color: 0x6f5238, roughness: 0.92 })
+    );
+    const boardCanvas = document.createElement('canvas');
+    boardCanvas.width = 256;
+    boardCanvas.height = 80;
+    const sCtx = boardCanvas.getContext('2d')!;
+    sCtx.fillStyle = '#5c4128';
+    sCtx.fillRect(0, 0, 256, 80);
+    sCtx.strokeStyle = '#c8aa7a';
+    sCtx.lineWidth = 4;
+    sCtx.strokeRect(4, 4, 248, 72);
+    sCtx.fillStyle = '#f3e4c7';
+    sCtx.font = 'bold 34px system-ui, sans-serif';
+    sCtx.textAlign = 'center';
+    sCtx.fillText('DUSTUPS', 128, 42);
+    sCtx.font = '600 16px system-ui, sans-serif';
+    sCtx.fillStyle = '#dbc39b';
+    sCtx.fillText('EAGLE MOUNTAINS · TX', 128, 65);
+    const signTex = new THREE.CanvasTexture(boardCanvas);
+    signTex.colorSpace = THREE.SRGBColorSpace;
+    const board = new THREE.Mesh(
+      new THREE.BoxGeometry(1.15, 0.36, 0.06),
+      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.85 })
+    );
+    const regroundCampAndSign = () => {
+      campRoot.position.y = this.groundHeight(campE, campS);
+      const pY = this.groundHeight(-6.5, -5.5);
+      post.position.set(-6.5, pY + 0.77, -5.5);
+      board.position.set(-6.5, pY + 1.38, -5.42);
+    };
+
     loadLandmarkRelief('dustups', geo, this.terrainMat, sampleDustupsHeightM, sample => {
       if (gen !== this.generationId) return;
       this.groundHeight = sample;
+      regroundCampAndSign();
       for (const fn of dustupsRockGrounders) fn();
       for (const fn of dustupsFloraGrounders) fn();
     });
@@ -649,13 +686,13 @@ export class EarthLandmarkScene {
       }
     }
     const damSlabCount = slabSpots.length;
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 160; i++) {
       const ang = rnd() * Math.PI * 2;
-      const dist = 6 + Math.pow(rnd(), 0.78) * 72;
+      const dist = 4.5 + Math.pow(rnd(), 0.76) * 205;
       const e = Math.cos(ang) * dist;
       const s = Math.sin(ang) * dist;
-      if (Math.hypot(e - 38, s + 26) < 10) continue;
-      const sc = 0.45 + rnd() * 0.75;
+      if (Math.hypot(e - campE, s - campS) < 13.0) continue;
+      const sc = 0.45 + rnd() * 0.95;
       slabSpots.push({
         e,
         s,
@@ -663,44 +700,68 @@ export class EarthLandmarkScene {
         rx: (rnd() - 0.5) * 0.22,
         ry: rnd() * Math.PI * 2,
         rz: (rnd() - 0.5) * 0.22,
-        sx: sc * (0.85 + rnd() * 0.4),
+        sx: sc * (0.85 + rnd() * 0.45),
         sy: sc * (0.7 + rnd() * 0.35),
-        sz: sc * (0.85 + rnd() * 0.4),
+        sz: sc * (0.85 + rnd() * 0.45),
         tint: new THREE.Color('#d8c4a6').multiplyScalar(0.82 + rnd() * 0.28),
       });
     }
 
     const rhyoliteSpots: DustRockSpot[] = [];
     const rhyPalette = [new THREE.Color('#d4b49a'), new THREE.Color('#c28c6b'), new THREE.Color('#b69e87')];
-    for (let i = 0; i < 95; i++) {
+    for (let i = 0; i < 290; i++) {
       const ang = rnd() * Math.PI * 2;
-      const dist = 5.5 + Math.pow(rnd(), 0.72) * 76;
+      const dist = 5.5 + Math.pow(rnd(), 0.72) * 234;
       const e = Math.cos(ang) * dist;
       const s = Math.sin(ang) * dist;
-      if (Math.hypot(e - 38, s + 26) < 10.5 || Math.hypot(e, s) < 3.0) continue;
-      const sc = 0.36 + rnd() ** 2.2 * 1.65;
+      if (Math.hypot(e - campE, s - campS) < 13.0 || Math.hypot(e, s) < 3.0) continue;
+      const sc = 0.38 + rnd() ** 2.0 * 2.1;
       rhyoliteSpots.push({
         e,
         s,
-        yOff: -0.06 * sc,
+        yOff: -0.07 * sc,
         rx: (rnd() - 0.5) * 0.34,
         ry: rnd() * Math.PI * 2,
         rz: (rnd() - 0.5) * 0.34,
-        sx: sc * (0.85 + rnd() * 0.42),
-        sy: sc * (0.68 + rnd() * 0.38),
-        sz: sc * (0.82 + rnd() * 0.42),
-        tint: rhyPalette[Math.floor(rnd() * rhyPalette.length)].clone().multiplyScalar(0.84 + rnd() * 0.28),
+        sx: sc * (0.85 + rnd() * 0.45),
+        sy: sc * (0.68 + rnd() * 0.42),
+        sz: sc * (0.82 + rnd() * 0.45),
+        tint: rhyPalette[Math.floor(rnd() * rhyPalette.length)].clone().multiplyScalar(0.82 + rnd() * 0.28),
       });
+    }
+    // Clustered Eagle Mountains volcanic outcrop groups & hero boulders on northern foothills (southM < -40)
+    for (let c = 0; c < 18; c++) {
+      const ce = (rnd() - 0.5) * 320;
+      const cs = -42 - rnd() * 175;
+      if (Math.hypot(ce - campE, cs - campS) < 16.0) continue;
+      for (let k = 0; k < 5; k++) {
+        const e = ce + (rnd() - 0.5) * 14.0;
+        const s = cs + (rnd() - 0.5) * 11.0;
+        if (Math.hypot(e - campE, s - campS) < 13.0) continue;
+        const sc = 1.4 + rnd() * 2.2;
+        rhyoliteSpots.push({
+          e,
+          s,
+          yOff: -0.10 * sc,
+          rx: (rnd() - 0.5) * 0.28,
+          ry: rnd() * Math.PI * 2,
+          rz: (rnd() - 0.5) * 0.28,
+          sx: sc * (0.9 + rnd() * 0.5),
+          sy: sc * (0.72 + rnd() * 0.48),
+          sz: sc * (0.88 + rnd() * 0.48),
+          tint: rhyPalette[Math.floor(rnd() * rhyPalette.length)].clone().multiplyScalar(0.78 + rnd() * 0.30),
+        });
+      }
     }
 
     const calicheSpots: DustRockSpot[] = [];
-    for (let i = 0; i < 45; i++) {
+    for (let i = 0; i < 170; i++) {
       const ang = rnd() * Math.PI * 2;
-      const dist = 7.5 + Math.pow(rnd(), 0.75) * 80;
+      const dist = 7.5 + Math.pow(rnd(), 0.74) * 212;
       const e = Math.cos(ang) * dist;
       const s = Math.sin(ang) * dist;
-      if (Math.hypot(e - 38, s + 26) < 11.0 || Math.hypot(e, s) < 3.5) continue;
-      const sc = 0.72 + rnd() * 1.15;
+      if (Math.hypot(e - campE, s - campS) < 13.0 || Math.hypot(e, s) < 3.5) continue;
+      const sc = 0.72 + rnd() * 1.45;
       calicheSpots.push({
         e,
         s,
@@ -708,10 +769,10 @@ export class EarthLandmarkScene {
         rx: (rnd() - 0.5) * 0.14,
         ry: rnd() * Math.PI * 2,
         rz: (rnd() - 0.5) * 0.14,
-        sx: sc * (0.85 + rnd() * 0.4),
+        sx: sc * (0.85 + rnd() * 0.42),
         sy: sc * (0.72 + rnd() * 0.35),
-        sz: sc * (0.85 + rnd() * 0.4),
-        tint: new THREE.Color('#e2d4be').multiplyScalar(0.86 + rnd() * 0.22),
+        sz: sc * (0.85 + rnd() * 0.42),
+        tint: new THREE.Color('#e2d4be').multiplyScalar(0.85 + rnd() * 0.22),
       });
     }
 
@@ -729,9 +790,9 @@ export class EarthLandmarkScene {
         inner.scale.set(1, 1, 1);
         inner.updateMatrixWorld(true);
         const defs: Array<{ name: string; spots: DustRockSpot[]; lite: number }> = [
-          { name: 'Rock_Slab', spots: slabSpots, lite: damSlabCount + 16 },
-          { name: 'Rock_Rhyolite', spots: rhyoliteSpots, lite: 52 },
-          { name: 'Rock_Caliche', spots: calicheSpots, lite: 26 },
+          { name: 'Rock_Slab', spots: slabSpots, lite: damSlabCount + 26 },
+          { name: 'Rock_Rhyolite', spots: rhyoliteSpots, lite: 80 },
+          { name: 'Rock_Caliche', spots: calicheSpots, lite: 40 },
         ];
         const mObj = new THREE.Object3D();
         for (const def of defs) {
@@ -775,7 +836,7 @@ export class EarthLandmarkScene {
     interface DustFloraSpot { e: number; s: number; yaw: number; tiltX: number; tiltZ: number; scale: number; tint: THREE.Color }
     const fRng = makeRandom(44201);
     const clearSpot = (e: number, s: number) =>
-      Math.hypot(e - 38, s + 26) >= 11 &&
+      Math.hypot(e - campE, s - campS) >= 13.0 &&
       Math.hypot(e + 6.5, s + 5.4) >= 2.2 &&
       Math.hypot(e, s) >= 3.5;
 
@@ -805,42 +866,60 @@ export class EarthLandmarkScene {
     };
 
     // Agave lechuguilla loves clustering beside rocky outcrops & limestone edges
-    const agaveSpots: DustFloraSpot[] = scatterFlora(40, 4.5, 76, 0.72, 1.25, '#eef5ef');
-    for (let i = 0; i < Math.min(25, rhyoliteSpots.length); i++) {
-      const rk = rhyoliteSpots[i * 3 % rhyoliteSpots.length];
+    const agaveSpots: DustFloraSpot[] = scatterFlora(140, 4.5, 175, 0.72, 1.32, '#eef5ef');
+    for (let i = 0; i < Math.min(80, rhyoliteSpots.length); i++) {
+      const rk = rhyoliteSpots[(i * 4) % rhyoliteSpots.length];
       const ang = fRng() * Math.PI * 2;
+      const e = rk.e + Math.cos(ang) * (0.9 + fRng() * 0.9);
+      const s = rk.s + Math.sin(ang) * (0.9 + fRng() * 0.9);
+      if (!clearSpot(e, s)) continue;
       agaveSpots.push({
-        e: rk.e + Math.cos(ang) * (0.9 + fRng() * 0.7),
-        s: rk.s + Math.sin(ang) * (0.9 + fRng() * 0.7),
+        e,
+        s,
         yaw: fRng() * Math.PI * 2,
         tiltX: (fRng() - 0.5) * 0.15,
         tiltZ: (fRng() - 0.5) * 0.15,
-        scale: 0.68 + fRng() * 0.52,
+        scale: 0.68 + fRng() * 0.56,
         tint: new THREE.Color('#ebf2ec').multiplyScalar(0.90 + fRng() * 0.14),
       });
     }
 
-    // Honey mesquite saplings planted neatly along Shaun Overton's 3 contour swale berms
+    // Honey mesquite saplings along Shaun Overton's 3 contour swale berms + arroyo wash banks
     const mesquiteSpots: DustFloraSpot[] = plantings
       .filter((p) => clearSpot(p.x, p.z))
-      .slice(0, 55)
+      .slice(0, 75)
       .map((p) => ({
         e: p.x,
         s: p.z,
         yaw: fRng() * Math.PI * 2,
         tiltX: (fRng() - 0.5) * 0.10,
         tiltZ: (fRng() - 0.5) * 0.10,
-        scale: 0.72 + fRng() * 0.58,
+        scale: 0.72 + fRng() * 0.62,
         tint: new THREE.Color('#f4f4df').multiplyScalar(0.88 + fRng() * 0.16),
       }));
+    for (let i = 0; i < 65; i++) {
+      const s = -210 + fRng() * 340;
+      const bankSide = fRng() < 0.5 ? -1 : 1;
+      const e = dustupsArroyoCenterEastM(s) + bankSide * (6.2 + fRng() * 9.5);
+      if (!clearSpot(e, s)) continue;
+      mesquiteSpots.push({
+        e,
+        s,
+        yaw: fRng() * Math.PI * 2,
+        tiltX: (fRng() - 0.5) * 0.12,
+        tiltZ: (fRng() - 0.5) * 0.12,
+        scale: 0.80 + fRng() * 0.75,
+        tint: new THREE.Color('#eef0d4').multiplyScalar(0.84 + fRng() * 0.20),
+      });
+    }
 
     const floraDefs: Array<{ prefix: string; spots: DustFloraSpot[]; lite: number }> = [
-      { prefix: 'Dust_Creosote', spots: scatterFlora(115, 4.5, 84, 0.72, 1.32, '#f2f0db'), lite: 60 },
-      { prefix: 'Dust_Agave', spots: agaveSpots, lite: 35 },
-      { prefix: 'Dust_Opuntia', spots: scatterFlora(48, 5.0, 74, 0.75, 1.28, '#f0f4e6'), lite: 28 },
-      { prefix: 'Dust_Yucca', spots: scatterFlora(26, 7.5, 82, 0.78, 1.32, '#f7f5e8'), lite: 16 },
-      { prefix: 'Dust_Ocotillo', spots: scatterFlora(24, 6.0, 78, 0.78, 1.22, '#f7f2e6'), lite: 14 },
-      { prefix: 'Dust_Mesquite', spots: mesquiteSpots, lite: 34 },
+      { prefix: 'Dust_Creosote', spots: scatterFlora(520, 4.5, 230, 0.72, 1.48, '#f2f0db'), lite: 90 },
+      { prefix: 'Dust_Agave', spots: agaveSpots, lite: 50 },
+      { prefix: 'Dust_Opuntia', spots: scatterFlora(165, 5.0, 165, 0.75, 1.38, '#f0f4e6'), lite: 40 },
+      { prefix: 'Dust_Yucca', spots: scatterFlora(110, 7.5, 240, 0.78, 1.46, '#f7f5e8'), lite: 28 },
+      { prefix: 'Dust_Ocotillo', spots: scatterFlora(95, 6.0, 210, 0.78, 1.32, '#f7f2e6'), lite: 22 },
+      { prefix: 'Dust_Mesquite', spots: mesquiteSpots, lite: 48 },
     ];
 
     loadNormalizedGlb('/models/dustups_flora.glb', {
@@ -909,13 +988,10 @@ export class EarthLandmarkScene {
       })
       .catch(() => {});
 
-    // Camp on the access track east of the terraces.
-    const campE = 38;
-    const campS = -26;
-    const campY = sampleDustupsHeightM(campE, campS);
+    // Camp on the access track east of the terraces (Blender GLB upgrade with instant procedural fallback).
+    campRoot.position.set(campE, this.groundHeight(campE, campS), campS);
+    campRoot.rotation.y = 0.22;
     const camp = new THREE.Group();
-    camp.position.set(campE, campY, campS);
-    camp.rotation.y = 0.22;
 
     const container = new THREE.Mesh(
       new THREE.BoxGeometry(6.1, 2.6, 2.45),
@@ -968,38 +1044,28 @@ export class EarthLandmarkScene {
       camp.add(tank);
     }
     detailCamp(camp, panel);
-    this.group.add(camp);
+    campRoot.add(camp);
+    this.group.add(campRoot);
 
-    // Weathered timber signpost near the arroyo trail
-    const post = new THREE.Mesh(
-      new THREE.BoxGeometry(0.11, 1.55, 0.11),
-      new THREE.MeshStandardMaterial({ color: 0x6f5238, roughness: 0.92 })
-    );
-    const postY = sampleDustupsHeightM(-6.5, -5.5);
-    post.position.set(-6.5, postY + 0.77, -5.5);
-    const signCanvas = document.createElement('canvas');
-    signCanvas.width = 256;
-    signCanvas.height = 80;
-    const sCtx = signCanvas.getContext('2d')!;
-    sCtx.fillStyle = '#5c4128';
-    sCtx.fillRect(0, 0, 256, 80);
-    sCtx.strokeStyle = '#c8aa7a';
-    sCtx.lineWidth = 4;
-    sCtx.strokeRect(4, 4, 248, 72);
-    sCtx.fillStyle = '#f3e4c7';
-    sCtx.font = 'bold 34px system-ui, sans-serif';
-    sCtx.textAlign = 'center';
-    sCtx.fillText('DUSTUPS', 128, 42);
-    sCtx.font = '600 16px system-ui, sans-serif';
-    sCtx.fillStyle = '#dbc39b';
-    sCtx.fillText('EAGLE MOUNTAINS · TX', 128, 65);
-    const signTex = new THREE.CanvasTexture(signCanvas);
-    signTex.colorSpace = THREE.SRGBColorSpace;
-    const board = new THREE.Mesh(
-      new THREE.BoxGeometry(1.15, 0.36, 0.06),
-      new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.85 })
-    );
-    board.position.set(-6.5, postY + 1.38, -5.42);
+    void loadRawGlbTemplate('/models/dustups_camp.glb')
+      .then((raw) => {
+        if (gen !== this.generationId) return;
+        const glb = raw.clone(true);
+        glb.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh) return;
+          m.castShadow = true;
+          m.receiveShadow = true;
+        });
+        campRoot.remove(camp);
+        campRoot.add(glb);
+      })
+      .catch(() => {
+        // Keep procedural fallback camp if GLB fails to load
+      });
+
+    // Weathered timber signpost near the arroyo trail (re-grounded when real DEM arrives)
+    regroundCampAndSign();
     this.group.add(post, board);
 
   }

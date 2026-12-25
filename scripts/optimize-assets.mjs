@@ -235,6 +235,7 @@ const BLENDER_HERO_GLBS = new Set([
   'falshoft_lighthouse.glb',
   'gelting_strandkorb.glb',
   'gelting_motorhomes.glb',
+  'dustups_camp.glb',
 ]);
 
 function collectGlbSignature(doc) {

@@ -4033,7 +4033,14 @@ test('DUSTUPS Eagle Mountains rocks & Chihuahuan Desert flora GLBs are compact a
     assert.ok(floraText.includes(name), `Missing ${name} in dustups_flora.glb`);
   }
 
+  const campPath = path.resolve(process.cwd(), 'public/models/dustups_camp.glb');
+  assert.ok(fs.existsSync(campPath), 'Missing public/models/dustups_camp.glb');
+  const campBuf = fs.readFileSync(campPath);
+  assert.ok(campBuf.byteLength > 20_000 && campBuf.byteLength < 600_000, `Unexpected dustups_camp GLB size: ${campBuf.byteLength}`);
+  assert.equal(campBuf.subarray(0, 4).toString('ascii'), 'glTF');
+
   const src = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/earthLandmarkScene.ts'), 'utf8');
   assert.ok(src.includes("loadNormalizedGlb('/models/dustups_rocks.glb'"));
   assert.ok(src.includes("loadNormalizedGlb('/models/dustups_flora.glb'"));
+  assert.ok(src.includes("loadRawGlbTemplate('/models/dustups_camp.glb'"));
 });
