@@ -1,4 +1,48 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  atan,
+  cameraPosition,
+  cameraProjectionMatrix,
+  clamp,
+  cos,
+  dot,
+  exp,
+  float,
+  fract,
+  instancedBufferAttribute,
+  length,
+  log,
+  max,
+  mix,
+  modelViewMatrix,
+  modelWorldMatrix,
+  normalWorld,
+  normalize,
+  positionLocal,
+  positionWorld,
+  pow,
+  sin,
+  smoothstep,
+  sqrt,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import {
+  attachUniforms,
+  createInstancedSpriteCloud,
+  createPixelScaledSpriteScale,
+  createSwappableTextureNode,
+  tslFbm2D,
+  type TslMaterialWithUniforms,
+} from '../shaders/tslHelpers.ts';
 import { getGalacticToSceneMatrix } from '../astronomy/ephemeris.ts';
 import { textureCache } from '../core/textureCache.ts';
 import { raDecToSceneDir } from '../data/nebulaeData.ts';
@@ -314,7 +358,7 @@ function gaussianPair(rnd: () => number): [number, number] {
   return [r * Math.cos(u2), r * Math.sin(u2)];
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
+function jsSmoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
 }
@@ -336,7 +380,9 @@ function createSoftGlowTexture(stops: Array<[number, string]>): THREE.CanvasText
   return tex;
 }
 
-function createGalacticStarShader(opts: {
+type TslVal = any;
+
+function makeGalacticStarUniforms(opts: {
   nearFadeStart: number;
   nearFadeEnd: number;
   farFadeStart?: number;
@@ -344,374 +390,294 @@ function createGalacticStarShader(opts: {
   minPx: number;
   maxPx: number;
   brightnessScale: number;
-}): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uViewportHeight: { value: 1080 },
-      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
-      uBrightness: { value: 0.72 * opts.brightnessScale },
-      uSizeScale: { value: 1.0 },
-      uTime: { value: 0.0 },
-      uOverviewThin: { value: 0.0 },
-      uNearStart: { value: opts.nearFadeStart },
-      uNearEnd: { value: opts.nearFadeEnd },
-      uFarStart: { value: opts.farFadeStart ?? 240_000 },
-      uFarEnd: { value: opts.farFadeEnd ?? 720_000 },
-      uMinPx: { value: opts.minPx },
-      uMaxPx: { value: opts.maxPx },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      attribute vec3 aColor;
-      attribute float aSize;
-      attribute float aAlpha;
-      uniform float uViewportHeight;
-      uniform float uPixelRatio;
-      uniform float uSizeScale;
-      uniform float uOverviewThin;
-      uniform float uNearStart;
-      uniform float uNearEnd;
-      uniform float uFarStart;
-      uniform float uFarEnd;
-      uniform float uMinPx;
-      uniform float uMaxPx;
-      varying vec3 vColor;
-      varying float vAlpha;
-      varying float vPhase;
+}) {
+  return {
+    uViewportHeight: uniform(1080),
+    uPixelRatio: uniform(Math.min(window.devicePixelRatio || 1, 2)),
+    uBrightness: uniform(0.72 * opts.brightnessScale),
+    uSizeScale: uniform(1.0),
+    uTime: uniform(0.0),
+    uOverviewThin: uniform(0.0),
+    uNearStart: uniform(opts.nearFadeStart),
+    uNearEnd: uniform(opts.nearFadeEnd),
+    uFarStart: uniform(opts.farFadeStart ?? 240_000),
+    uFarEnd: uniform(opts.farFadeEnd ?? 720_000),
+    uMinPx: uniform(opts.minPx),
+    uMaxPx: uniform(opts.maxPx),
+  };
+}
 
-      void main() {
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        float dist = max(-mvPos.z, 1.0);
-        float phase = fract(sin(dot(position.xz, vec2(0.0127, 0.0311))) * 43758.5453);
-        float thinKeep = 1.0 - smoothstep(0.18, 0.26, phase) * uOverviewThin * 0.94;
-        float nearFade = smoothstep(uNearStart, uNearEnd, dist);
-        float farAtten = 1.0 - smoothstep(uFarStart, uFarEnd, dist);
-        float alpha = aAlpha * nearFade * farAtten * thinKeep;
-        if (alpha < 0.004 || thinKeep < 0.08) {
-          gl_PointSize = 0.0;
-          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-          vAlpha = 0.0;
-          vColor = aColor;
-          vPhase = phase;
-          return;
-        }
-        float px = aSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / dist;
-        float sizeScale = uSizeScale * mix(1.0, 0.72, uOverviewThin);
-        gl_PointSize = clamp(px * sizeScale * uPixelRatio, uMinPx * uPixelRatio, uMaxPx * uPixelRatio);
-        vColor = aColor;
-        vAlpha = alpha;
-        vPhase = phase;
-        gl_Position = projectionMatrix * mvPos;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform float uBrightness;
-      uniform float uTime;
-      varying vec3 vColor;
-      varying float vAlpha;
-      varying float vPhase;
+type GalacticStarUniforms = ReturnType<typeof makeGalacticStarUniforms>;
 
-      void main() {
-        #include <logdepthbuf_fragment>
-        if (vAlpha < 0.004) discard;
-        vec2 c = gl_PointCoord - vec2(0.5);
-        float r = length(c) * 2.0;
-        if (r > 1.0) discard;
+function createGalacticStarCloud(
+  positions: Float32Array,
+  colors: Float32Array,
+  sizes: Float32Array,
+  alphas: Float32Array,
+  u: GalacticStarUniforms
+): THREE.Sprite {
+  const aPos = instancedBufferAttribute(new THREE.InstancedBufferAttribute(positions, 3), 'vec3') as any;
+  const aColor = instancedBufferAttribute(new THREE.InstancedBufferAttribute(colors, 3), 'vec3') as any;
+  const aSize = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sizes, 1), 'float') as any;
+  const aAlpha = instancedBufferAttribute(new THREE.InstancedBufferAttribute(alphas, 1), 'float') as any;
 
-        float core = exp(-r * r * 5.6);
-        float halo = exp(-r * r * 2.1) * 0.34;
-        float twinkle = 0.93 + 0.07 * sin(uTime * (0.8 + vPhase * 1.2) + vPhase * 6.2831);
-        float glow = (core + halo) * (1.0 - smoothstep(0.10, 1.0, r));
-        float alpha = clamp(glow * vAlpha * uBrightness * twinkle, 0.0, 1.0);
-        if (alpha < 0.003) discard;
-        gl_FragColor = vec4(vColor * alpha, alpha);
-      }
-    `,
+  const mvPos = modelViewMatrix.mul(vec4(aPos, 1.0));
+  const dist = max(mvPos.z.negate(), float(1.0));
+  const phase = fract(sin(dot(aPos.xz, vec2(0.0127, 0.0311))).mul(43758.5453));
+  const thinKeep = float(1.0).sub(smoothstep(0.18, 0.26, phase).mul(u.uOverviewThin).mul(0.94));
+  const nearFade = smoothstep(u.uNearStart, u.uNearEnd, dist);
+  const farAtten = float(1.0).sub(smoothstep(u.uFarStart, u.uFarEnd, dist));
+  const vAlpha = aAlpha.mul(nearFade).mul(farAtten).mul(thinKeep);
+
+  const projY = (cameraProjectionMatrix as any).element(1).element(1);
+  const px = aSize.mul(projY).mul(u.uViewportHeight).mul(0.5).div(dist);
+  const sizeScale = u.uSizeScale.mul(mix(float(1.0), float(0.72), u.uOverviewThin));
+  const ptSize = clamp(px.mul(sizeScale).mul(u.uPixelRatio), u.uMinPx.mul(u.uPixelRatio), u.uMaxPx.mul(u.uPixelRatio));
+
+  const baseMat = new SpriteNodeMaterial({
+    sizeAttenuation: false,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     toneMapped: false,
   });
+  baseMat.positionNode = aPos;
+  baseMat.scaleNode = createPixelScaledSpriteScale(ptSize);
+
+  const outNode = Fn(() => {
+    If(vAlpha.lessThan(0.004).or(thinKeep.lessThan(0.08)), () => {
+      Discard();
+    });
+    const r = length(uv().sub(vec2(0.5))).mul(2.0);
+    If(r.greaterThan(1.0), () => {
+      Discard();
+    });
+    const core = exp(r.mul(r).mul(-5.6));
+    const halo = exp(r.mul(r).mul(-2.1)).mul(0.34);
+    const twinkle = float(0.93).add(sin(u.uTime.mul(float(0.8).add(phase.mul(1.2))).add(phase.mul(6.2831))).mul(0.07));
+    const glow = core.add(halo).mul(float(1.0).sub(smoothstep(0.10, 1.0, r)));
+    const alpha = clamp(glow.mul(vAlpha).mul(u.uBrightness).mul(twinkle), 0.0, 1.0);
+    If(alpha.lessThan(0.003), () => {
+      Discard();
+    });
+    return vec4(aColor.mul(alpha), alpha);
+  })();
+  baseMat.colorNode = outNode.rgb;
+  baseMat.opacityNode = outNode.a;
+
+  return createInstancedSpriteCloud(alphas.length, baseMat);
 }
 
-function createGasCloudShader(isDust: boolean): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uViewportHeight: { value: 1080 },
-      uBrightness: { value: 0.72 },
-      uTime: { value: 0.0 },
-      uNearStart: { value: isDust ? 350.0 : 220.0 },
-      uNearEnd: { value: isDust ? 2500.0 : 2200.0 },
-      uFarShrink: { value: 1.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      attribute vec3 aColor;
-      attribute float aSize;
-      attribute float aAlpha;
-      uniform float uViewportHeight;
-      uniform float uNearStart;
-      uniform float uNearEnd;
-      uniform float uFarShrink;
-      varying vec3 vColor;
-      varying float vAlpha;
-      varying float vPhase;
+function makeGasCloudUniforms(isDust: boolean) {
+  return {
+    uViewportHeight: uniform(1080),
+    uBrightness: uniform(0.72),
+    uTime: uniform(0.0),
+    uNearStart: uniform(isDust ? 350.0 : 220.0),
+    uNearEnd: uniform(isDust ? 2500.0 : 2200.0),
+    uFarShrink: uniform(1.0),
+  };
+}
 
-      void main() {
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        float dist = max(-mvPos.z, 1.0);
-        float nearFade = smoothstep(uNearStart, uNearEnd, dist);
-        float farAtten = 1.0 - 0.78 * smoothstep(250000.0, 1500000.0, dist);
-        float alpha = aAlpha * nearFade * farAtten;
-        if (dist > 1800000.0 || alpha < 0.004) {
-          gl_PointSize = 0.0;
-          gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-          vAlpha = 0.0;
-          vColor = aColor;
-          vPhase = 0.0;
-          return;
-        }
-        float px = aSize * uFarShrink * projectionMatrix[1][1] * uViewportHeight * 0.5 / dist;
-        gl_PointSize = clamp(px, 2.0, 78.0);
-        vColor = aColor;
-        vAlpha = alpha;
-        vPhase = fract(sin(dot(position.xz, vec2(0.0173, 0.0297))) * 43758.5453);
-        gl_Position = projectionMatrix * mvPos;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: isDust
-      ? /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uBrightness;
-        varying vec3 vColor;
-        varying float vAlpha;
-        varying float vPhase;
-        void main() {
-          #include <logdepthbuf_fragment>
-          vec2 c = gl_PointCoord - vec2(0.5);
-          float r = length(c) * 2.0;
-          if (r > 1.0) discard;
-          float puff = exp(-r * r * 2.3) * (1.0 - smoothstep(0.08, 1.0, r));
-          float alpha = clamp(puff * vAlpha * mix(0.75, 1.25, clamp(uBrightness, 0.0, 1.4)), 0.0, 0.65);
-          if (alpha < 0.004) discard;
-          gl_FragColor = vec4(vColor, alpha);
-        }
-      `
-      : /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uBrightness;
-        uniform float uTime;
-        varying vec3 vColor;
-        varying float vAlpha;
-        varying float vPhase;
-        void main() {
-          #include <logdepthbuf_fragment>
-          vec2 c = gl_PointCoord - vec2(0.5);
-          float r = length(c) * 2.0;
-          if (r > 1.0) discard;
-          float shimmer = 0.93 + 0.07 * sin(uTime * 0.55 + vPhase * 6.2831);
-          float puff = exp(-r * r * 2.7) * (1.0 - smoothstep(0.05, 1.0, r));
-          float alpha = clamp(puff * vAlpha * (0.45 + 0.85 * uBrightness) * shimmer, 0.0, 1.0);
-          if (alpha < 0.003) discard;
-          gl_FragColor = vec4(vColor * alpha, alpha);
-        }
-      `,
+type GasCloudUniforms = ReturnType<typeof makeGasCloudUniforms>;
+
+function createGasCloud(
+  positions: Float32Array,
+  colors: Float32Array,
+  sizes: Float32Array,
+  alphas: Float32Array,
+  isDust: boolean,
+  u: GasCloudUniforms
+): THREE.Sprite {
+  const aPos = instancedBufferAttribute(new THREE.InstancedBufferAttribute(positions, 3), 'vec3') as any;
+  const aColor = instancedBufferAttribute(new THREE.InstancedBufferAttribute(colors, 3), 'vec3') as any;
+  const aSize = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sizes, 1), 'float') as any;
+  const aAlpha = instancedBufferAttribute(new THREE.InstancedBufferAttribute(alphas, 1), 'float') as any;
+
+  const mvPos = modelViewMatrix.mul(vec4(aPos, 1.0));
+  const dist = max(mvPos.z.negate(), float(1.0));
+  const nearFade = smoothstep(u.uNearStart, u.uNearEnd, dist);
+  const farAtten = float(1.0).sub(smoothstep(250000.0, 1500000.0, dist).mul(0.78));
+  const vAlpha = aAlpha.mul(nearFade).mul(farAtten);
+  const projY = (cameraProjectionMatrix as any).element(1).element(1);
+  const px = aSize.mul(u.uFarShrink).mul(projY).mul(u.uViewportHeight).mul(0.5).div(dist);
+  const ptSize = clamp(px, 2.0, 78.0);
+  const phase = fract(sin(dot(aPos.xz, vec2(0.0173, 0.0297))).mul(43758.5453));
+
+  const baseMat = new SpriteNodeMaterial({
+    sizeAttenuation: false,
     transparent: true,
     depthWrite: false,
     blending: isDust ? THREE.NormalBlending : THREE.AdditiveBlending,
     toneMapped: false,
   });
+  baseMat.positionNode = aPos;
+  baseMat.scaleNode = createPixelScaledSpriteScale(ptSize);
+
+  const outNode = Fn(() => {
+    If(dist.greaterThan(1800000.0).or(vAlpha.lessThan(0.004)), () => {
+      Discard();
+    });
+    const r = length(uv().sub(vec2(0.5))).mul(2.0);
+    If(r.greaterThan(1.0), () => {
+      Discard();
+    });
+    if (isDust) {
+      const puff = exp(r.mul(r).mul(-2.3)).mul(float(1.0).sub(smoothstep(0.08, 1.0, r)));
+      const alpha = clamp(puff.mul(vAlpha).mul(mix(float(0.75), float(1.25), clamp(u.uBrightness, 0.0, 1.4))), 0.0, 0.65);
+      If(alpha.lessThan(0.004), () => {
+        Discard();
+      });
+      return vec4(aColor, alpha);
+    }
+    const shimmer = float(0.93).add(sin(u.uTime.mul(0.55).add(phase.mul(6.2831))).mul(0.07));
+    const puff = exp(r.mul(r).mul(-2.7)).mul(float(1.0).sub(smoothstep(0.05, 1.0, r)));
+    const alpha = clamp(puff.mul(vAlpha).mul(float(0.45).add(u.uBrightness.mul(0.85))).mul(shimmer), 0.0, 1.0);
+    If(alpha.lessThan(0.003), () => {
+      Discard();
+    });
+    return vec4(aColor.mul(alpha), alpha);
+  })();
+  baseMat.colorNode = outNode.rgb;
+  baseMat.opacityNode = outNode.a;
+
+  return createInstancedSpriteCloud(alphas.length, baseMat);
 }
 
-function createGaiaDiscMaterial(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uBrightness: { value: 0.72 },
-      uDiscOpacity: { value: 0.0 },
-      uTime: { value: 0.0 },
-      uGalTex: { value: null },
-      uHasTex: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      varying vec2 vLocalXZ;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        // PlaneGeometry rotated -PI/2 around X already sits in local XZ
-        vLocalXZ = vec2(position.x, position.z);
-        gl_Position = projectionMatrix * viewMatrix * wp;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform float uBrightness;
-      uniform float uDiscOpacity;
-      uniform float uTime;
-      uniform sampler2D uGalTex;
-      uniform float uHasTex;
-      varying vec2 vLocalXZ;
-      varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
+function createGaiaDiscMaterial(): TslMaterialWithUniforms<THREE.Material> {
+  const uBrightness = uniform(0.72);
+  const uDiscOpacity = uniform(0.0);
+  const uTime = uniform(0.0);
+  const uGalTex = createSwappableTextureNode();
+  const uHasTex = uniform(0.0);
 
-      float hash21(vec2 p) {
-        p = fract(p * vec2(123.34, 456.21));
-        p += dot(p, p + 45.32);
-        return fract(p.x * p.y);
-      }
-
-      float noise2(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
-          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
-          u.y
-        );
-      }
-
-      float fbm(vec2 p) {
-        float v = 0.0;
-        float a = 0.5;
-        mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-        for (int i = 0; i < 4; i++) {
-          v += a * noise2(p);
-          p = rot * p * 2.07;
-          a *= 0.5;
-        }
-        return v;
-      }
-
-      void main() {
-        #include <logdepthbuf_fragment>
-        if (uDiscOpacity < 0.005) discard;
-
-        float r = length(vLocalXZ);
-        if (r > 59000.0) discard;
-
-        float normR = r / 52000.0;
-        float outerMask = 1.0 - smoothstep(40000.0, 58500.0, r);
-
-        // Central 27-deg barred bulge (cheap analytic shape used by both fast photo & procedural fallback)
-        float cBar = 0.8910065;
-        float sBar = 0.4539905;
-        vec2 barPos = vec2(vLocalXZ.x * cBar + vLocalXZ.y * sBar, -vLocalXZ.x * sBar + vLocalXZ.y * cBar);
-        float barDist = length(vec2(barPos.x / 14000.0, barPos.y / 4600.0));
-        float barGlow = exp(-barDist * barDist * 1.45);
-        float coreBulge = exp(-pow(r / 5800.0, 1.35)) * 1.25;
-
-        vec3 colCore = vec3(1.0, 0.85, 0.62);
-        vec3 colMid = vec3(0.86, 0.82, 0.76);
-        vec3 colArm = vec3(0.56, 0.78, 1.0);
-        vec3 colH2 = vec3(1.0, 0.34, 0.56);
-        vec3 dustCol = vec3(0.045, 0.022, 0.016);
-
-        vec3 diskCol;
-        float texLuma = 0.0;
-        float dustStrength = 0.0;
-
-        if (uHasTex > 0.5) {
-          // Fast photographic disk branch: bypasses 12 octaves of procedural fbm per pixel once milkyway-top.jpg is ready
-          vec2 uvPhoto = vec2(0.5 - vLocalXZ.y / 118000.0, 0.5 - vLocalXZ.x / 118000.0);
-          vec3 texCol = texture2D(uGalTex, clamp(uvPhoto, 0.002, 0.998)).rgb;
-          texLuma = dot(texCol, vec3(0.2126, 0.7152, 0.0722));
-          float ridgeMask = smoothstep(8500.0, 14500.0, r) * (1.0 - smoothstep(34000.0, 55500.0, r));
-          float breath = 0.92 + 0.08 * sin(uTime * 0.75 + r * 0.00025);
-          vec3 knotBoost = (colH2 * 0.12 + colArm * 0.10) * max(0.0, texLuma - 0.35) * breath * ridgeMask;
-          diskCol = pow(max(texCol, vec3(0.0)), vec3(0.92)) * 1.15 + colCore * (coreBulge * 0.24 + barGlow * 0.16) + knotBoost;
-          dustStrength = clamp((0.35 - texLuma) * 0.65 * ridgeMask, 0.0, 0.45);
-        } else {
-          float theta = atan(vLocalXZ.y, vLocalXZ.x);
-          float logR = log(max(r, 1500.0) / 13000.0);
-          vec2 spiralCoord = vec2(logR * 3.2, theta + 3.95 * logR);
-          vec2 flowOffset = vec2(0.0, uTime * 0.018);
-
-          float warp = fbm(spiralCoord * 2.1 + flowOffset);
-          float fineTurb = fbm(spiralCoord * 5.2 - flowOffset * 0.7 + vec2(warp * 1.6));
-          float filamentNoise = fbm(vLocalXZ * 0.00028 + vec2(warp * 1.4, -fineTurb * 1.2));
-
-          float rNorm = max(r / 13000.0, 0.72);
-          float spiralAngle = -3.95 * log(rNorm);
-          float armSum = 0.0;
-          float dustSum = 0.0;
-
-          float starts[4];
-          starts[0] = 0.471239;
-          starts[1] = 0.471239 + 3.14159;
-          starts[2] = 0.471239 + 1.57080;
-          starts[3] = 0.471239 + 4.71239;
-
-          float weights[4];
-          weights[0] = 1.05;
-          weights[1] = 1.05;
-          weights[2] = 0.85;
-          weights[3] = 0.72;
-
-          float ridgeMask = smoothstep(8500.0, 14500.0, r) * (1.0 - smoothstep(34000.0, 55500.0, r));
-          for (int i = 0; i < 4; i++) {
-            float phase = theta - (starts[i] + spiralAngle) + (warp - 0.5) * 0.42;
-            float dPhi = abs(atan(sin(phase), cos(phase)));
-            float armW = mix(0.28, 0.44, clamp(normR, 0.0, 1.0));
-            armSum += exp(-pow(dPhi / armW, 2.0)) * weights[i] * ridgeMask;
-
-            float dustPhase = phase + 0.16 + (fineTurb - 0.5) * 0.18;
-            float dDust = abs(atan(sin(dustPhase), cos(dustPhase)));
-            dustSum += exp(-pow(dDust / 0.12, 2.0)) * ridgeMask * (0.65 + 0.55 * fineTurb);
-          }
-
-          float orionR = 26670.0 * exp(-theta / 3.95);
-          float orionDist = abs(r - orionR);
-          float orionSpan = exp(-pow(theta / 0.54, 2.0));
-          float orionArm = exp(-pow(orionDist / 2450.0, 2.0)) * orionSpan * 0.65;
-
-          float baseDisc = exp(-normR * 2.55) * 0.30;
-          float clumpyArms = (armSum * 0.52 + orionArm) * (0.58 + 0.85 * filamentNoise);
-          float h2Raw = smoothstep(0.60, 0.88, fineTurb) * smoothstep(0.28, 1.05, armSum + orionArm);
-          float obRaw = smoothstep(0.55, 0.84, filamentNoise) * smoothstep(0.25, 0.95, armSum + orionArm);
-          float knotPhase = warp * 6.2831 + fineTurb * 3.14;
-          float breath = 0.90 + 0.14 * sin(uTime * 0.75 + knotPhase);
-
-          diskCol = colCore * (coreBulge * 0.58 + barGlow * 0.42)
-            + colMid * baseDisc
-            + mix(colArm, colH2, h2Raw * 0.62) * clumpyArms * breath
-            + colArm * obRaw * 0.24 * breath;
-
-          float veinMask = smoothstep(0.56, 0.82, filamentNoise) * smoothstep(6500.0, 14000.0, r) * (1.0 - smoothstep(0.35, 0.85, coreBulge));
-          dustStrength = clamp(dustSum * 0.62 + veinMask * 0.42, 0.0, 0.78);
-        }
-
-        diskCol = mix(diskCol, dustCol, dustStrength * 0.74);
-
-        vec3 V = normalize(cameraPosition - vWorldPos);
-        float ndotv = abs(dot(normalize(vWorldNormal), V));
-        float elevFade = pow(smoothstep(0.06, 0.48, ndotv), 1.15);
-
-        float brightScale = 0.48 + 0.85 * uBrightness;
-        float signal = max(length(diskCol), texLuma);
-        float dustOpaqueBoost = dustStrength * (1.0 - smoothstep(18000.0, 52000.0, r)) * 0.52;
-        float alpha = clamp((smoothstep(0.03, 0.48, signal) * 0.92 + dustOpaqueBoost) * outerMask * uDiscOpacity * elevFade, 0.0, 0.94);
-        if (alpha < 0.004) discard;
-
-        vec3 finalCol = diskCol * brightScale;
-        gl_FragColor = vec4(finalCol, alpha);
-      }
-    `,
+  const baseMat = new MeshBasicNodeMaterial({
     transparent: true,
     depthWrite: false,
     blending: THREE.NormalBlending,
     side: THREE.DoubleSide,
     toneMapped: false,
+  });
+
+  const outNode = Fn(() => {
+    If(uDiscOpacity.lessThan(0.005), () => {
+      Discard();
+    });
+    const localXZ = vec2(positionLocal.x, positionLocal.z);
+    const r = length(localXZ);
+    If(r.greaterThan(59000.0), () => {
+      Discard();
+    });
+
+    const normR = r.div(52000.0);
+    const outerMask = float(1.0).sub(smoothstep(40000.0, 58500.0, r));
+
+    const cBar = 0.8910065;
+    const sBar = 0.4539905;
+    const barPos = vec2(localXZ.x.mul(cBar).add(localXZ.y.mul(sBar)), localXZ.x.mul(-sBar).add(localXZ.y.mul(cBar)));
+    const barDist = length(vec2(barPos.x.div(14000.0), barPos.y.div(4600.0)));
+    const barGlow = exp(barDist.mul(barDist).mul(-1.45));
+    const coreBulge = exp(pow(r.div(5800.0), 1.35).negate()).mul(1.25);
+
+    const colCore = vec3(1.0, 0.85, 0.62);
+    const colMid = vec3(0.86, 0.82, 0.76);
+    const colArm = vec3(0.56, 0.78, 1.0);
+    const colH2 = vec3(1.0, 0.34, 0.56);
+    const dustCol = vec3(0.045, 0.022, 0.016);
+
+    const diskCol = vec3(0.0).toVar();
+    const texLuma = float(0.0).toVar();
+    const dustStrength = float(0.0).toVar();
+
+    If(uHasTex.greaterThan(0.5), () => {
+      const uvPhoto = vec2(float(0.5).sub(localXZ.y.div(118000.0)), float(0.5).sub(localXZ.x.div(118000.0)));
+      const texCol = uGalTex.sample(clamp(uvPhoto, vec2(0.002), vec2(0.998))).rgb;
+      texLuma.assign(dot(texCol, vec3(0.2126, 0.7152, 0.0722)));
+      const ridgeMask = smoothstep(8500.0, 14500.0, r).mul(float(1.0).sub(smoothstep(34000.0, 55500.0, r)));
+      const breath = float(0.92).add(sin(uTime.mul(0.75).add(r.mul(0.00025))).mul(0.08));
+      const knotBoost = colH2.mul(0.12).add(colArm.mul(0.10)).mul(max(float(0.0), texLuma.sub(0.35))).mul(breath).mul(ridgeMask);
+      diskCol.assign(pow(max(texCol, vec3(0.0)), vec3(0.92)).mul(1.15).add(colCore.mul(coreBulge.mul(0.24).add(barGlow.mul(0.16)))).add(knotBoost));
+      dustStrength.assign(clamp(float(0.35).sub(texLuma).mul(0.65).mul(ridgeMask), 0.0, 0.45));
+    }).Else(() => {
+      const theta = atan(localXZ.y, localXZ.x);
+      const logR = log(max(r, float(1500.0)).div(13000.0));
+      const spiralCoord = vec2(logR.mul(3.2), theta.add(logR.mul(3.95)));
+      const flowOffset = vec2(0.0, uTime.mul(0.018));
+
+      const warp = tslFbm2D(spiralCoord.mul(2.1).add(flowOffset), 4);
+      const fineTurb = tslFbm2D(spiralCoord.mul(5.2).sub(flowOffset.mul(0.7)).add(vec2(warp.mul(1.6))), 4);
+      const filamentNoise = tslFbm2D(localXZ.mul(0.00028).add(vec2(warp.mul(1.4), fineTurb.mul(-1.2))), 4);
+
+      const rNorm = max(r.div(13000.0), float(0.72));
+      const spiralAngle = log(rNorm).mul(-3.95);
+      const ridgeMask = smoothstep(8500.0, 14500.0, r).mul(float(1.0).sub(smoothstep(34000.0, 55500.0, r)));
+      const starts = [0.471239, 0.471239 + 3.14159, 0.471239 + 1.5708, 0.471239 + 4.71239];
+      const weights = [1.05, 1.05, 0.85, 0.72];
+
+      let armSum: TslVal = float(0.0);
+      let dustSum: TslVal = float(0.0);
+      for (let i = 0; i < 4; i++) {
+        const phase = theta.sub(float(starts[i]).add(spiralAngle)).add(warp.sub(0.5).mul(0.42));
+        const dPhi = abs(atan(sin(phase), cos(phase)));
+        const armW = mix(float(0.28), float(0.44), clamp(normR, 0.0, 1.0));
+        const ar = dPhi.div(armW);
+        armSum = armSum.add(exp(ar.mul(ar).negate()).mul(weights[i]).mul(ridgeMask));
+
+        const dustPhase = phase.add(0.16).add(fineTurb.sub(0.5).mul(0.18));
+        const dDust = abs(atan(sin(dustPhase), cos(dustPhase)));
+        const dr = dDust.div(0.12);
+        dustSum = dustSum.add(exp(dr.mul(dr).negate()).mul(ridgeMask).mul(float(0.65).add(fineTurb.mul(0.55))));
+      }
+
+      const orionR = float(26670.0).mul(exp(theta.div(-3.95)));
+      const orionDist = abs(r.sub(orionR));
+      const os = theta.div(0.54);
+      const od = orionDist.div(2450.0);
+      const orionArm = exp(od.mul(od).negate()).mul(exp(os.mul(os).negate())).mul(0.65);
+
+      const baseDisc = exp(normR.mul(-2.55)).mul(0.30);
+      const clumpyArms = armSum.mul(0.52).add(orionArm).mul(float(0.58).add(filamentNoise.mul(0.85)));
+      const h2Raw = smoothstep(0.60, 0.88, fineTurb).mul(smoothstep(0.28, 1.05, armSum.add(orionArm)));
+      const obRaw = smoothstep(0.55, 0.84, filamentNoise).mul(smoothstep(0.25, 0.95, armSum.add(orionArm)));
+      const knotPhase = warp.mul(6.2831).add(fineTurb.mul(3.14));
+      const breath = float(0.90).add(sin(uTime.mul(0.75).add(knotPhase)).mul(0.14));
+
+      diskCol.assign(
+        colCore.mul(coreBulge.mul(0.58).add(barGlow.mul(0.42)))
+          .add(colMid.mul(baseDisc))
+          .add(mix(colArm, colH2, h2Raw.mul(0.62)).mul(clumpyArms).mul(breath))
+          .add(colArm.mul(obRaw).mul(0.24).mul(breath))
+      );
+
+      const veinMask = smoothstep(0.56, 0.82, filamentNoise)
+        .mul(smoothstep(6500.0, 14000.0, r))
+        .mul(float(1.0).sub(smoothstep(0.35, 0.85, coreBulge)));
+      dustStrength.assign(clamp(dustSum.mul(0.62).add(veinMask.mul(0.42)), 0.0, 0.78));
+    });
+
+    const mixedCol = mix(diskCol, dustCol, dustStrength.mul(0.74));
+    const V = normalize(cameraPosition.sub(positionWorld));
+    const ndotv = abs(dot(normalize(normalWorld), V));
+    const elevFade = pow(smoothstep(0.06, 0.48, ndotv), 1.15);
+
+    const brightScale = float(0.48).add(uBrightness.mul(0.85));
+    const signal = max(length(mixedCol), texLuma);
+    const dustOpaqueBoost = dustStrength.mul(float(1.0).sub(smoothstep(18000.0, 52000.0, r))).mul(0.52);
+    const alpha = clamp(smoothstep(0.03, 0.48, signal).mul(0.92).add(dustOpaqueBoost).mul(outerMask).mul(uDiscOpacity).mul(elevFade), 0.0, 0.94);
+    If(alpha.lessThan(0.004), () => {
+      Discard();
+    });
+    return vec4(mixedCol.mul(brightScale), alpha);
+  })();
+  baseMat.colorNode = outNode.rgb;
+  baseMat.opacityNode = outNode.a;
+
+  return attachUniforms(baseMat, {
+    uBrightness,
+    uDiscOpacity,
+    uTime,
+    uGalTex,
+    uHasTex,
   });
 }
 
@@ -721,12 +687,18 @@ export class MilkyWay3D {
   public readonly diskGroup = new THREE.Group();
   public readonly selectableMeshes: THREE.Mesh[] = [];
 
-  private readonly starMat: THREE.ShaderMaterial;
-  private readonly cloudMat: THREE.ShaderMaterial;
-  private readonly dustMat: THREE.ShaderMaterial;
-  private readonly discMat: THREE.ShaderMaterial;
-  private readonly mcStarMat: THREE.ShaderMaterial;
-  private readonly mcCloudMat: THREE.ShaderMaterial;
+  private readonly starUniforms: GalacticStarUniforms;
+  private readonly cloudUniforms: GasCloudUniforms;
+  private readonly dustUniforms: GasCloudUniforms;
+  private readonly mcStarUniforms: GalacticStarUniforms;
+  private readonly mcCloudUniforms: GasCloudUniforms;
+
+  private readonly starMat: TslMaterialWithUniforms<THREE.Material>;
+  private readonly cloudMat: TslMaterialWithUniforms<THREE.Material>;
+  private readonly dustMat: TslMaterialWithUniforms<THREE.Material>;
+  private readonly discMat: TslMaterialWithUniforms<THREE.Material>;
+  private readonly mcStarMat: TslMaterialWithUniforms<THREE.Material>;
+  private readonly mcCloudMat: TslMaterialWithUniforms<THREE.Material>;
 
   private discMesh: THREE.Mesh | null = null;
   private coreHaloMat!: THREE.SpriteMaterial;
@@ -734,10 +706,10 @@ export class MilkyWay3D {
   private farBeaconMat!: THREE.SpriteMaterial;
   private farBeaconSprite: THREE.Sprite | null = null;
   private readonly sgrHorizonGroup = new THREE.Group();
-  private bhDiskMat: THREE.ShaderMaterial | null = null;
-  private bhLensMat: THREE.ShaderMaterial | null = null;
+  private bhDiskMat: TslMaterialWithUniforms<THREE.Material> | null = null;
+  private bhLensMat: TslMaterialWithUniforms<THREE.Material> | null = null;
   private bhLensMesh: THREE.Mesh | null = null;
-  private romanCoreMat: THREE.ShaderMaterial | null = null;
+  private romanCoreMat: TslMaterialWithUniforms<THREE.Material> | null = null;
   private romanCoreMesh: THREE.Mesh | null = null;
   private romanCoreRequested = false;
   private romanCoreTexFade = 0;
@@ -755,11 +727,11 @@ export class MilkyWay3D {
   private brightnessVal = 0.72;
   private initialized = false;
   private pendingXrMode: boolean | null = null;
-  private mwStarPoints: THREE.Points | null = null;
-  private mwCloudPoints: THREE.Points | null = null;
-  private mwDustPoints: THREE.Points | null = null;
-  private mcStarPoints: THREE.Points | null = null;
-  private mcCloudPoints: THREE.Points | null = null;
+  private mwStarPoints: THREE.Object3D | null = null;
+  private mwCloudPoints: THREE.Object3D | null = null;
+  private mwDustPoints: THREE.Object3D | null = null;
+  private mcStarPoints: THREE.Object3D | null = null;
+  private mcCloudPoints: THREE.Object3D | null = null;
 
   constructor() {
     this.root.name = 'MilkyWay3D';
@@ -777,7 +749,7 @@ export class MilkyWay3D {
     this.diskGroup.position.set(-GALACTIC_CENTER_DIST_LY, 0, 0);
     this.galacticFrame.add(this.diskGroup);
 
-    this.starMat = createGalacticStarShader({
+    this.starUniforms = makeGalacticStarUniforms({
       nearFadeStart: 12,
       nearFadeEnd: 90,
       farFadeStart: 240_000,
@@ -786,10 +758,13 @@ export class MilkyWay3D {
       maxPx: 4.8,
       brightnessScale: 1.15,
     });
-    this.cloudMat = createGasCloudShader(false);
-    this.dustMat = createGasCloudShader(true);
+    this.starMat = attachUniforms(new THREE.Material(), this.starUniforms) as TslMaterialWithUniforms<THREE.Material>;
+    this.cloudUniforms = makeGasCloudUniforms(false);
+    this.cloudMat = attachUniforms(new THREE.Material(), this.cloudUniforms) as TslMaterialWithUniforms<THREE.Material>;
+    this.dustUniforms = makeGasCloudUniforms(true);
+    this.dustMat = attachUniforms(new THREE.Material(), this.dustUniforms) as TslMaterialWithUniforms<THREE.Material>;
     this.discMat = createGaiaDiscMaterial();
-    this.mcStarMat = createGalacticStarShader({
+    this.mcStarUniforms = makeGalacticStarUniforms({
       nearFadeStart: 40,
       nearFadeEnd: 350,
       farFadeStart: 95_000,
@@ -798,7 +773,9 @@ export class MilkyWay3D {
       maxPx: 2.6,
       brightnessScale: 1.65,
     });
-    this.mcCloudMat = createGasCloudShader(false);
+    this.mcStarMat = attachUniforms(new THREE.Material(), this.mcStarUniforms) as TslMaterialWithUniforms<THREE.Material>;
+    this.mcCloudUniforms = makeGasCloudUniforms(false);
+    this.mcCloudMat = attachUniforms(new THREE.Material(), this.mcCloudUniforms) as TslMaterialWithUniforms<THREE.Material>;
     this.mcCloudMat.uniforms.uBrightness.value = 0.72 * 1.95;
   }
 
@@ -900,146 +877,124 @@ export class MilkyWay3D {
     );
     bhSphere.renderOrder = 5;
 
-    this.bhDiskMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec2 vLocal;
-        varying vec3 vWorldPos;
-        varying vec3 vTangWorld;
-        void main() {
-          vLocal = position.xy;
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          vec3 localTan = normalize(vec3(-position.y, position.x, 0.0001));
-          vTangWorld = normalize(mat3(modelMatrix) * localTan);
-          gl_Position = projectionMatrix * viewMatrix * wp;
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uTime;
-        varying vec2 vLocal;
-        varying vec3 vWorldPos;
-        varying vec3 vTangWorld;
-        void main() {
-          #include <logdepthbuf_fragment>
-          float r = length(vLocal);
-          if (r < 31.0 || r > 120.0) discard;
-          float ang = atan(vLocal.y, vLocal.x);
-          float kepler = ang + 14.0 / sqrt(r) - uTime * 1.15;
-          float spiral = 0.52 + 0.48 * sin(kepler * 4.0 + sin(r * 0.16 - uTime * 0.8));
-          float rings = 0.65 + 0.35 * sin(r * 0.45 - uTime * 2.2);
-          float photonRing = exp(-pow((r - 36.0) / 4.2, 2.0)) * 2.4;
-          float radial = smoothstep(31.0, 38.0, r) * (1.0 - smoothstep(44.0, 120.0, r));
-
-          vec3 toCam = normalize(cameraPosition - vWorldPos);
-          float approach = dot(normalize(vTangWorld), toCam);
-          float doppler = pow(clamp(1.0 + approach * 0.65, 0.24, 1.85), 2.15);
-
-          vec3 recCol = vec3(0.95, 0.20, 0.03);
-          vec3 midCol = vec3(1.0, 0.58, 0.16);
-          vec3 appCol = vec3(0.72, 0.90, 1.0);
-          float dopMix = clamp(approach * 0.5 + 0.5, 0.0, 1.0);
-          vec3 hotCol = dopMix < 0.5
-            ? mix(recCol, midCol, dopMix * 2.0)
-            : mix(midCol, appCol, (dopMix - 0.5) * 2.0);
-          hotCol = mix(hotCol, vec3(0.95, 0.98, 1.0), clamp(photonRing * 0.38, 0.0, 0.78));
-          float lum = (radial * (0.48 + 0.85 * spiral * rings) + photonRing) * doppler;
-          float alpha = clamp(lum * 0.90, 0.0, 0.96);
-          if (alpha < 0.008) discard;
-          gl_FragColor = vec4(hotCol * lum * 1.45, alpha);
-        }
-      `,
+    const bhDiskTimeU = uniform(0);
+    const bhDiskBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
       toneMapped: false,
     });
+    const bhDiskOut = Fn(() => {
+      const loc = positionLocal.xy;
+      const r = length(loc);
+      If(r.lessThan(31.0).or(r.greaterThan(120.0)), () => {
+        Discard();
+      });
+      const ang = atan(loc.y, loc.x);
+      const kepler = ang.add(float(14.0).div(sqrt(r))).sub(bhDiskTimeU.mul(1.15));
+      const spiral = float(0.52).add(sin(kepler.mul(4.0).add(sin(r.mul(0.16).sub(bhDiskTimeU.mul(0.8))))).mul(0.48));
+      const rings = float(0.65).add(sin(r.mul(0.45).sub(bhDiskTimeU.mul(2.2))).mul(0.35));
+      const pr = r.sub(36.0).div(4.2);
+      const photonRing = exp(pr.mul(pr).negate()).mul(2.4);
+      const radial = smoothstep(31.0, 38.0, r).mul(float(1.0).sub(smoothstep(44.0, 120.0, r)));
+
+      const localTan = normalize(vec3(loc.y.negate(), loc.x, 0.0001));
+      const tangWorld = normalize(modelWorldMatrix.mul(vec4(localTan, 0.0)).xyz);
+      const toCam = normalize(cameraPosition.sub(positionWorld));
+      const approach = dot(tangWorld, toCam);
+      const doppler = pow(clamp(float(1.0).add(approach.mul(0.65)), 0.24, 1.85), 2.15);
+
+      const recCol = vec3(0.95, 0.20, 0.03);
+      const midCol = vec3(1.0, 0.58, 0.16);
+      const appCol = vec3(0.72, 0.90, 1.0);
+      const dopMix = clamp(approach.mul(0.5).add(0.5), 0.0, 1.0);
+      const baseHot = mix(
+        mix(recCol, midCol, clamp(dopMix.mul(2.0), 0.0, 1.0)),
+        appCol,
+        clamp(dopMix.sub(0.5).mul(2.0), 0.0, 1.0)
+      );
+      const hotCol = mix(baseHot, vec3(0.95, 0.98, 1.0), clamp(photonRing.mul(0.38), 0.0, 0.78));
+      const lum = radial.mul(float(0.48).add(spiral.mul(rings).mul(0.85))).add(photonRing).mul(doppler);
+      const alpha = clamp(lum.mul(0.90), 0.0, 0.96);
+      If(alpha.lessThan(0.008), () => {
+        Discard();
+      });
+      return vec4(hotCol.mul(lum).mul(1.45), alpha);
+    })();
+    bhDiskBaseMat.colorNode = bhDiskOut.rgb;
+    bhDiskBaseMat.opacityNode = bhDiskOut.a;
+    this.bhDiskMat = attachUniforms(bhDiskBaseMat, { uTime: bhDiskTimeU });
     const bhDisk = new THREE.Mesh(new THREE.PlaneGeometry(240, 240), this.bhDiskMat);
     bhDisk.rotation.x = Math.PI * 0.38;
     bhDisk.rotation.z = 0.25;
     bhDisk.renderOrder = 6;
 
-    this.bhLensMat = new THREE.ShaderMaterial({
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: /* glsl */ `
-        #include <common>
-        #include <logdepthbuf_pars_vertex>
-        varying vec2 vLocal;
-        void main() {
-          vLocal = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          #include <logdepthbuf_vertex>
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        #include <logdepthbuf_pars_fragment>
-        uniform float uTime;
-        varying vec2 vLocal;
-        void main() {
-          #include <logdepthbuf_fragment>
-          float r = length(vLocal);
-          if (r < 27.0 || r > 86.0) discard;
-          float einstein = exp(-pow((r - 33.5) / 3.4, 2.0));
-          float upperArch = exp(-pow((r - 39.5) / 6.5, 2.0)) * smoothstep(0.15, 0.85, abs(vLocal.y / max(r, 1.0)));
-          float halo = exp(-pow((r - 40.0) / 11.0, 2.0)) * 0.36;
-          float ang = atan(vLocal.y, vLocal.x);
-          float shimmer = 0.85 + 0.15 * sin(ang * 5.0 - uTime * 1.8);
-          float dopBias = clamp(0.88 - 0.32 * (vLocal.x / max(r, 1.0)), 0.45, 1.25);
-          vec3 col = mix(vec3(1.0, 0.44, 0.10), vec3(0.92, 0.95, 1.0), clamp(einstein + upperArch * 0.4, 0.0, 1.0));
-          float alpha = clamp((einstein * 0.95 + upperArch * 0.68 + halo) * shimmer * dopBias, 0.0, 0.94);
-          if (alpha < 0.008) discard;
-          gl_FragColor = vec4(col * (1.25 + einstein * 1.15), alpha);
-        }
-      `,
+    const bhLensTimeU = uniform(0);
+    const bhLensBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
       toneMapped: false,
     });
+    const bhLensOut = Fn(() => {
+      const loc = positionLocal.xy;
+      const r = length(loc);
+      If(r.lessThan(27.0).or(r.greaterThan(86.0)), () => {
+        Discard();
+      });
+      const eD = r.sub(33.5).div(3.4);
+      const einstein = exp(eD.mul(eD).negate());
+      const aD = r.sub(39.5).div(6.5);
+      const upperArch = exp(aD.mul(aD).negate()).mul(smoothstep(0.15, 0.85, abs(loc.y.div(max(r, float(1.0))))));
+      const hD = r.sub(40.0).div(11.0);
+      const halo = exp(hD.mul(hD).negate()).mul(0.36);
+      const ang = atan(loc.y, loc.x);
+      const shimmer = float(0.85).add(sin(ang.mul(5.0).sub(bhLensTimeU.mul(1.8))).mul(0.15));
+      const dopBias = clamp(float(0.88).sub(loc.x.div(max(r, float(1.0))).mul(0.32)), 0.45, 1.25);
+      const col = mix(vec3(1.0, 0.44, 0.10), vec3(0.92, 0.95, 1.0), clamp(einstein.add(upperArch.mul(0.4)), 0.0, 1.0));
+      const alpha = clamp(einstein.mul(0.95).add(upperArch.mul(0.68)).add(halo).mul(shimmer).mul(dopBias), 0.0, 0.94);
+      If(alpha.lessThan(0.008), () => {
+        Discard();
+      });
+      return vec4(col.mul(float(1.25).add(einstein.mul(1.15))), alpha);
+    })();
+    bhLensBaseMat.colorNode = bhLensOut.rgb;
+    bhLensBaseMat.opacityNode = bhLensOut.a;
+    this.bhLensMat = attachUniforms(bhLensBaseMat, { uTime: bhLensTimeU });
     this.bhLensMesh = new THREE.Mesh(new THREE.PlaneGeometry(176, 176), this.bhLensMat);
     this.bhLensMesh.renderOrder = 6;
 
-    this.romanCoreMat = new THREE.ShaderMaterial({
-      uniforms: {
-        uMap: { value: null },
-        uHasTex: { value: 0.0 },
-        uOpacity: { value: 0.0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform sampler2D uMap;
-        uniform float uHasTex;
-        uniform float uOpacity;
-        varying vec2 vUv;
-        void main() {
-          if (uHasTex < 0.5 || uOpacity < 0.005) discard;
-          vec2 d = vUv - 0.5;
-          float r = length(d) * 2.0;
-          float mask = 1.0 - smoothstep(0.45, 0.98, r);
-          if (mask < 0.005) discard;
-          vec3 texCol = texture2D(uMap, vUv).rgb;
-          float coreDip = smoothstep(0.06, 0.28, r);
-          gl_FragColor = vec4(texCol * mask * (0.35 + 0.65 * coreDip), mask * uOpacity);
-        }
-      `,
+    const romanMapNode = createSwappableTextureNode();
+    const romanHasTexU = uniform(0.0);
+    const romanOpacityU = uniform(0.0);
+    const romanCoreBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
+    });
+    const romanCoreOut = Fn(() => {
+      If(romanHasTexU.lessThan(0.5).or(romanOpacityU.lessThan(0.005)), () => {
+        Discard();
+      });
+      const vUv = uv();
+      const r = length(vUv.sub(vec2(0.5))).mul(2.0);
+      const mask = float(1.0).sub(smoothstep(0.45, 0.98, r));
+      If(mask.lessThan(0.005), () => {
+        Discard();
+      });
+      const texCol = romanMapNode.sample(vUv).rgb;
+      const coreDip = smoothstep(0.06, 0.28, r);
+      return vec4(texCol.mul(mask).mul(float(0.35).add(coreDip.mul(0.65))), mask.mul(romanOpacityU));
+    })();
+    romanCoreBaseMat.colorNode = romanCoreOut.rgb;
+    romanCoreBaseMat.opacityNode = romanCoreOut.a;
+    this.romanCoreMat = attachUniforms(romanCoreBaseMat, {
+      uMap: romanMapNode,
+      uHasTex: romanHasTexU,
+      uOpacity: romanOpacityU,
     });
     this.romanCoreMesh = new THREE.Mesh(new THREE.PlaneGeometry(360, 240), this.romanCoreMat);
     this.romanCoreMesh.renderOrder = 3;
@@ -1137,7 +1092,7 @@ export class MilkyWay3D {
     };
   }
 
-  private buildGalacticStars(rnd: () => number): THREE.Points {
+  private buildGalacticStars(rnd: () => number): THREE.Object3D {
     const TARGET_STARS = 95_000;
     const positions = new Float32Array(TARGET_STARS * 3);
     const colors = new Float32Array(TARGET_STARS * 3);
@@ -1223,7 +1178,7 @@ export class MilkyWay3D {
       // Sol-neighborhood density compensation: real 18,184 HYG stars dominate cleanly around Sol
       const dSol = Math.hypot(x - GALACTIC_CENTER_DIST_LY, y, z);
       if (dSol < 950) {
-        const keepProb = smoothstep(220, 950, dSol);
+        const keepProb = jsSmoothstep(220, 950, dSol);
         if (rnd() > keepProb) continue;
       }
 
@@ -1257,20 +1212,14 @@ export class MilkyWay3D {
       idx++;
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
-    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
-
-    const pts = new THREE.Points(geo, this.starMat);
+    const pts = createGalacticStarCloud(positions, colors, sizes, alphas, this.starUniforms);
     pts.frustumCulled = false;
     return pts;
   }
 
   private buildGasAndDustClouds(rnd: () => number): {
-    cloudPoints: THREE.Points;
-    dustPoints: THREE.Points;
+    cloudPoints: THREE.Object3D;
+    dustPoints: THREE.Object3D;
   } {
     const CLOUD_COUNT = 5_400;
     const DUST_COUNT = 2_400;
@@ -1419,15 +1368,9 @@ export class MilkyWay3D {
       dAlpha[i] = 0.16 + rnd() * 0.18;
     }
 
-    const dustGeo = new THREE.BufferGeometry();
-    dustGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3));
-    dustGeo.setAttribute('aColor', new THREE.BufferAttribute(dCol, 3));
-    dustGeo.setAttribute('aSize', new THREE.BufferAttribute(dSize, 1));
-    dustGeo.setAttribute('aAlpha', new THREE.BufferAttribute(dAlpha, 1));
-
-    const cloudPoints = new THREE.Points(cloudGeo, this.cloudMat);
+    const cloudPoints = createGasCloud(cPos, cCol, cSize, cAlpha, false, this.cloudUniforms);
     cloudPoints.frustumCulled = false;
-    const dustPoints = new THREE.Points(dustGeo, this.dustMat);
+    const dustPoints = createGasCloud(dPos, dCol, dSize, dAlpha, true, this.dustUniforms);
     dustPoints.frustumCulled = false;
     return { cloudPoints, dustPoints };
   }
@@ -1644,22 +1587,12 @@ export class MilkyWay3D {
       ci++;
     }
 
-    const sGeo = new THREE.BufferGeometry();
-    sGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
-    sGeo.setAttribute('aColor', new THREE.BufferAttribute(sCol, 3));
-    sGeo.setAttribute('aSize', new THREE.BufferAttribute(sSize, 1));
-    sGeo.setAttribute('aAlpha', new THREE.BufferAttribute(sAlpha, 1));
-    const mcStars = new THREE.Points(sGeo, this.mcStarMat);
+    const mcStars = createGalacticStarCloud(sPos, sCol, sSize, sAlpha, this.mcStarUniforms);
     mcStars.frustumCulled = false;
     mcStars.renderOrder = 2;
     this.mcStarPoints = mcStars;
 
-    const cGeo = new THREE.BufferGeometry();
-    cGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
-    cGeo.setAttribute('aColor', new THREE.BufferAttribute(cCol, 3));
-    cGeo.setAttribute('aSize', new THREE.BufferAttribute(cSize, 1));
-    cGeo.setAttribute('aAlpha', new THREE.BufferAttribute(cAlpha, 1));
-    const mcClouds = new THREE.Points(cGeo, this.mcCloudMat);
+    const mcClouds = createGasCloud(cPos, cCol, cSize, cAlpha, false, this.mcCloudUniforms);
     mcClouds.frustumCulled = false;
     mcClouds.renderOrder = 1;
     this.mcCloudPoints = mcClouds;
@@ -1793,27 +1726,27 @@ export class MilkyWay3D {
     if (this.mcStarPoints) this.mcStarPoints.visible = distGc < 280_000;
     if (this.mcCloudPoints) this.mcCloudPoints.visible = distGc < 2_500_000;
 
-    const coreApproachFade = smoothstep(900, 8_500, distGc);
+    const coreApproachFade = jsSmoothstep(900, 8_500, distGc);
 
     // Seamless cross-fade: invisible near Sol & edge-on, luminous spiral as the camera rises above the disk
     const farMetric = Math.max(Math.abs(camGalY) * 1.45, distSol * 0.78);
-    const elevFactor = 0.22 + 0.78 * smoothstep(0.08, 0.34, Math.abs(camGalY) / Math.max(1, distGc));
-    const discOp = smoothstep(3_000, 16_000, farMetric) * elevFactor * (0.25 + 0.75 * coreApproachFade);
+    const elevFactor = 0.22 + 0.78 * jsSmoothstep(0.08, 0.34, Math.abs(camGalY) / Math.max(1, distGc));
+    const discOp = jsSmoothstep(3_000, 16_000, farMetric) * elevFactor * (0.25 + 0.75 * coreApproachFade);
     this.discMat.uniforms.uDiscOpacity.value = discOp;
     if (this.discMesh) this.discMesh.visible = discOp > 0.005 && distGc < 12_000_000;
 
     // Thin out overview sparkles smoothly once outside disk (42k -> 108k Lj) so arms shimmer softly without fireworks
-    this.starMat.uniforms.uOverviewThin.value = smoothstep(42_000, 108_000, distGc);
+    this.starMat.uniforms.uOverviewThin.value = jsSmoothstep(42_000, 108_000, distGc);
 
     // Subtle puff size taper at ultra-far extragalactic views
-    const shrink = 1.0 - 0.25 * smoothstep(80_000, 220_000, distGc);
+    const shrink = 1.0 - 0.25 * jsSmoothstep(80_000, 220_000, distGc);
     this.cloudMat.uniforms.uFarShrink.value = shrink;
     this.cloudMat.uniforms.uBrightness.value = this.brightnessVal * (0.12 + 0.88 * coreApproachFade);
     this.dustMat.uniforms.uFarShrink.value = shrink;
 
     // Magellanic Cloud photo cross-fade: real photo from medium/far distances, 3D stars up close
     const dLmc = cameraWorldPos.distanceTo(this.lmcPos);
-    const lmcPhotoFade = smoothstep(14_000, 32_000, dLmc);
+    const lmcPhotoFade = jsSmoothstep(14_000, 32_000, dLmc);
     this.lmcPhotoGroup.visible = lmcPhotoFade > 0.01 && distGc < 2_500_000;
     if (this.lmcPhotoGroup.visible) {
       for (const m of this.lmcPhotoMats) {
@@ -1823,7 +1756,7 @@ export class MilkyWay3D {
     }
 
     const dSmc = cameraWorldPos.distanceTo(this.smcPos);
-    const smcPhotoFade = smoothstep(9_000, 22_000, dSmc);
+    const smcPhotoFade = jsSmoothstep(9_000, 22_000, dSmc);
     this.smcPhotoGroup.visible = smcPhotoFade > 0.01 && distGc < 2_500_000;
     if (this.smcPhotoGroup.visible) {
       for (const m of this.smcPhotoMats) {
@@ -1868,14 +1801,14 @@ export class MilkyWay3D {
         }
         this.romanCoreMesh.lookAt(cameraWorldPos);
         this.romanCoreMat.uniforms.uOpacity.value =
-          (1.0 - smoothstep(1_800, 4_600, distGc)) * 0.42 * this.romanCoreTexFade;
+          (1.0 - jsSmoothstep(1_800, 4_600, distGc)) * 0.42 * this.romanCoreTexFade;
       }
     }
 
     // Warm far-field beacon so the Milky Way stands out across the 65M Lj cosmic map (fades cleanly before Cosmic Web scale)
     const farGlow =
-      smoothstep(1_200_000, 15_000_000, distGc) *
-      (1.0 - smoothstep(150_000_000, 550_000_000, distGc));
+      jsSmoothstep(1_200_000, 15_000_000, distGc) *
+      (1.0 - jsSmoothstep(150_000_000, 550_000_000, distGc));
     if (this.farBeaconSprite) {
       this.farBeaconSprite.visible = farGlow > 0.01;
       if (this.farBeaconSprite.visible) {

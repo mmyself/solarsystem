@@ -1,4 +1,33 @@
 import * as THREE from 'three';
+import { SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  cameraProjectionMatrix,
+  clamp,
+  dot,
+  exp,
+  float,
+  fract,
+  instancedBufferAttribute,
+  length,
+  max,
+  mix,
+  modelViewMatrix,
+  sin,
+  smoothstep,
+  uniform,
+  uv,
+  vec2,
+  vec4,
+} from 'three/tsl';
+import {
+  attachUniforms,
+  createInstancedSpriteCloud,
+  createPixelScaledSpriteScale,
+  type TslMaterialWithUniforms,
+} from '../shaders/tslHelpers.ts';
 import { textureCache } from '../core/textureCache.ts';
 import {
   type GalaxyDefinition,
@@ -53,75 +82,73 @@ function createBeaconTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createExtragalacticHaloStarShader(): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uViewportHeight: { value: 1080 },
-      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
-      uBrightness: { value: 0.72 },
-      uSizeScale: { value: 1.0 },
-      uTime: { value: 0.0 },
-    },
-    vertexShader: /* glsl */ `
-      #include <common>
-      #include <logdepthbuf_pars_vertex>
-      attribute vec3 aColor;
-      attribute float aSize;
-      attribute float aAlpha;
-      attribute float aGalWidth;
-      uniform float uViewportHeight;
-      uniform float uPixelRatio;
-      uniform float uSizeScale;
-      varying vec3 vColor;
-      varying float vAlpha;
-      varying float vPhase;
+function createExtragalacticHaloStarCloud(
+  positions: Float32Array,
+  colors: Float32Array,
+  sizes: Float32Array,
+  alphas: Float32Array,
+  galWidths: Float32Array,
+  sharedUniforms: {
+    uViewportHeight: any;
+    uPixelRatio: any;
+    uBrightness: any;
+    uSizeScale: any;
+    uTime: any;
+  }
+): { cloud: THREE.Sprite; material: TslMaterialWithUniforms<THREE.Material> } {
+  const count = alphas.length;
+  const aPos = instancedBufferAttribute(new THREE.InstancedBufferAttribute(positions, 3), 'vec3') as any;
+  const aColor = instancedBufferAttribute(new THREE.InstancedBufferAttribute(colors, 3), 'vec3') as any;
+  const aSize = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sizes, 1), 'float') as any;
+  const aAlpha = instancedBufferAttribute(new THREE.InstancedBufferAttribute(alphas, 1), 'float') as any;
+  const aGalWidth = instancedBufferAttribute(new THREE.InstancedBufferAttribute(galWidths, 1), 'float') as any;
 
-      void main() {
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        float dist = max(-mvPos.z, 1.0);
-        float px = aSize * projectionMatrix[1][1] * uViewportHeight * 0.5 / dist;
-        gl_PointSize = clamp(px * uSizeScale * uPixelRatio, 0.9 * uPixelRatio, 2.5 * uPixelRatio);
+  const { uViewportHeight, uPixelRatio, uBrightness, uSizeScale, uTime } = sharedUniforms;
 
-        float distRatio = dist / max(aGalWidth, 1.0);
-        float farFade = 1.0 - smoothstep(2.2, 4.8, distRatio);
-        vColor = aColor;
-        vAlpha = aAlpha * farFade;
-        vPhase = fract(sin(dot(position.xz, vec2(0.00013, 0.00029))) * 43758.5453);
-        gl_Position = projectionMatrix * mvPos;
-        #include <logdepthbuf_vertex>
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      #include <logdepthbuf_pars_fragment>
-      uniform float uBrightness;
-      uniform float uTime;
-      varying vec3 vColor;
-      varying float vAlpha;
-      varying float vPhase;
+  const mvPos = modelViewMatrix.mul(vec4(aPos, 1.0));
+  const dist = max(mvPos.z.negate(), float(1.0));
+  const projY = (cameraProjectionMatrix as any).element(1).element(1);
+  const px = aSize.mul(projY).mul(uViewportHeight).mul(0.5).div(dist);
+  const ptSize = clamp(px.mul(uSizeScale).mul(uPixelRatio), uPixelRatio.mul(0.9), uPixelRatio.mul(2.5));
+  const distRatio = dist.div(max(aGalWidth, float(1.0)));
+  const farFade = float(1.0).sub(smoothstep(2.2, 4.8, distRatio));
+  const phase = fract(sin(dot(aPos.xz, vec2(0.00013, 0.00029))).mul(43758.5453));
 
-      void main() {
-        #include <logdepthbuf_fragment>
-        vec2 c = gl_PointCoord - vec2(0.5);
-        float r = length(c) * 2.0;
-        if (r > 1.0) discard;
-
-        float twinkle = 0.94 + 0.06 * sin(uTime * (0.7 + vPhase * 1.1) + vPhase * 6.2831);
-        float core = exp(-r * r * 5.8);
-        float halo = exp(-r * r * 2.4) * 0.28;
-        float glow = (core + halo) * (1.0 - smoothstep(0.12, 1.0, r));
-        float alpha = clamp(glow * vAlpha * mix(0.45, 1.05, clamp(uBrightness, 0.0, 1.4)) * twinkle, 0.0, 1.0);
-        if (alpha < 0.003) discard;
-        gl_FragColor = vec4(vColor * alpha, alpha);
-      }
-    `,
+  const baseMat = new SpriteNodeMaterial({
+    sizeAttenuation: false,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
     toneMapped: false,
   });
+  baseMat.positionNode = aPos;
+  baseMat.scaleNode = createPixelScaledSpriteScale(ptSize);
+
+  const outNode = Fn(() => {
+    const r = length(uv().sub(vec2(0.5)).mul(2.0));
+    If(r.greaterThan(1.0), () => {
+      Discard();
+    });
+    const twinkle = float(0.94).add(sin(uTime.mul(float(0.7).add(phase.mul(1.1))).add(phase.mul(6.2831))).mul(0.06));
+    const core = exp(r.mul(r).mul(-5.8));
+    const halo = exp(r.mul(r).mul(-2.4)).mul(0.28);
+    const glow = core.add(halo).mul(float(1.0).sub(smoothstep(0.12, 1.0, r)));
+    const brightMix = mix(float(0.45), float(1.05), clamp(uBrightness, 0.0, 1.4));
+    const alpha = clamp(glow.mul(aAlpha).mul(farFade).mul(brightMix).mul(twinkle), 0.0, 1.0);
+    If(alpha.lessThan(0.003), () => {
+      Discard();
+    });
+    return vec4(aColor.mul(alpha), alpha);
+  })();
+  baseMat.colorNode = outNode.rgb;
+  baseMat.opacityNode = outNode.a;
+
+  const material = attachUniforms(baseMat, sharedUniforms);
+  const cloud = createInstancedSpriteCloud(count, baseMat);
+  return { cloud, material };
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
+function jsSmoothstep(edge0: number, edge1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
   return t * t * (3 - 2 * t);
 }
@@ -133,8 +160,15 @@ export class ExtragalacticScene {
   public readonly galaxyById = new Map<string, NeighborGalaxyHandle>();
   public readonly selectableMeshes: THREE.Mesh[] = [];
 
-  private readonly haloStarMat = createExtragalacticHaloStarShader();
-  private haloStarPoints: THREE.Points | null = null;
+  private readonly haloUniforms = {
+    uViewportHeight: uniform(1080),
+    uPixelRatio: uniform(Math.min(window.devicePixelRatio || 1, 2)),
+    uBrightness: uniform(0.72),
+    uSizeScale: uniform(1.0),
+    uTime: uniform(0.0),
+  };
+  private readonly haloStarMat = attachUniforms(new THREE.Material(), this.haloUniforms) as TslMaterialWithUniforms<THREE.Material>;
+  private haloStarPoints: THREE.Object3D | null = null;
   private brightnessVal = 0.72;
   private visible = true;
   private gridVisible = true;
@@ -364,13 +398,14 @@ export class ExtragalacticScene {
       }
     });
 
-    const starGeo = new THREE.BufferGeometry();
-    starGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
-    starGeo.setAttribute('aColor', new THREE.BufferAttribute(sCol, 3));
-    starGeo.setAttribute('aSize', new THREE.BufferAttribute(sSize, 1));
-    starGeo.setAttribute('aAlpha', new THREE.BufferAttribute(sAlpha, 1));
-    starGeo.setAttribute('aGalWidth', new THREE.BufferAttribute(sGalW, 1));
-    const haloStars = new THREE.Points(starGeo, this.haloStarMat);
+    const { cloud: haloStars } = createExtragalacticHaloStarCloud(
+      sPos,
+      sCol,
+      sSize,
+      sAlpha,
+      sGalW,
+      this.haloUniforms
+    );
     haloStars.frustumCulled = false;
     haloStars.renderOrder = 5;
     this.haloStarPoints = haloStars;
@@ -498,7 +533,7 @@ export class ExtragalacticScene {
       this.gridVisible && distOrigin > 3_500_000 && distOrigin < 450_000_000;
 
     const brightBoost = 0.45 + 0.55 * Math.min(1.4, this.brightnessVal);
-    const macroBeaconFade = 1.0 - smoothstep(150_000_000, 550_000_000, distOrigin);
+    const macroBeaconFade = 1.0 - jsSmoothstep(150_000_000, 550_000_000, distOrigin);
     for (const h of this.galaxyHandles) {
       const dist = cameraWorldPos.distanceTo(h.posLy);
       const showPhotos = dist < 18.0 * h.visualWidth;
@@ -553,7 +588,7 @@ export class ExtragalacticScene {
 
       if (!h.beaconSprite || !h.beaconMat) continue;
       const farGlow =
-        smoothstep(h.visualWidth * 3.5, h.visualWidth * 10.0, dist) * macroBeaconFade;
+        jsSmoothstep(h.visualWidth * 3.5, h.visualWidth * 10.0, dist) * macroBeaconFade;
       h.beaconSprite.visible = farGlow > 0.01;
       if (h.beaconSprite.visible) {
         h.beaconMat.opacity = farGlow * 0.68 * brightBoost;

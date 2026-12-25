@@ -713,10 +713,29 @@ export class InterstellarScene {
           }
 
           if (sampleCtx && tex.image) {
-            const cloud = this.buildPhotoVolumeCloud(neb, visualSize, tex.image as CanvasImageSource, sampleCanvas, sampleCtx);
-            if (cloud) {
-              solAlignedGroup.add(cloud.points);
-              handle.volumeMat = cloud.material;
+            const imgEl = tex.image;
+            const canDraw =
+              imgEl instanceof HTMLImageElement ||
+              imgEl instanceof HTMLCanvasElement ||
+              (typeof ImageBitmap !== 'undefined' && imgEl instanceof ImageBitmap);
+            if (canDraw) {
+              const cloud = this.buildPhotoVolumeCloud(neb, visualSize, imgEl, sampleCanvas, sampleCtx);
+              if (cloud) {
+                solAlignedGroup.add(cloud.points);
+                handle.volumeMat = cloud.material;
+              }
+            } else if (neb.photoMap) {
+              const sampleImg = new Image();
+              sampleImg.crossOrigin = 'anonymous';
+              sampleImg.onload = () => {
+                const cloud = this.buildPhotoVolumeCloud(neb, visualSize, sampleImg, sampleCanvas, sampleCtx);
+                if (cloud) {
+                  solAlignedGroup.add(cloud.points);
+                  handle.volumeMat = cloud.material;
+                }
+                sampleImg.src = '';
+              };
+              sampleImg.src = neb.photoMap;
             }
           }
         });

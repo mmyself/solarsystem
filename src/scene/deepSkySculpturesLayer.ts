@@ -1,4 +1,41 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  atan,
+  clamp,
+  cos,
+  dot,
+  exp,
+  float,
+  instancedBufferAttribute,
+  length,
+  max,
+  mix,
+  modelViewMatrix,
+  normalView,
+  normalize,
+  positionLocal,
+  positionView,
+  pow,
+  sin,
+  smoothstep,
+  sqrt,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import {
+  attachUniforms,
+  createInstancedSpriteCloud,
+  createPixelScaledSpriteScale,
+  type TslMaterialWithUniforms,
+} from '../shaders/tslHelpers.ts';
 import { type Vec3D, vec3d } from '../core/coordinates.ts';
 import { raDecToSceneDir } from '../data/nebulaeData.ts';
 import { getMagellanicCloudScenePos } from './milkyWay3D.ts';
@@ -169,8 +206,8 @@ export interface DeepSkySculptureHandle {
   beaconSprite: THREE.Sprite;
   hitMesh: THREE.Mesh;
   vrLabel?: THREE.Sprite;
-  pointMats: THREE.ShaderMaterial[];
-  animatedMats: THREE.ShaderMaterial[];
+  pointMats: TslMaterialWithUniforms<THREE.Material>[];
+  animatedMats: TslMaterialWithUniforms<THREE.Material>[];
   built: boolean;
 }
 
@@ -216,95 +253,108 @@ function createVrLabel(text: string, color: string): THREE.Sprite {
   return sprite;
 }
 
-function createClusterStarsShader(pixelRatio: number, sizeScale = 1.0): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+function createClusterStarsCloud(
+  positions: Float32Array,
+  colors: Float32Array,
+  sizes: Float32Array,
+  alphas: Float32Array,
+  pixelRatio: number,
+  sizeScale = 1.0
+): { cloud: THREE.Sprite; material: TslMaterialWithUniforms<THREE.Material> } {
+  const uViewportHeight = uniform(900);
+  const uPixelRatio = uniform(pixelRatio);
+  const uSizeScale = uniform(sizeScale);
+
+  const aPos = instancedBufferAttribute(new THREE.InstancedBufferAttribute(positions, 3), 'vec3') as any;
+  const aColor = instancedBufferAttribute(new THREE.InstancedBufferAttribute(colors, 3), 'vec3') as any;
+  const aSize = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sizes, 1), 'float') as any;
+  const aAlpha = instancedBufferAttribute(new THREE.InstancedBufferAttribute(alphas, 1), 'float') as any;
+
+  const mvPos = modelViewMatrix.mul(vec4(aPos, 1.0));
+  const camDist = max(length(mvPos.xyz), float(1.0));
+  const ptSize = clamp(aSize.mul(uSizeScale).mul(uViewportHeight).mul(0.42).mul(uPixelRatio).div(camDist), 1.8, 30.0);
+
+  const baseMat = new SpriteNodeMaterial({
+    sizeAttenuation: false,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: {
-      uViewportHeight: { value: 900 },
-      uPixelRatio: { value: pixelRatio },
-      uSizeScale: { value: sizeScale },
-    },
-    vertexShader: /* glsl */ `
-      attribute float aSize;
-      attribute float aAlpha;
-      attribute vec3 aColor;
-      uniform float uViewportHeight;
-      uniform float uPixelRatio;
-      uniform float uSizeScale;
-      varying float vAlpha;
-      varying vec3 vColor;
-
-      void main() {
-        vAlpha = aAlpha;
-        vColor = aColor;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        float camDist = max(length(mvPos.xyz), 1.0);
-        gl_PointSize = clamp((aSize * uSizeScale * uViewportHeight * 0.42 * uPixelRatio) / camDist, 1.8, 30.0);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      varying float vAlpha;
-      varying vec3 vColor;
-
-      void main() {
-        vec2 d = gl_PointCoord - vec2(0.5);
-        float r2 = dot(d, d) * 4.0;
-        if (r2 > 1.0) discard;
-        float r = sqrt(r2);
-        float core = exp(-r2 * 7.0);
-        float halo = exp(-r2 * 2.2) * 0.46;
-        float alpha = (core + halo) * vAlpha * (1.0 - smoothstep(0.65, 1.0, r));
-        vec3 col = mix(vColor, vec3(1.0), core * 0.65);
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
   });
+  baseMat.positionNode = aPos;
+  baseMat.scaleNode = createPixelScaledSpriteScale(ptSize);
+
+  const outNode = Fn(() => {
+    const d = uv().sub(vec2(0.5));
+    const r2 = dot(d, d).mul(4.0);
+    If(r2.greaterThan(1.0), () => {
+      Discard();
+    });
+    const r = sqrt(r2);
+    const core = exp(r2.mul(-7.0));
+    const halo = exp(r2.mul(-2.2)).mul(0.46);
+    const alpha = core.add(halo).mul(aAlpha).mul(float(1.0).sub(smoothstep(0.65, 1.0, r)));
+    const col = mix(aColor, vec3(1.0), core.mul(0.65));
+    return vec4(col as any, alpha as any);
+  })();
+  baseMat.colorNode = outNode.rgb;
+  baseMat.opacityNode = outNode.a;
+
+  const material = attachUniforms(baseMat, {
+    uViewportHeight,
+    uPixelRatio,
+    uSizeScale,
+  });
+  const cloud = createInstancedSpriteCloud(alphas.length, baseMat);
+  return { cloud, material };
 }
 
-function createGasPuffShader(pixelRatio: number): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+function createGasPuffCloud(
+  positions: Float32Array,
+  colors: Float32Array,
+  sizes: Float32Array,
+  alphas: Float32Array,
+  pixelRatio: number
+): { cloud: THREE.Sprite; material: TslMaterialWithUniforms<THREE.Material> } {
+  const uViewportHeight = uniform(900);
+  const uPixelRatio = uniform(pixelRatio);
+
+  const aPos = instancedBufferAttribute(new THREE.InstancedBufferAttribute(positions, 3), 'vec3') as any;
+  const aColor = instancedBufferAttribute(new THREE.InstancedBufferAttribute(colors, 3), 'vec3') as any;
+  const aSize = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sizes, 1), 'float') as any;
+  const aAlpha = instancedBufferAttribute(new THREE.InstancedBufferAttribute(alphas, 1), 'float') as any;
+
+  const mvPos = modelViewMatrix.mul(vec4(aPos, 1.0));
+  const camDist = max(length(mvPos.xyz), float(1.0));
+  const ptSize = clamp(aSize.mul(uViewportHeight).mul(0.55).mul(uPixelRatio).div(camDist), 3.0, 96.0);
+
+  const baseMat = new SpriteNodeMaterial({
+    sizeAttenuation: false,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: {
-      uViewportHeight: { value: 900 },
-      uPixelRatio: { value: pixelRatio },
-    },
-    vertexShader: /* glsl */ `
-      attribute float aSize;
-      attribute float aAlpha;
-      attribute vec3 aColor;
-      uniform float uViewportHeight;
-      uniform float uPixelRatio;
-      varying float vAlpha;
-      varying vec3 vColor;
-
-      void main() {
-        vAlpha = aAlpha;
-        vColor = aColor;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        float camDist = max(length(mvPos.xyz), 1.0);
-        gl_PointSize = clamp((aSize * uViewportHeight * 0.55 * uPixelRatio) / camDist, 3.0, 96.0);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      varying float vAlpha;
-      varying vec3 vColor;
-
-      void main() {
-        vec2 d = gl_PointCoord - vec2(0.5);
-        float r2 = dot(d, d) * 4.0;
-        if (r2 > 1.0) discard;
-        float r = sqrt(r2);
-        float cloud = exp(-r2 * 2.4) * (1.0 - smoothstep(0.52, 1.0, r));
-        gl_FragColor = vec4(vColor, cloud * vAlpha);
-      }
-    `,
   });
+  baseMat.positionNode = aPos;
+  baseMat.scaleNode = createPixelScaledSpriteScale(ptSize);
+
+  const outNode = Fn(() => {
+    const d = uv().sub(vec2(0.5));
+    const r2 = dot(d, d).mul(4.0);
+    If(r2.greaterThan(1.0), () => {
+      Discard();
+    });
+    const r = sqrt(r2);
+    const cloudAlpha = exp(r2.mul(-2.4)).mul(float(1.0).sub(smoothstep(0.52, 1.0, r)));
+    return vec4(aColor, cloudAlpha.mul(aAlpha));
+  })();
+  baseMat.colorNode = outNode.rgb;
+  baseMat.opacityNode = outNode.a;
+
+  const material = attachUniforms(baseMat, {
+    uViewportHeight,
+    uPixelRatio,
+  });
+  const cloud = createInstancedSpriteCloud(alphas.length, baseMat);
+  return { cloud, material };
 }
 
 export class DeepSkySculpturesLayer {
@@ -554,14 +604,7 @@ export class DeepSkySculpturesLayer {
       alphas[i] = 0.56 + rnd() * 0.42;
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
-
-    const starMat = createClusterStarsShader(this.getPixelRatio(), 1.0);
-    const points = new THREE.Points(geo, starMat);
+    const { cloud: points, material: starMat } = createClusterStarsCloud(pos, col, sizes, alphas, this.getPixelRatio(), 1.0);
     points.renderOrder = 13;
     handle.detailGroup.add(points);
     handle.pointMats.push(starMat);
@@ -649,50 +692,35 @@ export class DeepSkySculpturesLayer {
     }
     wingGeo.computeVertexNormals();
 
-    const wingMat = new THREE.ShaderMaterial({
+    const wingTimeU = uniform(0);
+    const wingMaxYU = uniform(R * 1.05);
+    const wingBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-        uMaxY: { value: R * 1.05 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec3 vLocal;
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          vLocal = position;
-          vNormal = normalize(normalMatrix * normal);
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          vViewDir = normalize(-mvPos.xyz);
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform float uMaxY;
-        varying vec3 vLocal;
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          float t = clamp(vLocal.y / uMaxY, 0.0, 1.0);
-          float ang = atan(vLocal.z, vLocal.x);
-          float fil = 0.65 + 0.35 * sin(ang * 7.0 + t * 10.0 - uTime * 0.5) * cos(ang * 4.0 - t * 6.0);
-          float rim = 1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewDir))), 0.0, 1.0);
-          float edgeGlow = mix(0.25, 1.0, pow(max(rim, 0.0001), 0.85));
-          float fadeEnds = smoothstep(0.02, 0.14, t) * (1.0 - smoothstep(0.68, 1.0, t));
+    });
+    const wingOut = Fn(() => {
+      const t = clamp(positionLocal.y.div(wingMaxYU), 0.0, 1.0);
+      const ang = atan(positionLocal.z, positionLocal.x);
+      const fil = float(0.65).add(
+        sin(ang.mul(7.0).add(t.mul(10.0)).sub(wingTimeU.mul(0.5))).mul(cos(ang.mul(4.0).sub(t.mul(6.0)))).mul(0.35)
+      );
+      const rim = float(1.0).sub(clamp(abs(dot(normalize(normalView), normalize(positionView.negate()))), 0.0, 1.0));
+      const edgeGlow = mix(float(0.25), float(1.0), pow(max(rim, float(0.0001)), 0.85));
+      const fadeEnds = smoothstep(0.02, 0.14, t).mul(float(1.0).sub(smoothstep(0.68, 1.0, t)));
 
-          vec3 cCyan = vec3(0.24, 0.88, 1.0);
-          vec3 cMagenta = vec3(1.0, 0.28, 0.62);
-          vec3 cAmber = vec3(1.0, 0.62, 0.24);
-          vec3 col = mix(cCyan, cMagenta, smoothstep(0.08, 0.58, t));
-          col = mix(col, cAmber, smoothstep(0.55, 0.94, t));
-
-          gl_FragColor = vec4(col, fadeEnds * edgeGlow * fil * 0.42);
-        }
-      `,
+      const cCyan = vec3(0.24, 0.88, 1.0);
+      const cMagenta = vec3(1.0, 0.28, 0.62);
+      const cAmber = vec3(1.0, 0.62, 0.24);
+      const col = mix(mix(cCyan, cMagenta, smoothstep(0.08, 0.58, t)), cAmber, smoothstep(0.55, 0.94, t));
+      return vec4(col, fadeEnds.mul(edgeGlow).mul(fil).mul(0.42));
+    })();
+    wingBaseMat.colorNode = wingOut.rgb;
+    wingBaseMat.opacityNode = wingOut.a;
+    const wingMat = attachUniforms(wingBaseMat, {
+      uTime: wingTimeU,
+      uMaxY: wingMaxYU,
     });
     handle.animatedMats.push(wingMat);
 
@@ -739,14 +767,7 @@ export class DeepSkySculpturesLayer {
       pAlpha[i] = 0.075 + (1 - t) * 0.075;
     }
 
-    const pGeo = new THREE.BufferGeometry();
-    pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
-    pGeo.setAttribute('aColor', new THREE.BufferAttribute(pCol, 3));
-    pGeo.setAttribute('aSize', new THREE.BufferAttribute(pSize, 1));
-    pGeo.setAttribute('aAlpha', new THREE.BufferAttribute(pAlpha, 1));
-
-    const puffMat = createGasPuffShader(this.getPixelRatio());
-    const puffs = new THREE.Points(pGeo, puffMat);
+    const { cloud: puffs, material: puffMat } = createGasPuffCloud(pPos, pCol, pSize, pAlpha, this.getPixelRatio());
     puffs.renderOrder = 13;
     tilt.add(puffs);
     handle.pointMats.push(puffMat);
@@ -781,13 +802,7 @@ export class DeepSkySculpturesLayer {
       sAlpha[i] = 0.52 + rnd() * 0.36;
     }
 
-    const sGeo = new THREE.BufferGeometry();
-    sGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
-    sGeo.setAttribute('aColor', new THREE.BufferAttribute(sCol, 3));
-    sGeo.setAttribute('aSize', new THREE.BufferAttribute(sSize, 1));
-    sGeo.setAttribute('aAlpha', new THREE.BufferAttribute(sAlpha, 1));
-    const r136Mat = createClusterStarsShader(this.getPixelRatio(), 1.0);
-    const r136Points = new THREE.Points(sGeo, r136Mat);
+    const { cloud: r136Points, material: r136Mat } = createClusterStarsCloud(sPos, sCol, sSize, sAlpha, this.getPixelRatio(), 1.0);
     r136Points.renderOrder = 15;
     group.add(r136Points);
     handle.pointMats.push(r136Mat);
@@ -805,34 +820,23 @@ export class DeepSkySculpturesLayer {
     group.add(coreGlow);
 
     // Hollow [O III] turquoise superbubble cavity around R136
-    const bubbleMat = new THREE.ShaderMaterial({
+    const bubbleTimeU = uniform(0);
+    const bubbleBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: /* glsl */ `
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          vNormal = normalize(normalMatrix * normal);
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          vViewDir = normalize(-mvPos.xyz);
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          float rim = 1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewDir))), 0.0, 1.0);
-          float pulse = 0.84 + 0.16 * sin(uTime * 0.7 + vNormal.x * 5.0);
-          float alpha = pow(max(rim, 0.0001), 1.85) * 0.28 * pulse;
-          gl_FragColor = vec4(0.24, 0.88, 0.94, alpha);
-        }
-      `,
     });
+    const bubbleOut = Fn(() => {
+      const n = normalize(normalView);
+      const rim = float(1.0).sub(clamp(abs(dot(n, normalize(positionView.negate()))), 0.0, 1.0));
+      const pulse = float(0.84).add(sin(bubbleTimeU.mul(0.7).add(n.x.mul(5.0))).mul(0.16));
+      const alpha = pow(max(rim, float(0.0001)), 1.85).mul(0.28).mul(pulse);
+      return vec4(0.24, 0.88, 0.94, alpha);
+    })();
+    bubbleBaseMat.colorNode = bubbleOut.rgb;
+    bubbleBaseMat.opacityNode = bubbleOut.a;
+    const bubbleMat = attachUniforms(bubbleBaseMat, { uTime: bubbleTimeU });
     handle.animatedMats.push(bubbleMat);
     const bubbleMesh = new THREE.Mesh(new THREE.SphereGeometry(R * 0.28, 32, 24), bubbleMat);
     bubbleMesh.renderOrder = 13;
@@ -898,13 +902,7 @@ export class DeepSkySculpturesLayer {
       gAlpha[i] = 0.038 + (1 - distNorm * 0.5) * 0.048;
     }
 
-    const gGeo = new THREE.BufferGeometry();
-    gGeo.setAttribute('position', new THREE.BufferAttribute(gPos, 3));
-    gGeo.setAttribute('aColor', new THREE.BufferAttribute(gCol, 3));
-    gGeo.setAttribute('aSize', new THREE.BufferAttribute(gSize, 1));
-    gGeo.setAttribute('aAlpha', new THREE.BufferAttribute(gAlpha, 1));
-    const tarPuffMat = createGasPuffShader(this.getPixelRatio());
-    const tarPuffs = new THREE.Points(gGeo, tarPuffMat);
+    const { cloud: tarPuffs, material: tarPuffMat } = createGasPuffCloud(gPos, gCol, gSize, gAlpha, this.getPixelRatio());
     tarPuffs.renderOrder = 13;
     group.add(tarPuffs);
     handle.pointMats.push(tarPuffMat);

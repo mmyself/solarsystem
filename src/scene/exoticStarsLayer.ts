@@ -1,4 +1,30 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  Fn,
+  abs,
+  atan,
+  clamp,
+  dot,
+  exp,
+  float,
+  length,
+  max,
+  mix,
+  normalLocal,
+  normalView,
+  normalize,
+  positionLocal,
+  positionView,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  uv,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import { attachUniforms, tslFbm3D, tslNoise3D, type TslMaterialWithUniforms } from '../shaders/tslHelpers.ts';
 import { type Vec3D, vec3d } from '../core/coordinates.ts';
 import { raDecToSceneDir } from '../data/nebulaeData.ts';
 import { shouldShowInterstellarLabel } from '../ui/labelContext.ts';
@@ -242,127 +268,41 @@ function createConvectionStarShader(opts: {
   cellScale: number;
   boilSpeed: number;
   boilAmp: number;
-}): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uCold: { value: opts.coldColor },
-      uMid: { value: opts.midColor },
-      uHot: { value: opts.hotColor },
-      uScale: { value: opts.cellScale },
-      uSpeed: { value: opts.boilSpeed },
-      uAmp: { value: opts.boilAmp },
-    },
-    vertexShader: /* glsl */ `
-      uniform float uTime;
-      uniform float uScale;
-      uniform float uSpeed;
-      uniform float uAmp;
-      varying vec3 vObjNormal;
-      varying vec3 vObjPos;
-      varying vec3 vViewDir;
+}): TslMaterialWithUniforms<THREE.Material> {
+  const uTime = uniform(0);
+  const uCold = uniform(opts.coldColor);
+  const uMid = uniform(opts.midColor);
+  const uHot = uniform(opts.hotColor);
+  const uScale = uniform(opts.cellScale);
+  const uSpeed = uniform(opts.boilSpeed);
+  const uAmp = uniform(opts.boilAmp);
 
-      float hash31(vec3 p) {
-        p = fract(p * 0.1031);
-        p += dot(p, p.yzx + 33.33);
-        return fract((p.x + p.y) * p.z);
-      }
+  const baseMat = new MeshBasicNodeMaterial();
+  const nObj = normalize(normalLocal);
+  const boil = tslNoise3D(nObj.mul(uScale).add(vec3(uTime.mul(uSpeed), uTime.mul(uSpeed).mul(0.7), uTime.mul(uSpeed).mul(-0.5))));
+  baseMat.positionNode = positionLocal.add(nObj.mul(boil.sub(0.5).mul(uAmp)));
 
-      float noise3(vec3 p) {
-        vec3 i = floor(p);
-        vec3 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
-        float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
-        float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
-        float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
-        float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
-        float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
-        float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
-        float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
-        return mix(
-          mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
-          mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
-          f.z
-        );
-      }
+  baseMat.colorNode = Fn(() => {
+    const dir = normalize(nObj);
+    const shift = vec3(uTime.mul(uSpeed), uTime.mul(uSpeed).mul(0.65), uTime.mul(uSpeed).mul(-0.45));
+    const cells = tslFbm3D(dir.mul(uScale).add(shift), 4);
+    const detail = tslFbm3D(dir.mul(uScale.mul(2.4)).sub(shift.mul(1.4)), 4);
+    const temp = clamp(cells.mul(0.72).add(detail.mul(0.34)), 0.0, 1.0);
+    const ndotv = clamp(dot(normalize(normalView), normalize(positionView.negate())), 0.0, 1.0);
+    const limb = pow(max(ndotv, float(0.0001)), 0.52);
+    const col0 = mix(uCold, uMid, smoothstep(0.22, 0.58, temp));
+    const col1 = mix(col0, uHot, smoothstep(0.55, 0.88, temp));
+    return col1.mul(mix(float(0.42), float(1.38), limb)).add(uHot.mul(float(1.0).sub(limb)).mul(0.16));
+  })();
 
-      void main() {
-        vec3 n = normalize(normal);
-        float boil = noise3(n * uScale + vec3(uTime * uSpeed, uTime * uSpeed * 0.7, -uTime * uSpeed * 0.5));
-        vec3 displaced = position + n * ((boil - 0.5) * uAmp);
-        vObjPos = n;
-        vObjNormal = normalize(normalMatrix * normal);
-        vec4 mvPos = modelViewMatrix * vec4(displaced, 1.0);
-        vViewDir = normalize(-mvPos.xyz);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      uniform float uTime;
-      uniform vec3 uCold;
-      uniform vec3 uMid;
-      uniform vec3 uHot;
-      uniform float uScale;
-      uniform float uSpeed;
-      varying vec3 vObjNormal;
-      varying vec3 vObjPos;
-      varying vec3 vViewDir;
-
-      float hash31(vec3 p) {
-        p = fract(p * 0.1031);
-        p += dot(p, p.yzx + 33.33);
-        return fract((p.x + p.y) * p.z);
-      }
-
-      float noise3(vec3 p) {
-        vec3 i = floor(p);
-        vec3 f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
-        float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
-        float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
-        float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
-        float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
-        float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
-        float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
-        float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
-        return mix(
-          mix(mix(n000, n100, f.x), mix(n010, n110, f.x), f.y),
-          mix(mix(n001, n101, f.x), mix(n011, n111, f.x), f.y),
-          f.z
-        );
-      }
-
-      float fbm(vec3 p) {
-        float v = 0.0;
-        float a = 0.52;
-        for (int i = 0; i < 4; i++) {
-          v += a * noise3(p);
-          p = p * 2.03 + vec3(1.7, -2.3, 0.9);
-          a *= 0.5;
-        }
-        return v;
-      }
-
-      void main() {
-        vec3 dir = normalize(vObjPos);
-        vec3 shift = vec3(uTime * uSpeed, uTime * uSpeed * 0.65, -uTime * uSpeed * 0.45);
-        float cells = fbm(dir * uScale + shift);
-        float detail = fbm(dir * (uScale * 2.4) - shift * 1.4);
-        float temp = clamp(cells * 0.72 + detail * 0.34, 0.0, 1.0);
-
-        float ndotv = clamp(dot(normalize(vObjNormal), normalize(vViewDir)), 0.0, 1.0);
-        float limb = pow(max(ndotv, 0.0001), 0.52);
-
-        vec3 col = mix(uCold, uMid, smoothstep(0.22, 0.58, temp));
-        col = mix(col, uHot, smoothstep(0.55, 0.88, temp));
-        col *= mix(0.42, 1.38, limb);
-        col += uHot * (1.0 - limb) * 0.16;
-
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
+  return attachUniforms(baseMat, {
+    uTime,
+    uCold,
+    uMid,
+    uHot,
+    uScale,
+    uSpeed,
+    uAmp,
   });
 }
 
@@ -544,37 +484,25 @@ export class ExoticStarsLayer {
     group.add(corona);
 
     // Translucent emerald habitable zone ring
-    const hzMat = new THREE.ShaderMaterial({
+    const hzInnerU = uniform(1.36);
+    const hzOuterU = uniform(2.66);
+    const hzBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uInner: { value: 1.36 },
-        uOuter: { value: 2.66 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vXZ;
-        void main() {
-          vXZ = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uInner;
-        uniform float uOuter;
-        varying vec2 vXZ;
-        void main() {
-          float r = length(vXZ);
-          float inEdge = smoothstep(uInner, uInner + 0.28, r);
-          float outEdge = 1.0 - smoothstep(uOuter - 0.34, uOuter, r);
-          float band = inEdge * outEdge;
-          float ripple = 0.85 + 0.15 * sin(r * 18.0);
-          vec3 col = vec3(0.18, 0.92, 0.56);
-          gl_FragColor = vec4(col, band * 0.24 * ripple);
-        }
-      `,
     });
+    const hzOut = Fn(() => {
+      const r = length(positionLocal.xy);
+      const inEdge = smoothstep(hzInnerU, hzInnerU.add(0.28), r);
+      const outEdge = float(1.0).sub(smoothstep(hzOuterU.sub(0.34), hzOuterU, r));
+      const band = inEdge.mul(outEdge);
+      const ripple = float(0.85).add(sin(r.mul(18.0)).mul(0.15));
+      return vec4(0.18, 0.92, 0.56, band.mul(0.24).mul(ripple));
+    })();
+    hzBaseMat.colorNode = hzOut.rgb;
+    hzBaseMat.opacityNode = hzOut.a;
+    const hzMat = attachUniforms(hzBaseMat, { uInner: hzInnerU, uOuter: hzOuterU });
     const hzRing = new THREE.Mesh(new THREE.RingGeometry(1.36, 2.66, 96, 2), hzMat);
     hzRing.rotation.x = -Math.PI / 2;
     hzRing.renderOrder = 9;
@@ -672,36 +600,23 @@ export class ExoticStarsLayer {
     group.add(giantSphere);
 
     // Translucent circumstellar dust mass-loss envelope
-    const shellMat = new THREE.ShaderMaterial({
+    const shellTimeU = uniform(0);
+    const shellBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.BackSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          vNormal = normalize(normalMatrix * normal);
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          vViewDir = normalize(-mvPos.xyz);
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          float rim = 1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewDir))), 0.0, 1.0);
-          float wisp = 0.78 + 0.22 * sin(vNormal.y * 8.0 + uTime * 0.6);
-          float alpha = pow(max(rim, 0.0001), 1.8) * 0.42 * wisp;
-          gl_FragColor = vec4(1.0, 0.38, 0.14, alpha);
-        }
-      `,
     });
+    const shellOut = Fn(() => {
+      const n = normalize(normalView);
+      const rim = float(1.0).sub(clamp(abs(dot(n, normalize(positionView.negate()))), 0.0, 1.0));
+      const wisp = float(0.78).add(sin(n.y.mul(8.0).add(shellTimeU.mul(0.6))).mul(0.22));
+      const alpha = pow(max(rim, float(0.0001)), 1.8).mul(0.42).mul(wisp);
+      return vec4(1.0, 0.38, 0.14, alpha);
+    })();
+    shellBaseMat.colorNode = shellOut.rgb;
+    shellBaseMat.opacityNode = shellOut.a;
+    const shellMat = attachUniforms(shellBaseMat, { uTime: shellTimeU });
     const shell = new THREE.Mesh(new THREE.SphereGeometry(2.35, 36, 28), shellMat);
     shell.renderOrder = 13;
     group.add(shell);
@@ -762,32 +677,23 @@ export class ExoticStarsLayer {
     group.add(coreGlow);
 
     // Bipolar protostellar jets along +/- Y
-    const jetMat = new THREE.ShaderMaterial({
+    const jetTimeU = uniform(0);
+    const jetBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vUv;
-        void main() {
-          float axial = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.28, 1.0, vUv.y));
-          float pulse = 0.72 + 0.28 * sin(vUv.y * 22.0 - uTime * 5.0);
-          vec3 col = mix(vec3(0.45, 0.78, 1.0), vec3(0.85, 0.94, 1.0), 1.0 - vUv.y);
-          gl_FragColor = vec4(col, axial * pulse * 0.42);
-        }
-      `,
     });
+    const jetOut = Fn(() => {
+      const vUv = uv();
+      const axial = smoothstep(0.0, 0.14, vUv.y).mul(float(1.0).sub(smoothstep(0.28, 1.0, vUv.y)));
+      const pulse = float(0.72).add(sin(vUv.y.mul(22.0).sub(jetTimeU.mul(5.0))).mul(0.28));
+      const col = mix(vec3(0.45, 0.78, 1.0), vec3(0.85, 0.94, 1.0), float(1.0).sub(vUv.y));
+      return vec4(col, axial.mul(pulse).mul(0.42));
+    })();
+    jetBaseMat.colorNode = jetOut.rgb;
+    jetBaseMat.opacityNode = jetOut.a;
+    const jetMat = attachUniforms(jetBaseMat, { uTime: jetTimeU });
     const jetGeo = new THREE.CylinderGeometry(0.28, 0.03, 3.8, 24, 1, true);
     const jetTop = new THREE.Mesh(jetGeo, jetMat);
     jetTop.position.y = 2.05;
@@ -799,56 +705,38 @@ export class ExoticStarsLayer {
     group.add(jetTop, jetBot);
 
     // Iconic ALMA protoplanetary disk with spiral arms and dark planet-carved gaps
-    const diskMat = new THREE.ShaderMaterial({
+    const diskTimeU = uniform(0);
+    const diskInnerU = uniform(0.48);
+    const diskOuterU = uniform(4.25);
+    const diskBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
-      uniforms: {
-        uTime: { value: 0 },
-        uInner: { value: 0.48 },
-        uOuter: { value: 4.25 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vXY;
-        void main() {
-          vXY = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform float uInner;
-        uniform float uOuter;
-        varying vec2 vXY;
-        void main() {
-          float r = length(vXY);
-          float normR = clamp((r - uInner) / (uOuter - uInner), 0.0, 1.0);
-          float theta = atan(vXY.y, vXY.x);
-
-          // Differential Keplerian shear
-          float rotTheta = theta - uTime * (0.65 / (0.28 + normR));
-          float spiral = 0.82 + 0.18 * sin(rotTheta * 3.0 + normR * 18.0) * sin(rotTheta * 2.0 - normR * 9.0);
-
-          // 4 prominent dark ALMA gaps
-          float g1 = smoothstep(0.015, 0.055, abs(normR - 0.24));
-          float g2 = smoothstep(0.014, 0.048, abs(normR - 0.46));
-          float g3 = smoothstep(0.012, 0.044, abs(normR - 0.65));
-          float g4 = smoothstep(0.012, 0.040, abs(normR - 0.82));
-          float gaps = g1 * g2 * g3 * g4;
-
-          float env = smoothstep(0.0, 0.06, normR) * (1.0 - smoothstep(0.76, 1.0, normR));
-          vec3 innerHot = vec3(1.0, 0.86, 0.54);
-          vec3 midWarm = vec3(0.95, 0.48, 0.16);
-          vec3 outerDust = vec3(0.42, 0.14, 0.06);
-          vec3 col = mix(innerHot, midWarm, smoothstep(0.0, 0.48, normR));
-          col = mix(col, outerDust, smoothstep(0.45, 0.96, normR));
-          col *= (0.45 + 0.72 * spiral) * (0.14 + 0.86 * gaps);
-
-          float alpha = env * (0.18 + 0.80 * gaps);
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
     });
+    const diskOut = Fn(() => {
+      const xy = positionLocal.xy;
+      const r = length(xy);
+      const normR = clamp(r.sub(diskInnerU).div(diskOuterU.sub(diskInnerU)), 0.0, 1.0);
+      const theta = atan(xy.y, xy.x);
+      const rotTheta = theta.sub(diskTimeU.mul(float(0.65).div(float(0.28).add(normR))));
+      const spiral = float(0.82).add(
+        sin(rotTheta.mul(3.0).add(normR.mul(18.0))).mul(sin(rotTheta.mul(2.0).sub(normR.mul(9.0)))).mul(0.18)
+      );
+      const g1 = smoothstep(0.015, 0.055, abs(normR.sub(0.24)));
+      const g2 = smoothstep(0.014, 0.048, abs(normR.sub(0.46)));
+      const g3 = smoothstep(0.012, 0.044, abs(normR.sub(0.65)));
+      const g4 = smoothstep(0.012, 0.040, abs(normR.sub(0.82)));
+      const gaps = g1.mul(g2).mul(g3).mul(g4);
+      const env = smoothstep(0.0, 0.06, normR).mul(float(1.0).sub(smoothstep(0.76, 1.0, normR)));
+      const col0 = mix(vec3(1.0, 0.86, 0.54), vec3(0.95, 0.48, 0.16), smoothstep(0.0, 0.48, normR));
+      const col1 = mix(col0, vec3(0.42, 0.14, 0.06), smoothstep(0.45, 0.96, normR));
+      const col = col1.mul(float(0.45).add(spiral.mul(0.72))).mul(float(0.14).add(gaps.mul(0.86)));
+      const alpha = env.mul(float(0.18).add(gaps.mul(0.80)));
+      return vec4(col, alpha);
+    })();
+    diskBaseMat.colorNode = diskOut.rgb;
+    diskBaseMat.opacityNode = diskOut.a;
+    const diskMat = attachUniforms(diskBaseMat, { uTime: diskTimeU, uInner: diskInnerU, uOuter: diskOuterU });
     const diskMesh = new THREE.Mesh(new THREE.RingGeometry(0.48, 4.25, 128, 12), diskMat);
     diskMesh.rotation.x = -Math.PI / 2;
     diskMesh.renderOrder = 10;
@@ -921,36 +809,26 @@ export class ExoticStarsLayer {
     systemGroup.add(coreGlow);
 
     // Chandra-style synchrotron equatorial shock rings & rippling torus
-    const torusMat = new THREE.ShaderMaterial({
+    const torusTimeU = uniform(0);
+    const torusBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vXY;
-        void main() {
-          vXY = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vXY;
-        void main() {
-          float r = length(vXY);
-          float wave = 0.5 + 0.5 * sin(r * 16.0 - uTime * 4.5);
-          float ringD = (r - 0.92) / 0.16;
-          float innerRing = exp(-(ringD * ringD));
-          float outerTorus = smoothstep(0.65, 1.25, r) * (1.0 - smoothstep(1.95, 2.85, r));
-          float intensity = innerRing * 0.72 + outerTorus * (0.28 + 0.22 * wave);
-          vec3 col = mix(vec3(0.32, 0.85, 1.0), vec3(0.68, 0.58, 1.0), smoothstep(0.9, 2.4, r));
-          gl_FragColor = vec4(col, clamp(intensity, 0.0, 0.88));
-        }
-      `,
     });
+    const torusOut = Fn(() => {
+      const r = length(positionLocal.xy);
+      const wave = float(0.5).add(sin(r.mul(16.0).sub(torusTimeU.mul(4.5))).mul(0.5));
+      const ringD = r.sub(0.92).div(0.16);
+      const innerRing = exp(ringD.mul(ringD).negate());
+      const outerTorus = smoothstep(0.65, 1.25, r).mul(float(1.0).sub(smoothstep(1.95, 2.85, r)));
+      const intensity = innerRing.mul(0.72).add(outerTorus.mul(float(0.28).add(wave.mul(0.22))));
+      const col = mix(vec3(0.32, 0.85, 1.0), vec3(0.68, 0.58, 1.0), smoothstep(0.9, 2.4, r));
+      return vec4(col, clamp(intensity, 0.0, 0.88));
+    })();
+    torusBaseMat.colorNode = torusOut.rgb;
+    torusBaseMat.opacityNode = torusOut.a;
+    const torusMat = attachUniforms(torusBaseMat, { uTime: torusTimeU });
     const torusMesh = new THREE.Mesh(new THREE.RingGeometry(0.55, 2.85, 96, 4), torusMat);
     torusMesh.rotation.x = -Math.PI / 2;
     torusMesh.renderOrder = 14;
@@ -995,32 +873,23 @@ export class ExoticStarsLayer {
       tiltGroup.add(line);
     }
 
-    const beamMat = new THREE.ShaderMaterial({
+    const beamTimeU = uniform(0);
+    const beamBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vUv;
-        void main() {
-          float axial = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.24, 1.0, vUv.y));
-          float pulse = 0.78 + 0.22 * sin(vUv.y * 28.0 - uTime * 9.0);
-          vec3 col = mix(vec3(0.45, 0.92, 1.0), vec3(0.92, 0.98, 1.0), 1.0 - vUv.y);
-          gl_FragColor = vec4(col, axial * pulse * 0.62);
-        }
-      `,
     });
+    const beamOut = Fn(() => {
+      const vUv = uv();
+      const axial = smoothstep(0.0, 0.08, vUv.y).mul(float(1.0).sub(smoothstep(0.24, 1.0, vUv.y)));
+      const pulse = float(0.78).add(sin(vUv.y.mul(28.0).sub(beamTimeU.mul(9.0))).mul(0.22));
+      const col = mix(vec3(0.45, 0.92, 1.0), vec3(0.92, 0.98, 1.0), float(1.0).sub(vUv.y));
+      return vec4(col, axial.mul(pulse).mul(0.62));
+    })();
+    beamBaseMat.colorNode = beamOut.rgb;
+    beamBaseMat.opacityNode = beamOut.a;
+    const beamMat = attachUniforms(beamBaseMat, { uTime: beamTimeU });
     const beamGeo = new THREE.CylinderGeometry(0.62, 0.05, 3.6, 28, 1, true);
     const beamN = new THREE.Mesh(beamGeo, beamMat);
     beamN.position.y = 1.9;
@@ -1094,76 +963,55 @@ export class ExoticStarsLayer {
     bhGroup.add(photonRing);
 
     // Swirling hot X-ray accretion disk
-    const accDiskMat = new THREE.ShaderMaterial({
+    const accTimeU = uniform(0);
+    const accInnerU = uniform(0.28);
+    const accOuterU = uniform(1.38);
+    const accBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-        uInner: { value: 0.28 },
-        uOuter: { value: 1.38 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vXY;
-        void main() {
-          vXY = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform float uInner;
-        uniform float uOuter;
-        varying vec2 vXY;
-        void main() {
-          float r = length(vXY);
-          float nr = clamp((r - uInner) / (uOuter - uInner), 0.0, 1.0);
-          float ang = atan(vXY.y, vXY.x);
-          float swirl = ang - uTime * (3.2 / (0.25 + nr));
-          float bands = 0.72 + 0.28 * sin(swirl * 3.0 + nr * 22.0) * sin(swirl * 2.0 - nr * 11.0);
-          float env = smoothstep(0.0, 0.08, nr) * (1.0 - smoothstep(0.55, 1.0, nr));
-          vec3 innerXray = vec3(0.86, 0.97, 1.0);
-          vec3 midHot = vec3(0.45, 0.78, 1.0);
-          vec3 outerGold = vec3(1.0, 0.56, 0.20);
-          vec3 col = mix(innerXray, midHot, smoothstep(0.0, 0.35, nr));
-          col = mix(col, outerGold, smoothstep(0.35, 0.92, nr));
-          gl_FragColor = vec4(col * (0.7 + 0.55 * bands), clamp(env * 0.92, 0.0, 1.0));
-        }
-      `,
     });
+    const accOut = Fn(() => {
+      const xy = positionLocal.xy;
+      const r = length(xy);
+      const nr = clamp(r.sub(accInnerU).div(accOuterU.sub(accInnerU)), 0.0, 1.0);
+      const ang = atan(xy.y, xy.x);
+      const swirl = ang.sub(accTimeU.mul(float(3.2).div(float(0.25).add(nr))));
+      const bands = float(0.72).add(
+        sin(swirl.mul(3.0).add(nr.mul(22.0))).mul(sin(swirl.mul(2.0).sub(nr.mul(11.0)))).mul(0.28)
+      );
+      const env = smoothstep(0.0, 0.08, nr).mul(float(1.0).sub(smoothstep(0.55, 1.0, nr)));
+      const col0 = mix(vec3(0.86, 0.97, 1.0), vec3(0.45, 0.78, 1.0), smoothstep(0.0, 0.35, nr));
+      const col = mix(col0, vec3(1.0, 0.56, 0.20), smoothstep(0.35, 0.92, nr));
+      return vec4(col.mul(float(0.7).add(bands.mul(0.55))), clamp(env.mul(0.92), 0.0, 1.0));
+    })();
+    accBaseMat.colorNode = accOut.rgb;
+    accBaseMat.opacityNode = accOut.a;
+    const accDiskMat = attachUniforms(accBaseMat, { uTime: accTimeU, uInner: accInnerU, uOuter: accOuterU });
     const accDisk = new THREE.Mesh(new THREE.RingGeometry(0.28, 1.38, 96, 8), accDiskMat);
     accDisk.rotation.x = -Math.PI / 2;
     accDisk.renderOrder = 13;
     bhGroup.add(accDisk);
 
     // Relativistic black hole jets
-    const bhJetMat = new THREE.ShaderMaterial({
+    const bhJetTimeU = uniform(0);
+    const bhJetBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vUv;
-        void main() {
-          float axial = smoothstep(0.0, 0.1, vUv.y) * (1.0 - smoothstep(0.2, 1.0, vUv.y));
-          float knot = 0.72 + 0.28 * sin(vUv.y * 26.0 - uTime * 7.0);
-          vec3 col = mix(vec3(0.55, 0.88, 1.0), vec3(0.92, 0.98, 1.0), 1.0 - vUv.y);
-          gl_FragColor = vec4(col, axial * knot * 0.55);
-        }
-      `,
     });
+    const bhJetOut = Fn(() => {
+      const vUv = uv();
+      const axial = smoothstep(0.0, 0.1, vUv.y).mul(float(1.0).sub(smoothstep(0.2, 1.0, vUv.y)));
+      const knot = float(0.72).add(sin(vUv.y.mul(26.0).sub(bhJetTimeU.mul(7.0))).mul(0.28));
+      const col = mix(vec3(0.55, 0.88, 1.0), vec3(0.92, 0.98, 1.0), float(1.0).sub(vUv.y));
+      return vec4(col, axial.mul(knot).mul(0.55));
+    })();
+    bhJetBaseMat.colorNode = bhJetOut.rgb;
+    bhJetBaseMat.opacityNode = bhJetOut.a;
+    const bhJetMat = attachUniforms(bhJetBaseMat, { uTime: bhJetTimeU });
     const bhJetGeo = new THREE.CylinderGeometry(0.22, 0.025, 2.9, 20, 1, true);
     const bhJetTop = new THREE.Mesh(bhJetGeo, bhJetMat);
     bhJetTop.position.y = 1.55;
@@ -1182,31 +1030,22 @@ export class ExoticStarsLayer {
       new THREE.Vector3(1.18, 0.0, 0.42),
       new THREE.Vector3(1.48, 0.0, 0.14),
     ]);
-    const streamMat = new THREE.ShaderMaterial({
+    const streamTimeU = uniform(0);
+    const streamBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vUv;
-        void main() {
-          float taper = smoothstep(0.0, 0.12, vUv.x) * (1.0 - smoothstep(0.86, 1.0, vUv.x));
-          float flow = 0.65 + 0.35 * sin(vUv.x * 24.0 - uTime * 5.2);
-          vec3 col = mix(vec3(0.46, 0.80, 1.0), vec3(1.0, 0.82, 0.54), smoothstep(0.25, 0.95, vUv.x));
-          gl_FragColor = vec4(col, taper * flow * 0.72);
-        }
-      `,
     });
+    const streamOut = Fn(() => {
+      const vUv = uv();
+      const taper = smoothstep(0.0, 0.12, vUv.x).mul(float(1.0).sub(smoothstep(0.86, 1.0, vUv.x)));
+      const flow = float(0.65).add(sin(vUv.x.mul(24.0).sub(streamTimeU.mul(5.2))).mul(0.35));
+      const col = mix(vec3(0.46, 0.80, 1.0), vec3(1.0, 0.82, 0.54), smoothstep(0.25, 0.95, vUv.x));
+      return vec4(col, taper.mul(flow).mul(0.72));
+    })();
+    streamBaseMat.colorNode = streamOut.rgb;
+    streamBaseMat.opacityNode = streamOut.a;
+    const streamMat = attachUniforms(streamBaseMat, { uTime: streamTimeU });
     const streamTube = new THREE.Mesh(
       new THREE.TubeGeometry(streamCurve, 44, 0.068, 12, false),
       streamMat

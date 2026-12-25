@@ -2413,7 +2413,7 @@ test('Laniakea, Coma, Virgo & Shapley superclusters exhibit strong local galaxy 
     'Cosmic Web puffs must not be hard-clipped at 2.5 Mrd. Lj'
   );
   assert.ok(
-    webSceneSrc.includes('dist > 64000000000.0') && webSceneSrc.includes('centerEq'),
+    webSceneSrc.includes('dist.greaterThan(64000000000.0)') && webSceneSrc.includes('centerEq'),
     'Cosmic Web shaders should equalize central vs outer foam brightness across deep scroll depths'
   );
   assert.ok(

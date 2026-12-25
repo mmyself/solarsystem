@@ -1,4 +1,44 @@
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial, SpriteNodeMaterial } from 'three/webgpu';
+import {
+  Discard,
+  Fn,
+  If,
+  abs,
+  atan,
+  clamp,
+  cos,
+  dot,
+  exp,
+  float,
+  fract,
+  fwidth,
+  instancedBufferAttribute,
+  length,
+  max,
+  min,
+  mix,
+  modelViewMatrix,
+  normalView,
+  normalize,
+  positionLocal,
+  positionView,
+  pow,
+  sin,
+  smoothstep,
+  sqrt,
+  uniform,
+  uv,
+  vec2,
+  vec3,
+  vec4,
+} from 'three/tsl';
+import {
+  attachUniforms,
+  createInstancedSpriteCloud,
+  createPixelScaledSpriteScale,
+  type TslMaterialWithUniforms,
+} from '../shaders/tslHelpers.ts';
 import { type Vec3D, vec3d } from '../core/coordinates.ts';
 import { raDecToSceneDir } from '../data/nebulaeData.ts';
 import { shouldShowInterstellarLabel } from '../ui/labelContext.ts';
@@ -224,8 +264,8 @@ export interface ExtremeCosmosHandle {
   beaconSprite: THREE.Sprite;
   hitMesh: THREE.Mesh;
   vrLabel?: THREE.Sprite;
-  pointMats: THREE.ShaderMaterial[];
-  animatedMats: THREE.ShaderMaterial[];
+  pointMats: TslMaterialWithUniforms<THREE.Material>[];
+  animatedMats: TslMaterialWithUniforms<THREE.Material>[];
   built: boolean;
   onUpdate?: (elapsedSec: number, cameraWorldPos: THREE.Vector3) => void;
 }
@@ -272,103 +312,113 @@ function createVrLabel(text: string, color: string): THREE.Sprite {
   return sprite;
 }
 
-function createScaledStarShader(
+function createScaledStarCloud(
+  positions: Float32Array,
+  colors: Float32Array,
+  sizes: Float32Array,
+  alphas: Float32Array,
   worldScale: number,
   pixelRatio: number,
   maxSizePx = 38.0
-): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+): { cloud: THREE.Sprite; material: TslMaterialWithUniforms<THREE.Material> } {
+  const uWorldScale = uniform(worldScale);
+  const uViewportHeight = uniform(900);
+  const uPixelRatio = uniform(pixelRatio);
+  const uMaxSize = uniform(maxSizePx);
+
+  const aPos = instancedBufferAttribute(new THREE.InstancedBufferAttribute(positions, 3), 'vec3') as any;
+  const aColor = instancedBufferAttribute(new THREE.InstancedBufferAttribute(colors, 3), 'vec3') as any;
+  const aSize = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sizes, 1), 'float') as any;
+  const aAlpha = instancedBufferAttribute(new THREE.InstancedBufferAttribute(alphas, 1), 'float') as any;
+
+  const mvPos = modelViewMatrix.mul(vec4(aPos, 1.0));
+  const camDist = max(length(mvPos.xyz), float(1.0));
+  const ptSize = clamp(aSize.mul(uWorldScale).mul(uViewportHeight).mul(0.45).mul(uPixelRatio).div(camDist), float(2.0), uMaxSize);
+
+  const baseMat = new SpriteNodeMaterial({
+    sizeAttenuation: false,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: {
-      uWorldScale: { value: worldScale },
-      uViewportHeight: { value: 900 },
-      uPixelRatio: { value: pixelRatio },
-      uMaxSize: { value: maxSizePx },
-    },
-    vertexShader: /* glsl */ `
-      attribute float aSize;
-      attribute float aAlpha;
-      attribute vec3 aColor;
-      uniform float uWorldScale;
-      uniform float uViewportHeight;
-      uniform float uPixelRatio;
-      uniform float uMaxSize;
-      varying float vAlpha;
-      varying vec3 vColor;
-
-      void main() {
-        vAlpha = aAlpha;
-        vColor = aColor;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        float camDist = max(length(mvPos.xyz), 1.0);
-        gl_PointSize = clamp((aSize * uWorldScale * uViewportHeight * 0.45 * uPixelRatio) / camDist, 2.0, uMaxSize);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      varying float vAlpha;
-      varying vec3 vColor;
-
-      void main() {
-        vec2 d = gl_PointCoord - vec2(0.5);
-        float r2 = dot(d, d) * 4.0;
-        if (r2 > 1.0) discard;
-        float r = sqrt(r2);
-        float core = exp(-r2 * 6.5);
-        float halo = exp(-r2 * 2.1) * 0.45;
-        float alpha = (core + halo) * vAlpha * (1.0 - smoothstep(0.62, 1.0, r));
-        vec3 col = mix(vColor, vec3(1.0), core * 0.62);
-        gl_FragColor = vec4(col, alpha);
-      }
-    `,
   });
+  baseMat.positionNode = aPos;
+  // Divide by uWorldScale because SpriteNodeMaterial multiplies scaleNode by parent world scale (detailGroup.scale = def.visualRadius).
+  baseMat.scaleNode = createPixelScaledSpriteScale(ptSize).div(max(uWorldScale, float(1e-6)));
+
+  const outNode = Fn(() => {
+    const d = uv().sub(vec2(0.5));
+    const r2 = dot(d, d).mul(4.0);
+    If(r2.greaterThan(1.0), () => {
+      Discard();
+    });
+    const r = sqrt(r2);
+    const core = exp(r2.mul(-6.5));
+    const halo = exp(r2.mul(-2.1)).mul(0.45);
+    const alpha = core.add(halo).mul(aAlpha).mul(float(1.0).sub(smoothstep(0.62, 1.0, r)));
+    const col = mix(aColor, vec3(1.0), core.mul(0.62));
+    return vec4(col as any, alpha as any);
+  })();
+  baseMat.colorNode = outNode.rgb;
+  baseMat.opacityNode = outNode.a;
+
+  const material = attachUniforms(baseMat, {
+    uWorldScale,
+    uViewportHeight,
+    uPixelRatio,
+    uMaxSize,
+  });
+  return { cloud: createInstancedSpriteCloud(alphas.length, baseMat), material };
 }
 
-function createScaledGasShader(worldScale: number, pixelRatio: number): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
+function createScaledGasCloud(
+  positions: Float32Array,
+  colors: Float32Array,
+  sizes: Float32Array,
+  alphas: Float32Array,
+  worldScale: number,
+  pixelRatio: number
+): { cloud: THREE.Sprite; material: TslMaterialWithUniforms<THREE.Material> } {
+  const uWorldScale = uniform(worldScale);
+  const uViewportHeight = uniform(900);
+  const uPixelRatio = uniform(pixelRatio);
+
+  const aPos = instancedBufferAttribute(new THREE.InstancedBufferAttribute(positions, 3), 'vec3') as any;
+  const aColor = instancedBufferAttribute(new THREE.InstancedBufferAttribute(colors, 3), 'vec3') as any;
+  const aSize = instancedBufferAttribute(new THREE.InstancedBufferAttribute(sizes, 1), 'float') as any;
+  const aAlpha = instancedBufferAttribute(new THREE.InstancedBufferAttribute(alphas, 1), 'float') as any;
+
+  const mvPos = modelViewMatrix.mul(vec4(aPos, 1.0));
+  const camDist = max(length(mvPos.xyz), float(1.0));
+  const ptSize = clamp(aSize.mul(uWorldScale).mul(uViewportHeight).mul(0.52).mul(uPixelRatio).div(camDist), 3.0, 92.0);
+
+  const baseMat = new SpriteNodeMaterial({
+    sizeAttenuation: false,
     transparent: true,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
-    uniforms: {
-      uWorldScale: { value: worldScale },
-      uViewportHeight: { value: 900 },
-      uPixelRatio: { value: pixelRatio },
-    },
-    vertexShader: /* glsl */ `
-      attribute float aSize;
-      attribute float aAlpha;
-      attribute vec3 aColor;
-      uniform float uWorldScale;
-      uniform float uViewportHeight;
-      uniform float uPixelRatio;
-      varying float vAlpha;
-      varying vec3 vColor;
-
-      void main() {
-        vAlpha = aAlpha;
-        vColor = aColor;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        float camDist = max(length(mvPos.xyz), 1.0);
-        gl_PointSize = clamp((aSize * uWorldScale * uViewportHeight * 0.52 * uPixelRatio) / camDist, 3.0, 92.0);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: /* glsl */ `
-      varying float vAlpha;
-      varying vec3 vColor;
-
-      void main() {
-        vec2 d = gl_PointCoord - vec2(0.5);
-        float r2 = dot(d, d) * 4.0;
-        if (r2 > 1.0) discard;
-        float r = sqrt(r2);
-        float cloud = exp(-r2 * 2.3) * (1.0 - smoothstep(0.5, 1.0, r));
-        gl_FragColor = vec4(vColor, cloud * vAlpha);
-      }
-    `,
   });
+  baseMat.positionNode = aPos;
+  baseMat.scaleNode = createPixelScaledSpriteScale(ptSize).div(max(uWorldScale, float(1e-6)));
+
+  const outNode = Fn(() => {
+    const d = uv().sub(vec2(0.5));
+    const r2 = dot(d, d).mul(4.0);
+    If(r2.greaterThan(1.0), () => {
+      Discard();
+    });
+    const r = sqrt(r2);
+    const cloudAlpha = exp(r2.mul(-2.3)).mul(float(1.0).sub(smoothstep(0.5, 1.0, r)));
+    return vec4(aColor, cloudAlpha.mul(aAlpha));
+  })();
+  baseMat.colorNode = outNode.rgb;
+  baseMat.opacityNode = outNode.a;
+
+  const material = attachUniforms(baseMat, {
+    uWorldScale,
+    uViewportHeight,
+    uPixelRatio,
+  });
+  return { cloud: createInstancedSpriteCloud(alphas.length, baseMat), material };
 }
 
 export class ExtremeCosmosLayer {
@@ -572,13 +622,7 @@ export class ExtremeCosmosLayer {
       alphas[i] = (0.35 + rnd() * 0.45) * (1 - r * 0.55);
     }
 
-    const haloGeo = new THREE.BufferGeometry();
-    haloGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    haloGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-    haloGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    haloGeo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
-    const starMat = createScaledStarShader(handle.def.visualRadius, this.getPixelRatio(), 34.0);
-    const haloPts = new THREE.Points(haloGeo, starMat);
+    const { cloud: haloPts, material: starMat } = createScaledStarCloud(pos, col, sizes, alphas, handle.def.visualRadius, this.getPixelRatio(), 34.0);
     haloPts.renderOrder = 11;
     group.add(haloPts);
     handle.pointMats.push(starMat);
@@ -607,36 +651,27 @@ export class ExtremeCosmosLayer {
     shadow.renderOrder = 14;
     bhTilt.add(shadow);
 
-    const ehtMat = new THREE.ShaderMaterial({
+    const ehtTimeU = uniform(0);
+    const ehtBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: /* glsl */ `
-        varying vec2 vXY;
-        void main() {
-          vXY = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vXY;
-        void main() {
-          float r = length(vXY);
-          float nr = clamp((r - 0.09) / 0.16, 0.0, 1.0);
-          float ang = atan(vXY.y, vXY.x);
-          float doppler = 0.42 + 0.58 * (0.5 - 0.5 * sin(ang + 0.6));
-          float swirl = 0.85 + 0.15 * sin(ang * 4.0 - uTime * 2.2 + nr * 9.0);
-          float ring = smoothstep(0.0, 0.18, nr) * (1.0 - smoothstep(0.45, 1.0, nr));
-          vec3 hot = vec3(1.0, 0.86, 0.52);
-          vec3 ember = vec3(0.95, 0.36, 0.08);
-          vec3 col = mix(hot, ember, smoothstep(0.1, 0.85, nr));
-          gl_FragColor = vec4(col * doppler * 1.45, clamp(ring * swirl * 0.95, 0.0, 1.0));
-        }
-      `,
     });
+    const ehtOut = Fn(() => {
+      const xy = positionLocal.xy;
+      const r = length(xy);
+      const nr = clamp(r.sub(0.09).div(0.16), 0.0, 1.0);
+      const ang = atan(xy.y, xy.x);
+      const doppler = float(0.42).add(float(0.5).sub(sin(ang.add(0.6)).mul(0.5)).mul(0.58));
+      const swirl = float(0.85).add(sin(ang.mul(4.0).sub(ehtTimeU.mul(2.2)).add(nr.mul(9.0))).mul(0.15));
+      const ring = smoothstep(0.0, 0.18, nr).mul(float(1.0).sub(smoothstep(0.45, 1.0, nr)));
+      const col = mix(vec3(1.0, 0.86, 0.52), vec3(0.95, 0.36, 0.08), smoothstep(0.1, 0.85, nr));
+      return vec4(col.mul(doppler).mul(1.45), clamp(ring.mul(swirl).mul(0.95), 0.0, 1.0));
+    })();
+    ehtBaseMat.colorNode = ehtOut.rgb;
+    ehtBaseMat.opacityNode = ehtOut.a;
+    const ehtMat = attachUniforms(ehtBaseMat, { uTime: ehtTimeU });
     handle.animatedMats.push(ehtMat);
     const ehtDisk = new THREE.Mesh(new THREE.RingGeometry(0.09, 0.25, 96, 4), ehtMat);
     ehtDisk.rotation.x = -Math.PI / 2;
@@ -644,36 +679,29 @@ export class ExtremeCosmosLayer {
     bhTilt.add(ehtDisk);
 
     // One-sided 5,000-Ly relativistic blue synchrotron jet + plasma shock knots
-    const jetMat = new THREE.ShaderMaterial({
+    const m87JetTimeU = uniform(0);
+    const m87JetBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vUv;
-        void main() {
-          float axial = smoothstep(0.0, 0.06, vUv.y) * (1.0 - smoothstep(0.28, 1.0, vUv.y));
-          float pulse = 0.72 + 0.28 * sin(vUv.y * 24.0 - uTime * 4.8);
-          float k1 = (vUv.y - 0.18) / 0.04;
-          float k2 = (vUv.y - 0.38) / 0.05;
-          float k3 = (vUv.y - 0.62) / 0.06;
-          float knots = exp(-(k1 * k1)) * 0.65
-                      + exp(-(k2 * k2)) * 0.48
-                      + exp(-(k3 * k3)) * 0.36;
-          vec3 col = mix(vec3(0.42, 0.80, 1.0), vec3(0.88, 0.96, 1.0), clamp(knots, 0.0, 1.0));
-          gl_FragColor = vec4(col, clamp((axial * 0.55 + knots * 0.45) * pulse, 0.0, 0.92));
-        }
-      `,
     });
+    const m87JetOut = Fn(() => {
+      const vUv = uv();
+      const axial = smoothstep(0.0, 0.06, vUv.y).mul(float(1.0).sub(smoothstep(0.28, 1.0, vUv.y)));
+      const pulse = float(0.72).add(sin(vUv.y.mul(24.0).sub(m87JetTimeU.mul(4.8))).mul(0.28));
+      const k1 = vUv.y.sub(0.18).div(0.04);
+      const k2 = vUv.y.sub(0.38).div(0.05);
+      const k3 = vUv.y.sub(0.62).div(0.06);
+      const knots = exp(k1.mul(k1).negate()).mul(0.65)
+        .add(exp(k2.mul(k2).negate()).mul(0.48))
+        .add(exp(k3.mul(k3).negate()).mul(0.36));
+      const col = mix(vec3(0.42, 0.80, 1.0), vec3(0.88, 0.96, 1.0), clamp(knots, 0.0, 1.0));
+      return vec4(col, clamp(axial.mul(0.55).add(knots.mul(0.45)).mul(pulse), 0.0, 0.92));
+    })();
+    m87JetBaseMat.colorNode = m87JetOut.rgb;
+    m87JetBaseMat.opacityNode = m87JetOut.a;
+    const jetMat = attachUniforms(m87JetBaseMat, { uTime: m87JetTimeU });
     handle.animatedMats.push(jetMat);
     const jetCone = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.014, 1.65, 24, 1, true), jetMat);
     jetCone.rotation.z = -1.05;
@@ -730,41 +758,26 @@ export class ExtremeCosmosLayer {
       alphas[i] = 0.58 + rnd() * 0.38;
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
-    const starMat = createScaledStarShader(handle.def.visualRadius, this.getPixelRatio(), 34.0);
-    const pts = new THREE.Points(geo, starMat);
+    const { cloud: pts, material: starMat } = createScaledStarCloud(pos, col, sizes, alphas, handle.def.visualRadius, this.getPixelRatio(), 34.0);
     pts.renderOrder = 12;
     tilt.add(pts);
     handle.pointMats.push(starMat);
 
     // Subtle translucent ring glow + companion "bullet" galaxy offset
-    const ringMat = new THREE.ShaderMaterial({
+    const ringMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {},
-      vertexShader: /* glsl */ `
-        varying vec2 vXY;
-        void main() {
-          vXY = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        varying vec2 vXY;
-        void main() {
-          float r = length(vXY);
-          float nr = clamp((r - 0.68) / 0.34, 0.0, 1.0);
-          float glow = sin(nr * 3.14159265);
-          gl_FragColor = vec4(0.32, 0.68, 1.0, glow * 0.22);
-        }
-      `,
     });
+    const cwRingOut = Fn(() => {
+      const r = length(positionLocal.xy);
+      const nr = clamp(r.sub(0.68).div(0.34), 0.0, 1.0);
+      const glow = sin(nr.mul(3.14159265));
+      return vec4(0.32, 0.68, 1.0, glow.mul(0.22));
+    })();
+    ringMat.colorNode = cwRingOut.rgb;
+    ringMat.opacityNode = cwRingOut.a;
     const ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.68, 1.02, 96, 2), ringMat);
     ringMesh.rotation.x = -Math.PI / 2;
     ringMesh.renderOrder = 11;
@@ -827,13 +840,7 @@ export class ExtremeCosmosLayer {
       col[i * 3 + 2] = c.b;
     }
 
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    geo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
-    const starMat = createScaledStarShader(handle.def.visualRadius, this.getPixelRatio(), 34.0);
-    const pts = new THREE.Points(geo, starMat);
+    const { cloud: pts, material: starMat } = createScaledStarCloud(pos, col, sizes, alphas, handle.def.visualRadius, this.getPixelRatio(), 34.0);
     pts.renderOrder = 12;
     tilt.add(pts);
     handle.pointMats.push(starMat);
@@ -858,44 +865,33 @@ export class ExtremeCosmosLayer {
     group.add(tilt);
 
     // 3D Spacetime Metric Grid curved dynamically by outgoing spiral quadrupole gravitational waves
-    const waveMat = new THREE.ShaderMaterial({
+    const waveTimeU = uniform(0);
+    const waveBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vXY;
-        varying float vWave;
-
-        void main() {
-          vXY = position.xy;
-          float r = length(vXY);
-          float theta = atan(vXY.y, vXY.x);
-          float h = cos(2.0 * theta - r * 14.0 + uTime * 4.8) * (0.14 / (0.35 + r * r * 1.4));
-          float well = -0.22 * exp(-(r * r) / 0.14);
-          vWave = h;
-          vec3 displaced = position + vec3(0.0, 0.0, h + well);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        varying vec2 vXY;
-        varying float vWave;
-
-        void main() {
-          float r = length(vXY);
-          vec2 g = abs(fract(vXY * 14.0 - 0.5) - 0.5) / fwidth(vXY * 14.0);
-          float line = 1.0 - min(min(g.x, g.y), 1.0);
-          float fade = 1.0 - smoothstep(0.9, 1.38, r);
-          float crest = clamp(vWave * 4.2 + 0.5, 0.0, 1.0);
-          vec3 col = mix(vec3(0.24, 0.42, 0.96), vec3(0.45, 0.96, 1.0), crest);
-          float alpha = clamp(line * 0.72 + max(vWave, 0.0) * 1.8, 0.0, 0.95) * fade;
-          gl_FragColor = vec4(col, alpha);
-        }
-      `,
     });
+    const baseXY = positionLocal.xy;
+    const baseR = length(baseXY);
+    const baseTheta = atan(baseXY.y, baseXY.x);
+    const waveH = cos(baseTheta.mul(2.0).sub(baseR.mul(14.0)).add(waveTimeU.mul(4.8))).mul(float(0.14).div(float(0.35).add(baseR.mul(baseR).mul(1.4))));
+    const well = exp(baseR.mul(baseR).div(0.14).negate()).mul(-0.22);
+    waveBaseMat.positionNode = positionLocal.add(vec3(0.0, 0.0, waveH.add(well)));
+
+    const waveOut = Fn(() => {
+      const r = length(baseXY);
+      const g = abs(fract(baseXY.mul(14.0).sub(0.5)).sub(0.5)).div(max(fwidth(baseXY.mul(14.0)), vec2(1e-5)));
+      const line = float(1.0).sub(min(min(g.x, g.y), float(1.0)));
+      const fade = float(1.0).sub(smoothstep(0.9, 1.38, r));
+      const crest = clamp(waveH.mul(4.2).add(0.5), 0.0, 1.0);
+      const col = mix(vec3(0.24, 0.42, 0.96), vec3(0.45, 0.96, 1.0), crest);
+      const alpha = clamp(line.mul(0.72).add(max(waveH, float(0.0)).mul(1.8)), 0.0, 0.95).mul(fade);
+      return vec4(col, alpha);
+    })();
+    waveBaseMat.colorNode = waveOut.rgb;
+    waveBaseMat.opacityNode = waveOut.a;
+    const waveMat = attachUniforms(waveBaseMat, { uTime: waveTimeU });
     handle.animatedMats.push(waveMat);
     const waveGrid = new THREE.Mesh(new THREE.PlaneGeometry(2.75, 2.75, 96, 96), waveMat);
     waveGrid.rotation.x = -Math.PI / 2;
@@ -970,13 +966,7 @@ export class ExtremeCosmosLayer {
       alphas[i] = 0.28 + rnd() * 0.32;
     }
 
-    const hGeo = new THREE.BufferGeometry();
-    hGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    hGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-    hGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    hGeo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
-    const hMat = createScaledStarShader(handle.def.visualRadius, this.getPixelRatio(), 28.0);
-    const hPts = new THREE.Points(hGeo, hMat);
+    const { cloud: hPts, material: hMat } = createScaledStarCloud(pos, col, sizes, alphas, handle.def.visualRadius, this.getPixelRatio(), 28.0);
     hPts.renderOrder = 10;
     group.add(hPts);
     handle.pointMats.push(hMat);
@@ -1017,33 +1007,26 @@ export class ExtremeCosmosLayer {
     group.add(sp1, sp2);
 
     // Hot swirling accretion disk
-    const accMat = new THREE.ShaderMaterial({
+    const accTimeU = uniform(0);
+    const accBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: /* glsl */ `
-        varying vec2 vXY;
-        void main() {
-          vXY = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vXY;
-        void main() {
-          float r = length(vXY);
-          float nr = clamp((r - 0.08) / 0.34, 0.0, 1.0);
-          float ang = atan(vXY.y, vXY.x) - uTime * (2.6 / (0.2 + nr));
-          float bands = 0.72 + 0.28 * sin(ang * 3.0 + nr * 16.0);
-          float env = smoothstep(0.0, 0.1, nr) * (1.0 - smoothstep(0.5, 1.0, nr));
-          vec3 col = mix(vec3(0.88, 0.98, 1.0), vec3(0.45, 0.78, 1.0), smoothstep(0.0, 0.7, nr));
-          gl_FragColor = vec4(col, clamp(env * bands * 0.92, 0.0, 1.0));
-        }
-      `,
     });
+    const accOut = Fn(() => {
+      const xy = positionLocal.xy;
+      const r = length(xy);
+      const nr = clamp(r.sub(0.08).div(0.34), 0.0, 1.0);
+      const ang = atan(xy.y, xy.x).sub(accTimeU.mul(float(2.6).div(float(0.2).add(nr))));
+      const bands = float(0.72).add(sin(ang.mul(3.0).add(nr.mul(16.0))).mul(0.28));
+      const env = smoothstep(0.0, 0.1, nr).mul(float(1.0).sub(smoothstep(0.5, 1.0, nr)));
+      const col = mix(vec3(0.88, 0.98, 1.0), vec3(0.45, 0.78, 1.0), smoothstep(0.0, 0.7, nr));
+      return vec4(col, clamp(env.mul(bands).mul(0.92), 0.0, 1.0));
+    })();
+    accBaseMat.colorNode = accOut.rgb;
+    accBaseMat.opacityNode = accOut.a;
+    const accMat = attachUniforms(accBaseMat, { uTime: accTimeU });
     handle.animatedMats.push(accMat);
     const accDisk = new THREE.Mesh(new THREE.RingGeometry(0.08, 0.42, 72, 4), accMat);
     accDisk.rotation.set(-Math.PI / 2 + 0.35, 0.15, 0);
@@ -1051,36 +1034,29 @@ export class ExtremeCosmosLayer {
     group.add(accDisk);
 
     // Colossal one-sided 200,000-Ly relativistic plasma jet
-    const jetMat = new THREE.ShaderMaterial({
+    const qJetTimeU = uniform(0);
+    const qJetBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: { uTime: { value: 0 } },
-      vertexShader: /* glsl */ `
-        varying vec2 vUv;
-        void main() {
-          vUv = uv;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        varying vec2 vUv;
-        void main() {
-          float axial = smoothstep(0.0, 0.05, vUv.y) * (1.0 - smoothstep(0.25, 1.0, vUv.y));
-          float k1 = (vUv.y - 0.26) / 0.04;
-          float k2 = (vUv.y - 0.52) / 0.05;
-          float k3 = (vUv.y - 0.74) / 0.05;
-          float knot = exp(-(k1 * k1)) * 0.55
-                     + exp(-(k2 * k2)) * 0.45
-                     + exp(-(k3 * k3)) * 0.35;
-          float flow = 0.76 + 0.24 * sin(vUv.y * 28.0 - uTime * 5.2);
-          vec3 col = mix(vec3(0.55, 0.88, 1.0), vec3(0.95, 0.98, 1.0), clamp(knot, 0.0, 1.0));
-          gl_FragColor = vec4(col, clamp((axial * 0.58 + knot * 0.42) * flow, 0.0, 0.95));
-        }
-      `,
     });
+    const qJetOut = Fn(() => {
+      const vUv = uv();
+      const axial = smoothstep(0.0, 0.05, vUv.y).mul(float(1.0).sub(smoothstep(0.25, 1.0, vUv.y)));
+      const k1 = vUv.y.sub(0.26).div(0.04);
+      const k2 = vUv.y.sub(0.52).div(0.05);
+      const k3 = vUv.y.sub(0.74).div(0.05);
+      const knot = exp(k1.mul(k1).negate()).mul(0.55)
+        .add(exp(k2.mul(k2).negate()).mul(0.45))
+        .add(exp(k3.mul(k3).negate()).mul(0.35));
+      const flow = float(0.76).add(sin(vUv.y.mul(28.0).sub(qJetTimeU.mul(5.2))).mul(0.24));
+      const col = mix(vec3(0.55, 0.88, 1.0), vec3(0.95, 0.98, 1.0), clamp(knot, 0.0, 1.0));
+      return vec4(col, clamp(axial.mul(0.58).add(knot.mul(0.42)).mul(flow), 0.0, 0.95));
+    })();
+    qJetBaseMat.colorNode = qJetOut.rgb;
+    qJetBaseMat.opacityNode = qJetOut.a;
+    const jetMat = attachUniforms(qJetBaseMat, { uTime: qJetTimeU });
     handle.animatedMats.push(jetMat);
     const jet = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.014, 1.85, 22, 1, true), jetMat);
     jet.rotation.z = -1.12;
@@ -1094,32 +1070,19 @@ export class ExtremeCosmosLayer {
     const rnd = makeRandom(1657);
 
     // 2 outer Dark Matter + galaxy lobes at x = -0.68 and x = +0.66
-    const dmMat = new THREE.ShaderMaterial({
+    const dmMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {},
-      vertexShader: /* glsl */ `
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          vNormal = normalize(normalMatrix * normal);
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          vViewDir = normalize(-mvPos.xyz);
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        varying vec3 vNormal;
-        varying vec3 vViewDir;
-        void main() {
-          float rim = 1.0 - clamp(abs(dot(normalize(vNormal), normalize(vViewDir))), 0.0, 1.0);
-          float alpha = mix(0.08, 0.32, pow(max(rim, 0.0001), 1.4));
-          gl_FragColor = vec4(0.32, 0.55, 1.0, alpha);
-        }
-      `,
     });
+    const dmOut = Fn(() => {
+      const rim = float(1.0).sub(clamp(abs(dot(normalize(normalView), normalize(positionView.negate()))), 0.0, 1.0));
+      const alpha = mix(float(0.08), float(0.32), pow(max(rim, float(0.0001)), 1.4));
+      return vec4(0.32, 0.55, 1.0, alpha);
+    })();
+    dmMat.colorNode = dmOut.rgb;
+    dmMat.opacityNode = dmOut.a;
     const dmGeo = new THREE.SphereGeometry(0.46, 28, 22);
     const dmLeft = new THREE.Mesh(dmGeo, dmMat);
     dmLeft.position.set(-0.68, 0.04, 0);
@@ -1155,13 +1118,7 @@ export class ExtremeCosmosLayer {
       sAlpha[i] = 0.62 + rnd() * 0.35;
     }
 
-    const galGeo = new THREE.BufferGeometry();
-    galGeo.setAttribute('position', new THREE.BufferAttribute(sPos, 3));
-    galGeo.setAttribute('aColor', new THREE.BufferAttribute(sCol, 3));
-    galGeo.setAttribute('aSize', new THREE.BufferAttribute(sSize, 1));
-    galGeo.setAttribute('aAlpha', new THREE.BufferAttribute(sAlpha, 1));
-    const galMat = createScaledStarShader(handle.def.visualRadius, this.getPixelRatio(), 30.0);
-    const galPts = new THREE.Points(galGeo, galMat);
+    const { cloud: galPts, material: galMat } = createScaledStarCloud(sPos, sCol, sSize, sAlpha, handle.def.visualRadius, this.getPixelRatio(), 30.0);
     galPts.renderOrder = 14;
     group.add(galPts);
     handle.pointMats.push(galMat);
@@ -1208,13 +1165,7 @@ export class ExtremeCosmosLayer {
       gAlpha[i] = 0.065 + rnd() * 0.055;
     }
 
-    const gasGeo = new THREE.BufferGeometry();
-    gasGeo.setAttribute('position', new THREE.BufferAttribute(gPos, 3));
-    gasGeo.setAttribute('aColor', new THREE.BufferAttribute(gCol, 3));
-    gasGeo.setAttribute('aSize', new THREE.BufferAttribute(gSize, 1));
-    gasGeo.setAttribute('aAlpha', new THREE.BufferAttribute(gAlpha, 1));
-    const gasMat = createScaledGasShader(handle.def.visualRadius, this.getPixelRatio());
-    const gasPts = new THREE.Points(gasGeo, gasMat);
+    const { cloud: gasPts, material: gasMat } = createScaledGasCloud(gPos, gCol, gSize, gAlpha, handle.def.visualRadius, this.getPixelRatio());
     gasPts.renderOrder = 13;
     group.add(gasPts);
     handle.pointMats.push(gasMat);
@@ -1248,13 +1199,7 @@ export class ExtremeCosmosLayer {
       alphas[i] = 0.65 + rnd() * 0.34;
     }
 
-    const coreGeo = new THREE.BufferGeometry();
-    coreGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    coreGeo.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
-    coreGeo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
-    coreGeo.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
-    const coreMat = createScaledStarShader(handle.def.visualRadius, this.getPixelRatio(), 34.0);
-    const corePts = new THREE.Points(coreGeo, coreMat);
+    const { cloud: corePts, material: coreMat } = createScaledStarCloud(pos, col, sizes, alphas, handle.def.visualRadius, this.getPixelRatio(), 34.0);
     corePts.renderOrder = 14;
     group.add(corePts);
     handle.pointMats.push(coreMat);
@@ -1272,51 +1217,37 @@ export class ExtremeCosmosLayer {
     group.add(lensGlow);
 
     // View-dependent Gravitational Lensing Shader rendering Cosmic Horseshoe Einstein Ring
-    const ringMat = new THREE.ShaderMaterial({
+    const ringTimeU = uniform(0);
+    const ringAzU = uniform(0);
+    const ringBaseMat = new MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
-      uniforms: {
-        uTime: { value: 0 },
-        uViewAzimuth: { value: 0 },
-      },
-      vertexShader: /* glsl */ `
-        varying vec2 vXY;
-        void main() {
-          vXY = position.xy;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        uniform float uTime;
-        uniform float uViewAzimuth;
-        varying vec2 vXY;
-
-        void main() {
-          float r = length(vXY);
-          float ang = atan(vXY.y, vXY.x);
-
-          // Main Cosmic Horseshoe ~300 deg Einstein arc at r = 0.60
-          float gapAngle = sin(ang - uViewAzimuth);
-          float horseshoeMask = smoothstep(-0.88, -0.52, -gapAngle * 0.4 + cos(ang - uViewAzimuth) * 0.85);
-          float ringDist = (r - 0.60) / 0.068;
-          float mainArc = exp(-(ringDist * ringDist)) * (0.18 + 0.82 * horseshoeMask);
-
-          // Fine tangential lensed galaxy sub-filaments + knots
-          float fil = 0.72 + 0.28 * sin(ang * 5.0 + uTime * 0.4) * cos(r * 38.0);
-          float ka = (ang - uViewAzimuth) * 1.4;
-          float knots = exp(-(ka * ka)) * 0.45;
-
-          // Subtle inner counter-arc
-          float innerD = (r - 0.37) / 0.028;
-          float counterArc = exp(-(innerD * innerD)) * 0.32 * smoothstep(0.1, 0.85, -cos(ang - uViewAzimuth));
-
-          float intensity = mainArc * fil + counterArc + mainArc * knots * 0.3;
-          vec3 col = mix(vec3(0.32, 0.68, 1.0), vec3(0.84, 0.96, 1.0), clamp(intensity * 0.8, 0.0, 1.0));
-          gl_FragColor = vec4(col, clamp(intensity * 0.95, 0.0, 0.98));
-        }
-      `,
+    });
+    const erOut = Fn(() => {
+      const xy = positionLocal.xy;
+      const r = length(xy);
+      const ang = atan(xy.y, xy.x);
+      const dAng = ang.sub(ringAzU);
+      const gapAngle = sin(dAng);
+      const horseshoeMask = smoothstep(-0.88, -0.52, gapAngle.mul(-0.4).add(cos(dAng).mul(0.85)));
+      const ringDist = r.sub(0.60).div(0.068);
+      const mainArc = exp(ringDist.mul(ringDist).negate()).mul(float(0.18).add(horseshoeMask.mul(0.82)));
+      const fil = float(0.72).add(sin(ang.mul(5.0).add(ringTimeU.mul(0.4))).mul(cos(r.mul(38.0))).mul(0.28));
+      const ka = dAng.mul(1.4);
+      const knots = exp(ka.mul(ka).negate()).mul(0.45);
+      const innerD = r.sub(0.37).div(0.028);
+      const counterArc = exp(innerD.mul(innerD).negate()).mul(0.32).mul(smoothstep(0.1, 0.85, cos(dAng).negate()));
+      const intensity = mainArc.mul(fil).add(counterArc).add(mainArc.mul(knots).mul(0.3));
+      const col = mix(vec3(0.32, 0.68, 1.0), vec3(0.84, 0.96, 1.0), clamp(intensity.mul(0.8), 0.0, 1.0));
+      return vec4(col, clamp(intensity.mul(0.95), 0.0, 0.98));
+    })();
+    ringBaseMat.colorNode = erOut.rgb;
+    ringBaseMat.opacityNode = erOut.a;
+    const ringMat = attachUniforms(ringBaseMat, {
+      uTime: ringTimeU,
+      uViewAzimuth: ringAzU,
     });
     handle.animatedMats.push(ringMat);
     const lensQuad = new THREE.Mesh(new THREE.PlaneGeometry(2.05, 2.05), ringMat);
