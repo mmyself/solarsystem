@@ -60,7 +60,10 @@ export function makePlaceholderTexture(r = 255, g = 255, b = 255, a = 255): THRE
 }
 
 export function createSwappableTextureNode(initial?: THREE.Texture | null): TextureNode {
-  return texture(initial ?? makePlaceholderTexture(255, 255, 255, 255));
+  const node = texture(initial ?? makePlaceholderTexture(255, 255, 255, 255));
+  // Prevent Three.js TSL TextureNode UUID merging from aliasing distinct swappable slots.
+  node.mergeable = false;
+  return node;
 }
 
 // ---------- Reusable TSL Noise & Math Helpers ----------

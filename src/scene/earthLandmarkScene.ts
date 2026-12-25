@@ -30,7 +30,7 @@ import {
   vec3,
   vec4,
 } from 'three/tsl';
-import { attachUniforms, makePlaceholderTexture } from '../shaders/tslHelpers.ts';
+import { attachUniforms, createSwappableTextureNode, makePlaceholderTexture } from '../shaders/tslHelpers.ts';
 import {
   DUSTUPS_TEXAS_LOCATION,
   type GeocentricSkyBodyState,
@@ -302,12 +302,11 @@ function createTerrainMaterial(
   site: EarthLandmarkSiteId,
   hearthPos = new THREE.Vector3()
 ) {
-  const placeholder = makePlaceholderTexture(128, 128, 128, 255);
-  const uGroundTex = texture(createGroundTexture(site));
-  const uGravel = texture(placeholder);
+  const uGroundTex = createSwappableTextureNode(createGroundTexture(site));
+  const uGravel = createSwappableTextureNode(makePlaceholderTexture(128, 128, 128, 255));
   const uGravelReady = uniform(0);
-  const uRegion = texture(placeholder);
-  const uRanch = texture(placeholder);
+  const uRegion = createSwappableTextureNode(makePlaceholderTexture(128, 128, 128, 255));
+  const uRanch = createSwappableTextureNode(makePlaceholderTexture(128, 128, 128, 255));
   const uRegionReady = uniform(0);
   const uRanchReady = uniform(0);
   const uTexas = uniform(site === 'dustups');

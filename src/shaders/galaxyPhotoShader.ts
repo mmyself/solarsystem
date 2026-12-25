@@ -21,14 +21,13 @@ import {
   select,
   sin,
   smoothstep,
-  texture,
   uniform,
   uv,
   vec2,
   vec3,
   vec4,
 } from 'three/tsl';
-import { attachUniforms, tslNoise2D } from './tslHelpers.ts';
+import { attachUniforms, createSwappableTextureNode, tslNoise2D } from './tslHelpers.ts';
 
 export interface GalaxyPhotoOptions {
   texture: THREE.Texture;
@@ -45,8 +44,8 @@ export function createGalaxyPhotoMaterial(opts: GalaxyPhotoOptions) {
   const preserveDust = opts.preserveDarkDust ?? Math.abs(opts.layerDepth) < 0.5;
   const uvOff = opts.uvOffset ?? [0, 0];
 
-  const uMap = texture(opts.texture);
-  const uDetailMap = texture(opts.texture);
+  const uMap = createSwappableTextureNode(opts.texture);
+  const uDetailMap = createSwappableTextureNode(opts.texture);
   const uDetailMix = uniform(0.0);
   const uLayerDepth = uniform(opts.layerDepth);
   const uOpacity = uniform(opts.opacityScale ?? 1.0);

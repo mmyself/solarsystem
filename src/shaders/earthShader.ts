@@ -19,13 +19,12 @@ import {
   pow,
   select,
   smoothstep,
-  texture,
   uniform,
   uv,
   vec2,
   vec3,
 } from 'three/tsl';
-import { attachUniforms } from './tslHelpers.ts';
+import { attachUniforms, createSwappableTextureNode } from './tslHelpers.ts';
 
 export interface EarthTextureSet {
   dayMap: THREE.Texture;
@@ -36,11 +35,11 @@ export interface EarthTextureSet {
 }
 
 export function createEarthMaterial(tex: EarthTextureSet) {
-  const uDayMap = texture(tex.dayMap);
-  const uNightMap = texture(tex.nightMap);
-  const uNormalMap = texture(tex.normalMap);
-  const uSpecularMap = texture(tex.specularMap);
-  const uCloudsMap = texture(tex.cloudsMap);
+  const uDayMap = createSwappableTextureNode(tex.dayMap);
+  const uNightMap = createSwappableTextureNode(tex.nightMap);
+  const uNormalMap = createSwappableTextureNode(tex.normalMap);
+  const uSpecularMap = createSwappableTextureNode(tex.specularMap);
+  const uCloudsMap = createSwappableTextureNode(tex.cloudsMap);
   const uCloudPhase = uniform(0);
   const uSunPos = uniform(new THREE.Vector3(0, 0, 0));
   const uSunRadius = uniform(5.0);

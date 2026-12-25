@@ -20,14 +20,13 @@ import {
   pow,
   select,
   smoothstep,
-  texture,
   uniform,
   uv,
   vec2,
   vec3,
   vec4,
 } from 'three/tsl';
-import { attachUniforms, tslNoise2D } from './tslHelpers.ts';
+import { attachUniforms, createSwappableTextureNode, tslNoise2D } from './tslHelpers.ts';
 
 export interface NebulaPhotoOptions {
   texture: THREE.Texture;
@@ -38,8 +37,8 @@ export interface NebulaPhotoOptions {
 }
 
 export function createNebulaPhotoMaterial(opts: NebulaPhotoOptions) {
-  const uMap = texture(opts.texture);
-  const uDetailMap = texture(opts.texture);
+  const uMap = createSwappableTextureNode(opts.texture);
+  const uDetailMap = createSwappableTextureNode(opts.texture);
   const uDetailMix = uniform(0.0);
   const uParallaxStrength = uniform(Math.abs(opts.layerDepth) < 0.5 ? 0.022 : 0.0);
   const uIs3D = uniform(opts.is3D ? 1.0 : 0.0);

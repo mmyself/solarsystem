@@ -23,14 +23,13 @@ import {
   pow,
   select,
   smoothstep,
-  texture,
   uniform,
   uv,
   vec2,
   vec3,
   vec4,
 } from 'three/tsl';
-import { attachUniforms, makePlaceholderTexture } from './tslHelpers.ts';
+import { attachUniforms, createSwappableTextureNode, makePlaceholderTexture } from './tslHelpers.ts';
 
 export interface EarthTileMaterialOptions {
   imageryMap: THREE.Texture;
@@ -44,16 +43,16 @@ export interface EarthTileMaterialOptions {
 }
 
 export function createEarthTileMaterial(opts: EarthTileMaterialOptions) {
-  const uImageryMap = texture(opts.imageryMap);
-  const uLabelMap = texture(makePlaceholderTexture(0, 0, 0, 0));
+  const uImageryMap = createSwappableTextureNode(opts.imageryMap);
+  const uLabelMap = createSwappableTextureNode(makePlaceholderTexture(0, 0, 0, 0));
   const uLabelOpacity = uniform(0);
-  const uElevationMap = texture(opts.elevationMap);
+  const uElevationMap = createSwappableTextureNode(opts.elevationMap);
   const uHasElevation = uniform(0.0);
-  const uNightMap = texture(opts.nightMap);
-  const uTileNightMap = texture(opts.nightMap);
+  const uNightMap = createSwappableTextureNode(opts.nightMap);
+  const uTileNightMap = createSwappableTextureNode(makePlaceholderTexture(0, 0, 0, 255));
   const uHasTileNight = uniform(0.0);
-  const uSpecularMap = texture(opts.specularMap);
-  const uCloudsMap = texture(opts.cloudsMap);
+  const uSpecularMap = createSwappableTextureNode(opts.specularMap);
+  const uCloudsMap = createSwappableTextureNode(opts.cloudsMap);
   const uCloudPhase = uniform(0.0);
   const uOpacity = uniform(0.0);
   const uTileZoom = uniform(opts.tileZoom);

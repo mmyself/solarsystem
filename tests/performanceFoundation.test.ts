@@ -72,3 +72,25 @@ test('Etappe 3: Web Worker tile decoder exists and AsteroidBelt runs layout/upda
   belt.layout(new ScaleSystem());
   belt.update(120, new THREE.Vector3(0, 0, 0));
 });
+
+test('TSL swappable TextureNodes disable UUID merging to prevent planet/layer texture aliasing', async () => {
+  const { createSwappableTextureNode, makePlaceholderTexture } = await import('../src/shaders/tslHelpers.ts');
+  const { createPlanetMaterial } = await import('../src/shaders/planetShader.ts');
+
+  const n = createSwappableTextureNode(makePlaceholderTexture(1, 2, 3, 255));
+  assert.equal(n.mergeable, false, 'createSwappableTextureNode must set mergeable = false');
+
+  const mat = createPlanetMaterial({ map: makePlaceholderTexture(200, 120, 60, 255) });
+  const slots = [
+    mat.uniforms.uMap,
+    mat.uniforms.uNormalMap,
+    mat.uniforms.uBumpMap,
+    mat.uniforms.uDisplacementMap,
+    mat.uniforms.uRingPatternMap,
+  ];
+  for (const s of slots) {
+    assert.equal(s.mergeable, false, 'Every planet TextureNode slot must disable mergeable');
+  }
+  const uuids = new Set(slots.map((s) => s.value.uuid));
+  assert.equal(uuids.size, 5, 'All 5 planet TextureNode slots must start with distinct texture UUIDs');
+});

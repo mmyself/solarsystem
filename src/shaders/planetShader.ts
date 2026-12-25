@@ -19,13 +19,12 @@ import {
   pow,
   select,
   smoothstep,
-  texture,
   uniform,
   uv,
   vec2,
   vec3,
 } from 'three/tsl';
-import { attachUniforms } from './tslHelpers.ts';
+import { attachUniforms, createSwappableTextureNode, makePlaceholderTexture } from './tslHelpers.ts';
 
 export interface PlanetShaderOptions {
   map: THREE.Texture;
@@ -43,15 +42,20 @@ export interface PlanetShaderOptions {
 }
 
 export function createPlanetMaterial(opts: PlanetShaderOptions) {
-  const dummyTex = opts.map;
-  const uMap = texture(opts.map);
-  const uNormalMap = texture(opts.normalMap ?? dummyTex);
+  const uMap = createSwappableTextureNode(opts.map);
+  const uNormalMap = createSwappableTextureNode(
+    opts.normalMap ?? makePlaceholderTexture(128, 128, 255, 255)
+  );
   const uHasNormal = uniform(opts.normalMap ? 1.0 : 0.0);
   const uNormalScale = uniform(opts.normalScale ?? 0.8);
-  const uBumpMap = texture(opts.bumpMap ?? dummyTex);
+  const uBumpMap = createSwappableTextureNode(
+    opts.bumpMap ?? makePlaceholderTexture(128, 128, 128, 255)
+  );
   const uHasBump = uniform(opts.bumpMap ? 1.0 : 0.0);
   const uBumpScale = uniform(opts.bumpScale ?? 0.015);
-  const uDisplacementMap = texture(opts.displacementMap ?? dummyTex);
+  const uDisplacementMap = createSwappableTextureNode(
+    opts.displacementMap ?? makePlaceholderTexture(128, 128, 128, 255)
+  );
   const uHasDisplacement = uniform(opts.displacementMap ? 1.0 : 0.0);
   const uDisplacementScale = uniform(opts.displacementScale ?? 0.0);
   const uRoughness = uniform(opts.roughness ?? 0.9);
@@ -64,7 +68,9 @@ export function createPlanetMaterial(opts: PlanetShaderOptions) {
   const uOcc1Pos = uniform(new THREE.Vector3(1e9, 0, 0));
   const uOcc1Radius = uniform(0.0);
   const uHasRingShadow = uniform(opts.ringPatternMap ? 1.0 : 0.0);
-  const uRingPatternMap = texture(opts.ringPatternMap ?? dummyTex);
+  const uRingPatternMap = createSwappableTextureNode(
+    opts.ringPatternMap ?? makePlaceholderTexture(0, 0, 0, 255)
+  );
   const uRingCenter = uniform(new THREE.Vector3(0, 0, 0));
   const uRingNormal = uniform(new THREE.Vector3(0, 1, 0));
   const uRingInner = uniform(1.0);

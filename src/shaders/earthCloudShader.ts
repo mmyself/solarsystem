@@ -25,17 +25,16 @@ import {
   select,
   sin,
   smoothstep,
-  texture,
   uniform,
   uv,
   vec2,
   vec3,
   vec4,
 } from 'three/tsl';
-import { attachUniforms, tslNoise3D } from './tslHelpers.ts';
+import { attachUniforms, createSwappableTextureNode, tslNoise3D } from './tslHelpers.ts';
 
 export function createEarthCloudMaterial(cloudsMap: THREE.Texture) {
-  const uCloudsMap = texture(cloudsMap);
+  const uCloudsMap = createSwappableTextureNode(cloudsMap);
   const uCloudPhase = uniform(0);
   const uSunPos = uniform(new THREE.Vector3(0, 0, 0));
   const uSunRadius = uniform(5.0);

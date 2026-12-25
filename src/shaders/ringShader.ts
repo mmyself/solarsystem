@@ -17,14 +17,13 @@ import {
   select,
   sin,
   smoothstep,
-  texture,
   uniform,
   uv,
   vec2,
   vec3,
   vec4,
 } from 'three/tsl';
-import { attachUniforms } from './tslHelpers.ts';
+import { attachUniforms, createSwappableTextureNode } from './tslHelpers.ts';
 
 export interface RingShaderOptions {
   colorMap: THREE.Texture;
@@ -33,8 +32,8 @@ export interface RingShaderOptions {
 }
 
 export function createRingMaterial(opts: RingShaderOptions) {
-  const uColorMap = texture(opts.colorMap);
-  const uPatternMap = texture(opts.patternMap);
+  const uColorMap = createSwappableTextureNode(opts.colorMap);
+  const uPatternMap = createSwappableTextureNode(opts.patternMap);
   const uOpacity = uniform(opts.opacity);
   const uSunPos = uniform(new THREE.Vector3(0, 0, 0));
   const uSunRadius = uniform(5.0);
