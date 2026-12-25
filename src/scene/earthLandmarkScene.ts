@@ -1202,7 +1202,7 @@ export class EarthLandmarkScene {
     canopyGeo.scale(3.4, .9, 3.4);
     const canopyMat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: .94 });
 
-    const farTreeCount = 110;
+    const farTreeCount = 260;
     const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, farTreeCount);
     const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, farTreeCount);
     const cCanopyNear = new THREE.Color('#a6b468');
@@ -1260,11 +1260,11 @@ export class EarthLandmarkScene {
       allowCenterShade = false
     ): boolean => {
       if (zone === 'flank') {
-        if (e < 42 || e > 265 || Math.abs(s) > 235) return false;
+        if (e < 42 || e > 420 || Math.abs(s) > 440) return false;
         if (e < 105 && Math.abs(s) < 22) return false;
         if (!allowCenterShade && e < 160 && Math.abs(s) < 22) return false;
       } else {
-        if (e < 560 || e > 4400 || Math.abs(s) > 2650) return false;
+        if (e < 520 || e > 5800 || Math.abs(s) > 3600) return false;
       }
       const minSpacing = zone === 'flank' ? 11.0 : 26.0;
       for (const [pe, ps] of placedXZ) {
@@ -1309,6 +1309,13 @@ export class EarthLandmarkScene {
       { ce: 62, cs: 44, r: 24, n: 5 },
       { ce: 120, cs: 68, r: 32, n: 6 },
       { ce: 185, cs: 62, r: 38, n: 5 },
+      // Extended flanking & mid-plain groves bridging wide left/right
+      { ce: 265, cs: -245, r: 58, n: 9 },
+      { ce: 315, cs: -105, r: 62, n: 9 },
+      { ce: 345, cs: 65, r: 64, n: 9 },
+      { ce: 280, cs: 225, r: 60, n: 9 },
+      { ce: 365, cs: 320, r: 66, n: 8 },
+      { ce: 355, cs: -340, r: 66, n: 8 },
     ];
     for (const g of flankGroves) {
       let added = 0;
@@ -1351,6 +1358,19 @@ export class EarthLandmarkScene {
       { ce: 3620, cs: 460, r: 210, n: 9 },
       { ce: 3950, cs: -420, r: 220, n: 9 },
       { ce: 4220, cs: 160, r: 230, n: 9 },
+      // Ultra-wide & deep savanna expansion out to 5.6 km
+      { ce: 2250, cs: 1180, r: 210, n: 10 },
+      { ce: 2450, cs: -1250, r: 210, n: 10 },
+      { ce: 3120, cs: 1450, r: 230, n: 10 },
+      { ce: 3320, cs: -1580, r: 230, n: 10 },
+      { ce: 4480, cs: -860, r: 250, n: 11 },
+      { ce: 4680, cs: 780, r: 250, n: 11 },
+      { ce: 4920, cs: -180, r: 260, n: 11 },
+      { ce: 5240, cs: 1120, r: 270, n: 10 },
+      { ce: 5380, cs: -1240, r: 270, n: 10 },
+      { ce: 5520, cs: 340, r: 270, n: 10 },
+      { ce: 1890, cs: -1080, r: 190, n: 10 },
+      { ce: 1740, cs: 1150, r: 190, n: 10 },
     ];
     for (const g of valleyGroves) {
       let added = 0;
@@ -1362,9 +1382,9 @@ export class EarthLandmarkScene {
     }
     // Scattered solitary valley trees across the open Moroccan plain
     let outerAdded = 0;
-    for (let attempt = 0; attempt < 520 && outerAdded < 68; attempt++) {
-      const e = 740 + acaciaRng() * 3610;
-      const s = (acaciaRng() - 0.5) * 5100;
+    for (let attempt = 0; attempt < 960 && outerAdded < 165; attempt++) {
+      const e = 680 + acaciaRng() * 4980;
+      const s = (acaciaRng() - 0.5) * 6800;
       if (tryAddAcacia(e, s, 'valley')) outerAdded++;
     }
     // Preserve the hero lion-shade tree at index 0, shuffle the rest so Quest lite keeps every grove balanced
@@ -1412,7 +1432,7 @@ export class EarthLandmarkScene {
     interface FloraSpot { e: number; s: number; yaw: number; tiltX: number; tiltZ: number; scale: number; tint: THREE.Color }
     const floraRng = makeRandom(61209);
     const floraByKind: FloraSpot[][] = [[], [], []]; // 0=Chamaerops, 1=Ziziphus, 2=Stipa
-    const counts = [28, 35, 42];
+    const counts = [52, 65, 95];
     const tints = [
       new THREE.Color('#eef5e8'),
       new THREE.Color('#f4f2df'),
@@ -1423,7 +1443,7 @@ export class EarthLandmarkScene {
         let e = 0, s = 0, ok = false;
         for (let attempt = 0; attempt < 24; attempt++) {
           const ang = floraRng() * Math.PI * 2;
-          const r = 3.2 + Math.pow(floraRng(), 0.78) * 31.0;
+          const r = 3.2 + Math.pow(floraRng(), 0.78) * 51.0;
           e = 12.2 + Math.sin(ang) * r;
           s = Math.cos(ang) * r;
           // Keep excavation trench, cave hearth & immediate standing footprint clear
@@ -1610,7 +1630,7 @@ export class EarthLandmarkScene {
           }
           if (fInst.instanceColor) fInst.instanceColor.needsUpdate = true;
           const fullCount = spots.length;
-          const liteCount = Math.max(1, Math.round(fullCount * (140 / acaciaSpots.length)));
+          const liteCount = Math.max(1, Math.round(fullCount * (150 / acaciaSpots.length)));
           acaciaGroups.push({ trunk: tInst, foliage: fInst, spots, fullCount, liteCount });
           this.prehistoric.add(tInst, fInst);
         }

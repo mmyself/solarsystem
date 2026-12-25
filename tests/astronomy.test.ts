@@ -4010,6 +4010,18 @@ test('Jebel Irhoud finds (Zenodo CC-BY-4.0 + Blender) and native Moroccan flora 
   assert.ok(findsSrc.includes("loadNormalizedGlb('/models/irhoud_finds.glb'"));
   const landmarkSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/earthLandmarkScene.ts'), 'utf8');
   assert.ok(landmarkSrc.includes("loadNormalizedGlb('/models/irhoud_flora.glb'"));
+
+  const wlPath = path.resolve(process.cwd(), 'public/models/irhoud_wildlife.glb');
+  assert.ok(fs.existsSync(wlPath), 'Missing public/models/irhoud_wildlife.glb');
+  const wlBuf = fs.readFileSync(wlPath);
+  assert.ok(wlBuf.byteLength > 20_000 && wlBuf.byteLength < 600_000, `Unexpected irhoud_wildlife GLB size: ${wlBuf.byteLength}`);
+  assert.equal(wlBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const wlText = wlBuf.toString('latin1');
+  for (const name of ['Animal_Gazelle', 'Animal_Zebra', 'Animal_Wildebeest', 'Animal_Ostrich', 'Animal_Hyena', 'Animal_Lion', 'Animal_Vulture']) {
+    assert.ok(wlText.includes(name), `Missing ${name} in irhoud_wildlife.glb`);
+  }
+  const savannaSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/irhoudSavanna.ts'), 'utf8');
+  assert.ok(savannaSrc.includes("loadRawGlbTemplate('/models/irhoud_wildlife.glb'"));
 });
 
 test('DUSTUPS Eagle Mountains rocks & Chihuahuan Desert flora GLBs are compact and wired', () => {

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { loadRawGlbTemplate } from './modelLoader.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
 type Height = (x: number, z: number) => number;
@@ -124,18 +125,28 @@ export function gazellePose(time: number, phase: number, east: number, south: nu
 export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
   const rnd = makeRandom(421);
 
-  // 1. Gazellenherden (Gazella atlantica / cuvieri) — MUST remain scene.children[0]!
-  //    Spread noticeably wider apart across the visible lower terrace:
-  //    Herd 0 (far-left slope):         e = 88..106,  s ~ -94
-  //    Herd 1 (center-right nearer):    e = 100..116, s ~ +22
-  //    Herd 2 (right outer savanna):    e = 134..150, s ~ +62
-  const herd = Array.from({ length: 27 }, (_, i) => ({
-    east: (i < 9 ? 88 : i < 18 ? 100 : 134) + rnd() * (i < 9 ? 18.0 : 16.0),
-    south: (i < 9 ? -94 : i < 18 ? 22 : 62) + (i % 9 - 4) * (i < 9 ? 3.6 : i < 18 ? 3.4 : 3.5),
-    phase: Math.floor(i / 9) * 2.1 + rnd() * .48,
-    baseYaw: rnd() * Math.PI * 2,
-    scale: i % 6 === 4 ? .66 : .78 + rnd() * .17,
-  }));
+  // 1. Gazellenherden (Gazella atlantica / cuvieri) — MUST remain parent.children[0]!
+  //    6 herds spread smoothly from the near lower terrace out across the expanded savanna valley:
+  const gazelleHerds: Array<{ e0: number; eSpan: number; s0: number; n: number; sStep: number }> = [
+    { e0: 88, eSpan: 18, s0: -94, n: 9, sStep: 3.6 },
+    { e0: 100, eSpan: 16, s0: 22, n: 9, sStep: 3.4 },
+    { e0: 134, eSpan: 16, s0: 62, n: 9, sStep: 3.5 },
+    { e0: 195, eSpan: 28, s0: -135, n: 13, sStep: 4.0 },
+    { e0: 245, eSpan: 34, s0: 125, n: 13, sStep: 4.2 },
+    { e0: 320, eSpan: 36, s0: -28, n: 13, sStep: 4.1 },
+  ];
+  const herd: Array<{ east: number; south: number; phase: number; baseYaw: number; scale: number }> = [];
+  gazelleHerds.forEach((gh, gi) => {
+    for (let j = 0; j < gh.n; j++) {
+      herd.push({
+        east: gh.e0 + rnd() * gh.eSpan,
+        south: gh.s0 + (j - gh.n * 0.5) * gh.sStep,
+        phase: gi * 1.65 + rnd() * 0.52,
+        baseYaw: rnd() * Math.PI * 2,
+        scale: j % 6 === 4 ? 0.68 : 0.80 + rnd() * 0.18,
+      });
+    }
+  });
   const shape = new THREE.SphereGeometry(1, 8, 6);
   const body = new THREE.InstancedMesh(shape, new THREE.MeshStandardMaterial({ roughness: .95 }), herd.length * 27);
   body.name = 'IrhoudGazelles';
@@ -147,7 +158,7 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
   const root = new THREE.Object3D(), part = new THREE.Object3D();
   const color = new THREE.Color();
 
-  // 2. Savanna grass tufts spread smoothly across the visible lower terrace
+  // 2. Savanna grass tufts expanded wide & deep across the lower terrace & savanna plain (1 draw call!)
   const straw = new THREE.BufferGeometry();
   const blades: number[] = [];
   for (let i = 0; i < 12; i++) {
@@ -156,19 +167,19 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
   }
   straw.setAttribute('position', new THREE.Float32BufferAttribute(blades, 3));
   straw.computeVertexNormals();
-  const grass = new THREE.InstancedMesh(straw, new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 2200);
+  const grass = new THREE.InstancedMesh(straw, new THREE.MeshLambertMaterial({ side: THREE.DoubleSide }), 5500);
   grass.name = 'IrhoudSavannaGrass';
   grass.frustumCulled = false;
   const grassSpots: Array<{ x: number; z: number; yaw: number; scale: number }> = [];
   for (let i = 0; i < grass.count; i++) {
-    const x = 76 + Math.pow(rnd(), 0.88) * 102;
-    const z = -150 + rnd() * 280;
+    const x = 66 + Math.pow(rnd(), 0.92) * 314;
+    const z = -340 + rnd() * 660;
     const yaw = rnd() * 6.28;
     const edgeFade = 1 - Math.max(
-      THREE.MathUtils.smoothstep(Math.abs(z + 10), 95, 145) * 0.42,
-      THREE.MathUtils.smoothstep(x, 152, 180) * 0.35
+      THREE.MathUtils.smoothstep(Math.abs(z + 10), 220, 330) * 0.40,
+      THREE.MathUtils.smoothstep(x, 310, 380) * 0.32
     );
-    const scale = (.85 + rnd() * .78) * edgeFade;
+    const scale = (.85 + rnd() * .88) * edgeFade;
     grassSpots.push({ x, z, yaw, scale });
     root.position.set(x, terraceHeight(x, z), z);
     root.rotation.set(0, yaw, 0);
@@ -180,9 +191,9 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
   parent.add(grass);
   let lastHeightFn: Height = terraceHeight;
 
-  // 3. Shared low-poly InstancedMesh for ALL additional Jebel Irhoud (~315 ka) Pleistocene fauna (1 draw call!)
+  // 3. Shared low-poly InstancedMesh for Pleistocene fallback & carcass (1 draw call!)
   const megaGeo = new THREE.SphereGeometry(1, 7, 5);
-  const megaMax = 380;
+  const megaMax = 960;
   const megafauna = new THREE.InstancedMesh(
     megaGeo,
     new THREE.MeshStandardMaterial({ roughness: .92 }),
@@ -194,40 +205,57 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
   megafauna.castShadow = false;
   parent.add(megafauna);
 
-  // Wider-spaced herds giving each species natural breathing room
-  const zebras = Array.from({ length: 9 }, (_, i) => ({
-    e: 148 + (rnd() - .5) * 24,
-    s: -78 + (i - 4) * 3.8 + (rnd() - .5) * 2.2,
-    phase: rnd() * .65 + i * .11,
-    baseYaw: (rnd() - .5) * 1.4,
-    scale: .90 + rnd() * .14,
-  }));
-  const wildebeest = Array.from({ length: 11 }, (_, i) => ({
-    e: 142 + (rnd() - .5) * 22,
-    s: 54 + (i - 5) * 3.4 + (rnd() - .5) * 2.2,
-    phase: 1.4 + rnd() * .55 + i * .09,
-    baseYaw: Math.PI * .5 + (rnd() - .5) * 1.4,
-    scale: .88 + rnd() * .18,
-    isHartebeest: i % 3 === 0,
-  }));
-  const ostriches = Array.from({ length: 5 }, (_, i) => ({
-    e: 124 + (rnd() - .5) * 14,
-    s: 40 + (i - 2) * 4.2 + (rnd() - .5) * 1.8,
-    phase: 0.35 + i * .22,
-    baseYaw: (rnd() - .5) * 1.8,
-    male: i < 3,
-    scale: .90 + rnd() * .12,
-  }));
-  // 2 carcass-circling hyenas + 1 roaming patrol hyena (index 2) triggering prey fleeing!
-  const hyenas = Array.from({ length: 3 }, (_, i) => ({
+  // Expanded Pleistocene herds across near terrace & deeper savanna valley
+  const zebras = Array.from({ length: 24 }, (_, i) => {
+    const g = i < 9 ? 0 : i < 17 ? 1 : 2;
+    const ce = g === 0 ? 148 : g === 1 ? 232 : 345;
+    const cs = g === 0 ? -78 : g === 1 ? -190 : 88;
+    return {
+      e: ce + (rnd() - .5) * 30,
+      s: cs + ((i % 8) - 3.5) * 4.2 + (rnd() - .5) * 2.4,
+      phase: rnd() * .65 + i * .11,
+      baseYaw: (rnd() - .5) * 1.4,
+      scale: .90 + rnd() * .16,
+    };
+  });
+  const wildebeest = Array.from({ length: 30 }, (_, i) => {
+    const g = i < 11 ? 0 : i < 21 ? 1 : 2;
+    const ce = g === 0 ? 142 : g === 1 ? 268 : 378;
+    const cs = g === 0 ? 54 : g === 1 ? -32 : -158;
+    return {
+      e: ce + (rnd() - .5) * 30,
+      s: cs + ((i % 10) - 4.5) * 3.8 + (rnd() - .5) * 2.2,
+      phase: 1.4 + rnd() * .55 + i * .09,
+      baseYaw: Math.PI * .5 + (rnd() - .5) * 1.4,
+      scale: .88 + rnd() * .18,
+      isHartebeest: i % 3 === 0,
+    };
+  });
+  const ostriches = Array.from({ length: 12 }, (_, i) => {
+    const g = i < 5 ? 0 : 1;
+    const ce = g === 0 ? 124 : 288;
+    const cs = g === 0 ? 40 : 165;
+    return {
+      e: ce + (rnd() - .5) * 20,
+      s: cs + ((i % 6) - 2.5) * 4.8 + (rnd() - .5) * 2.0,
+      phase: 0.35 + i * .22,
+      baseYaw: (rnd() - .5) * 1.8,
+      male: i % 2 === 0,
+      scale: .90 + rnd() * .14,
+    };
+  });
+  // 2 carcass-circling hyenas + 3 roaming patrol hyenas across the expanded valley
+  const hyenas = Array.from({ length: 5 }, (_, i) => ({
     radius: 3.3 + i * 1.4,
-    speed: (i % 2 === 0 ? 1 : -1) * (.22 + i * .05),
-    phase: i * 2.1,
-    scale: .92 + i * .05,
-    patrol: i === 2,
+    speed: (i % 2 === 0 ? 1 : -1) * (.22 + (i % 3) * .05),
+    phase: i * 1.45,
+    scale: .92 + (i % 3) * .05,
+    patrol: i >= 2,
+    patrolCenterE: i === 2 ? 124 : i === 3 ? 215 : 300,
+    patrolCenterS: i === 2 ? -1 : i === 3 ? -120 : 95,
   }));
 
-  // 4. Sleek, small broad-winged Vulture Kettle (16 vultures / 10 lite) over the carcass!
+  // 4. Broad-winged Vulture Kettles (16 over carcass + 8 in a second distant thermal at (260, 75))
   const wings = new THREE.BufferGeometry();
   wings.setAttribute('position', new THREE.Float32BufferAttribute([
     -.34, 0, -.09,   .05, .02, -.24,   .58, .05, -.20,   1.18, .16, -.02,
@@ -239,10 +267,75 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
   wings.computeVertexNormals();
   const birds = new THREE.InstancedMesh(wings, new THREE.MeshLambertMaterial({
     color: 0x4b3d2f, side: THREE.DoubleSide,
-  }), 32);
+  }), 48);
   birds.name = 'IrhoudVultureKettle';
   birds.frustumCulled = false;
   parent.add(birds);
+
+  // --- Optional Blender 5.3.1 sculpted wildlife InstancedMeshes (1 draw call per species!) ---
+  interface BlenderWildlifeSet {
+    gazelles: THREE.InstancedMesh;
+    zebras: THREE.InstancedMesh;
+    wildebeest: THREE.InstancedMesh;
+    ostriches: THREE.InstancedMesh;
+    hyenas: THREE.InstancedMesh;
+    lions: THREE.InstancedMesh;
+    vultures: THREE.InstancedMesh;
+  }
+  let blenderSet: BlenderWildlifeSet | null = null;
+  if (typeof window !== 'undefined') {
+    void loadRawGlbTemplate('/models/irhoud_wildlife.glb', true)
+      .then((raw) => {
+        if (!parent.parent) return;
+        const makeInst = (nodeName: string, instName: string, maxCount: number, castShadow: boolean): THREE.InstancedMesh | null => {
+          let src: THREE.Mesh | null = null;
+          raw.traverse((o) => {
+            const m = o as THREE.Mesh;
+            if (!src && m.isMesh && (m.name === nodeName || m.parent?.name === nodeName)) src = m;
+          });
+          if (!src) return null;
+          const sm = src as THREE.Mesh;
+          const geo = sm.geometry.clone();
+          const mat = Array.isArray(sm.material) ? sm.material[0] : sm.material;
+          const im = new THREE.InstancedMesh(geo, mat, maxCount);
+          im.name = instName;
+          im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+          im.frustumCulled = false;
+          im.castShadow = castShadow;
+          im.receiveShadow = true;
+          parent.add(im);
+          return im;
+        };
+        const gaz = makeInst('Animal_Gazelle', 'BlenderGazelles', herd.length, true);
+        const zeb = makeInst('Animal_Zebra', 'BlenderZebras', zebras.length, false);
+        const wil = makeInst('Animal_Wildebeest', 'BlenderWildebeest', wildebeest.length, false);
+        const ost = makeInst('Animal_Ostrich', 'BlenderOstriches', ostriches.length, false);
+        const hye = makeInst('Animal_Hyena', 'BlenderHyenas', hyenas.length, false);
+        const lio = makeInst('Animal_Lion', 'BlenderLions', 2, true);
+        const vul = makeInst('Animal_Vulture', 'BlenderVultures', 24, false);
+        if (!gaz || !zeb || !wil || !ost || !hye || !lio || !vul) return;
+
+        // Subtle per-instance coat tinting (ostriches: dark male vs sandy female; wildebeest vs hartebeest)
+        for (let i = 0; i < herd.length; i++) gaz.setColorAt(i, new THREE.Color(i % 3 === 0 ? 0xede0cc : 0xffffff));
+        for (let i = 0; i < zebras.length; i++) zeb.setColorAt(i, new THREE.Color(0xffffff).multiplyScalar(0.92 + (i % 3) * 0.04));
+        for (let i = 0; i < wildebeest.length; i++) wil.setColorAt(i, new THREE.Color(wildebeest[i].isHartebeest ? 0xdca56c : 0xffffff));
+        for (let i = 0; i < ostriches.length; i++) ost.setColorAt(i, new THREE.Color(ostriches[i].male ? 0x3b3634 : 0xbaa587));
+        for (let i = 0; i < hyenas.length; i++) hye.setColorAt(i, new THREE.Color(0xffffff).multiplyScalar(0.9 + (i % 3) * 0.06));
+        lio.setColorAt(0, new THREE.Color(0xffffff));
+        lio.setColorAt(1, new THREE.Color(0xdcc296));
+        for (let i = 0; i < 24; i++) vul.setColorAt(i, new THREE.Color(0xffffff).multiplyScalar(0.92 + (i % 3) * 0.05));
+        for (const im of [gaz, zeb, wil, ost, hye, lio, vul]) {
+          if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        }
+        blenderSet = { gazelles: gaz, zebras: zeb, wildebeest: wil, ostriches: ost, hyenas: hye, lions: lio, vultures: vul };
+        // Hide ellipsoid fallback animal clouds (megafauna stays visible ONLY for the 11 carcass ellipsoids)
+        body.visible = false;
+        birds.visible = false;
+      })
+      .catch(() => {
+        // Keep synchronous ellipsoid fallback on load failure
+      });
+  }
 
   // Track last facing angle per animal so stationary grazing animals never snap-rotate
   const gazelleLastYaw = herd.map((a) => a.baseYaw);
@@ -290,7 +383,8 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
       }
       grass.instanceMatrix.needsUpdate = true;
     }
-    grass.count = lite ? 1050 : 2200;
+    grass.count = lite ? 1500 : 5500;
+    const useBlender = blenderSet !== null;
 
     // --- Compute active predator positions FIRST so prey can react & flee! ---
     const predators: PredatorThreat[] = [];
@@ -318,9 +412,9 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
     for (let i = 0; i < hCount; i++) {
       const h = hyenas[i];
       if (h.patrol) {
-        const ang = time * 0.085 + 0.9;
-        const px = 124 + Math.cos(ang) * 20;
-        const pz = -1 + Math.sin(ang) * 45;
+        const ang = time * 0.085 + 0.9 + i * 1.7;
+        const px = h.patrolCenterE + Math.cos(ang) * 20;
+        const pz = h.patrolCenterS + Math.sin(ang) * 45;
         const vx = -20 * 0.085 * Math.sin(ang);
         const vz = 45 * 0.085 * Math.cos(ang);
         const yaw = savannaHeading(vx, vz);
@@ -343,7 +437,7 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
     }
 
     // --- 1. Gazellenherden (calm standing/grazing + reactive fleeing) ---
-    const size = lite ? 18 : herd.length;
+    const size = lite ? 22 : herd.length;
     for (let i = 0; i < size; i++) {
       const animal = herd[i];
       const basePose = gazellePose(time, animal.phase, animal.east, animal.south);
@@ -366,7 +460,17 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
       const alert = flee.fleeing ? 1 : THREE.MathUtils.smoothstep(Math.sin(time * .24 + animal.phase * 3.1), .68, .92);
       const grazing = flee.fleeing ? 0 : (1 - THREE.MathUtils.smoothstep(baseSpeed, 0.06, 0.35)) * (1 - alert);
 
-      root.position.set(x, height(x, z), z);
+      const gy = height(x, z);
+      if (useBlender && blenderSet) {
+        root.position.set(x, gy + Math.abs(stride) * 0.055, z);
+        root.rotation.set(0, yaw, -0.15 * grazing, 'YXZ');
+        root.scale.setScalar(animal.scale * 1.05);
+        root.updateMatrix();
+        blenderSet.gazelles.setMatrixAt(i, root.matrix);
+        continue;
+      }
+
+      root.position.set(x, gy, z);
       root.rotation.set(0, yaw, 0);
       root.scale.setScalar(animal.scale);
       root.updateMatrix();
@@ -407,14 +511,19 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
         }
       }
     }
-    body.count = count;
-    if (count > colored && body.instanceColor) {
-      body.instanceColor.needsUpdate = true;
-      colored = count;
+    if (useBlender && blenderSet) {
+      blenderSet.gazelles.count = size;
+      blenderSet.gazelles.instanceMatrix.needsUpdate = true;
+    } else {
+      body.count = count;
+      if (count > colored && body.instanceColor) {
+        body.instanceColor.needsUpdate = true;
+        colored = count;
+      }
     }
 
     // --- 2. Equus mauritanicus (Zebras) — calm standing/grazing + fleeing ---
-    const zCount = lite ? 6 : zebras.length;
+    const zCount = lite ? 8 : zebras.length;
     for (let i = 0; i < zCount; i++) {
       const z = zebras[i];
       const w = intermittentWander(time, z.phase, 2.8, 8.8, 0.036, zebraLastYaw[i]);
@@ -427,7 +536,16 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
       const moveAmt = flee.fleeing ? 1 : THREE.MathUtils.smoothstep(w.speed, 0.06, 0.45);
       const stride = Math.sin(time * (flee.fleeing ? 8.0 : 4.2) + z.phase) * (flee.fleeing ? .34 : .24) * moveAmt;
       const headDip = (1 - moveAmt) * (0.45 + 0.45 * Math.sin(time * 0.35 + i * 1.9));
-      root.position.set(flee.x, height(flee.x, flee.z), flee.z);
+      const zy = height(flee.x, flee.z);
+      if (useBlender && blenderSet) {
+        root.position.set(flee.x, zy + Math.abs(stride) * 0.06, flee.z);
+        root.rotation.set(0, yaw, -0.10 * headDip, 'YXZ');
+        root.scale.setScalar(z.scale * 1.0);
+        root.updateMatrix();
+        blenderSet.zebras.setMatrixAt(i, root.matrix);
+        continue;
+      }
+      root.position.set(flee.x, zy, flee.z);
       root.rotation.set(0, yaw, 0);
       root.scale.setScalar(z.scale * .96);
       root.updateMatrix();
@@ -446,7 +564,7 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
     }
 
     // --- 3. Connochaetes & Alcelaphus (Streifengnus & Kuhantilopen) — calm grazing + fleeing ---
-    const wCount = lite ? 7 : wildebeest.length;
+    const wCount = lite ? 10 : wildebeest.length;
     for (let i = 0; i < wCount; i++) {
       const wb = wildebeest[i];
       const w = intermittentWander(time, wb.phase, 2.8, 9.5, 0.031, wildeLastYaw[i]);
@@ -460,7 +578,16 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
       const stride = Math.sin(time * (flee.fleeing ? 7.5 : 3.6) + wb.phase) * (flee.fleeing ? .30 : .20) * moveAmt;
       const coat = wb.isHartebeest ? 0x9c6d42 : 0x56514b;
       const dark = 0x2b2622;
-      root.position.set(flee.x, height(flee.x, flee.z), flee.z);
+      const wy = height(flee.x, flee.z);
+      if (useBlender && blenderSet) {
+        root.position.set(flee.x, wy + Math.abs(stride) * 0.055, flee.z);
+        root.rotation.set(0, yaw, 0, 'YXZ');
+        root.scale.setScalar(wb.scale * 1.0);
+        root.updateMatrix();
+        blenderSet.wildebeest.setMatrixAt(i, root.matrix);
+        continue;
+      }
+      root.position.set(flee.x, wy, flee.z);
       root.rotation.set(0, yaw, 0);
       root.scale.setScalar(wb.scale * .96);
       root.updateMatrix();
@@ -478,7 +605,7 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
     }
 
     // --- 4. Struthio camelus (Nordafrikanische Strauße) — calm standing + reactive sprinting ---
-    const oCount = lite ? 3 : ostriches.length;
+    const oCount = lite ? 4 : ostriches.length;
     for (let i = 0; i < oCount; i++) {
       const o = ostriches[i];
       const w = intermittentWander(time, o.phase, 5.8, 7.6, 0.044, ostrichLastYaw[i]);
@@ -492,7 +619,16 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
       const stride = Math.sin(time * (flee.fleeing ? 8.8 : 4.8) + o.phase) * (flee.fleeing ? .42 : .30) * moveAmt;
       const bodyCol = o.male ? 0x222020 : 0x877660;
       const wingCol = o.male ? 0xf2efe8 : 0x9b8a72;
-      root.position.set(flee.x, height(flee.x, flee.z), flee.z);
+      const oy = height(flee.x, flee.z);
+      if (useBlender && blenderSet) {
+        root.position.set(flee.x, oy + Math.abs(stride) * 0.06, flee.z);
+        root.rotation.set(0, yaw, 0, 'YXZ');
+        root.scale.setScalar(o.scale * 0.98);
+        root.updateMatrix();
+        blenderSet.ostriches.setMatrixAt(i, root.matrix);
+        continue;
+      }
+      root.position.set(flee.x, oy, flee.z);
       root.rotation.set(0, yaw, 0);
       root.scale.setScalar(o.scale * .95);
       root.updateMatrix();
@@ -523,11 +659,20 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
     mPart(-.52, .14, .52, .44, .055, .055, 0, .22, 0, 0x8d633a);
     mPart(-.64, .14, -.46, .42, .055, .055, 0, -.25, 0, 0x8d633a);
 
-    // --- 6. Crocuta crocuta (Tüpfelhyänen: 2 am Kadaver, 1 auf Patrouille) ---
+    // --- 6. Crocuta crocuta (Tüpfelhyänen: 2 am Kadaver, 3 auf Patrouille) ---
     for (let i = 0; i < hCount; i++) {
       const h = hyenas[i];
       const hp = hyenaPositions[i];
-      root.position.set(hp.x, height(hp.x, hp.z), hp.z);
+      const hy = height(hp.x, hp.z);
+      if (useBlender && blenderSet) {
+        root.position.set(hp.x, hy + Math.abs(hp.stride) * 0.05, hp.z);
+        root.rotation.set(0, hp.yaw, 0, 'YXZ');
+        root.scale.setScalar(h.scale * 1.0);
+        root.updateMatrix();
+        blenderSet.hyenas.setMatrixAt(i, root.matrix);
+        continue;
+      }
+      root.position.set(hp.x, hy, hp.z);
       root.rotation.set(0, hp.yaw, 0);
       root.scale.setScalar(h.scale * .96);
       root.updateMatrix();
@@ -548,23 +693,50 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
       ? savannaHeading(lionVx, lionVz)
       : savannaHeading(CARCASS_E - lionX, CARCASS_S - lionZ) + Math.sin(time * .24) * .08;
     const lionLeg = lionMoving ? Math.sin(time * 4.4) * .22 : 0;
-    root.position.set(lionX, height(lionX, lionZ), lionZ);
-    root.rotation.set(0, lionYaw, 0);
-    root.scale.setScalar(1.08);
-    root.updateMatrix();
-    const tawny = 0xc59a57, mane = 0x523822;
-    const lionLift = lionMoving ? .24 : 0;
-    mPart(0, .38 + lionLift, 0, .88, .30, .34, 0, 0, -.04, tawny);
-    mPart(.58, .58 + lionLift, 0, .40, .40, .38, 0, 0, .12, mane);
-    mPart(.78, .72 + lionLift, 0, .24, .21, .21, 0, 0, -.08, tawny);
-    mPart(.98, .66 + lionLift, 0, .11, .10, .11, 0, 0, -.12, 0x3b2a1c);
-    mPart(.72, .92 + lionLift, .16, .08, .09, .05, 0, 0, 0, tawny);
-    mPart(.72, .92 + lionLift, -.16, .08, .09, .05, 0, 0, 0, tawny);
-    mPart(.76 - lionLift * .9, .16 + lionLift * .4, .20, .34 - lionLift * .9, .11 + lionLift * .8, .11, 0, 0, lionLeg, tawny);
-    mPart(.76 - lionLift * .9, .16 + lionLift * .4, -.20, .34 - lionLift * .9, .11 + lionLift * .8, .11, 0, 0, -lionLeg, tawny);
-    mPart(-.62, .20 + lionLift * .2, .24, .32 - lionLift * .8, .14 + lionLift * .7, .14, 0, 0, -lionLeg, tawny);
-    mPart(-.62, .20 + lionLift * .2, -.24, .32 - lionLift * .8, .14 + lionLift * .7, .14, 0, 0, lionLeg, tawny);
-    mPart(-.96, .16 + lionLift * .6, .12, .26, .06, .06, 0, -.4, 0, 0x452d1a);
+    const ly = height(lionX, lionZ);
+    if (useBlender && blenderSet) {
+      root.position.set(lionX, ly + Math.abs(lionLeg) * 0.04, lionZ);
+      root.rotation.set(0, lionYaw, 0, 'YXZ');
+      root.scale.setScalar(1.08);
+      root.updateMatrix();
+      blenderSet.lions.setMatrixAt(0, root.matrix);
+      // Companion lioness resting calmly in the shade beside the hero lion
+      const l2x = LION_HOME_E + 2.6;
+      const l2z = LION_HOME_S - 2.2;
+      root.position.set(l2x, height(l2x, l2z) - 0.14, l2z);
+      root.rotation.set(0, lionYaw + 0.65, 0, 'YXZ');
+      root.scale.setScalar(0.92);
+      root.updateMatrix();
+      blenderSet.lions.setMatrixAt(1, root.matrix);
+      blenderSet.lions.count = 2;
+      blenderSet.zebras.count = zCount;
+      blenderSet.wildebeest.count = wCount;
+      blenderSet.ostriches.count = oCount;
+      blenderSet.hyenas.count = hCount;
+      blenderSet.zebras.instanceMatrix.needsUpdate = true;
+      blenderSet.wildebeest.instanceMatrix.needsUpdate = true;
+      blenderSet.ostriches.instanceMatrix.needsUpdate = true;
+      blenderSet.hyenas.instanceMatrix.needsUpdate = true;
+      blenderSet.lions.instanceMatrix.needsUpdate = true;
+    } else {
+      root.position.set(lionX, ly, lionZ);
+      root.rotation.set(0, lionYaw, 0);
+      root.scale.setScalar(1.08);
+      root.updateMatrix();
+      const tawny = 0xc59a57, mane = 0x523822;
+      const lionLift = lionMoving ? .24 : 0;
+      mPart(0, .38 + lionLift, 0, .88, .30, .34, 0, 0, -.04, tawny);
+      mPart(.58, .58 + lionLift, 0, .40, .40, .38, 0, 0, .12, mane);
+      mPart(.78, .72 + lionLift, 0, .24, .21, .21, 0, 0, -.08, tawny);
+      mPart(.98, .66 + lionLift, 0, .11, .10, .11, 0, 0, -.12, 0x3b2a1c);
+      mPart(.72, .92 + lionLift, .16, .08, .09, .05, 0, 0, 0, tawny);
+      mPart(.72, .92 + lionLift, -.16, .08, .09, .05, 0, 0, 0, tawny);
+      mPart(.76 - lionLift * .9, .16 + lionLift * .4, .20, .34 - lionLift * .9, .11 + lionLift * .8, .11, 0, 0, lionLeg, tawny);
+      mPart(.76 - lionLift * .9, .16 + lionLift * .4, -.20, .34 - lionLift * .9, .11 + lionLift * .8, .11, 0, 0, -lionLeg, tawny);
+      mPart(-.62, .20 + lionLift * .2, .24, .32 - lionLift * .8, .14 + lionLift * .7, .14, 0, 0, -lionLeg, tawny);
+      mPart(-.62, .20 + lionLift * .2, -.24, .32 - lionLift * .8, .14 + lionLift * .7, .14, 0, 0, lionLeg, tawny);
+      mPart(-.96, .16 + lionLift * .6, .12, .26, .06, .06, 0, -.4, 0, 0x452d1a);
+    }
 
     megafauna.count = mCount;
     if (mCount > mColored && megafauna.instanceColor) {
@@ -572,24 +744,33 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
       mColored = mCount;
     }
 
-    // --- 8. Geier-Thermik / Vulture Kettle centered directly over the carcass (128, -6) ---
+    // --- 8. Geier-Thermik / Vulture Kettles (16 over carcass + 8 in second thermal at (260, 75)) ---
     const carcassY = height(CARCASS_E, CARCASS_S);
-    const vultures = lite ? 10 : 16;
+    const therm2Y = height(260, 75);
+    const vultures = lite ? 10 : 24;
     for (let i = 0; i < vultures; i++) {
-      const lower = i < 6;
-      const speed = lower ? (.28 + i * .025) : (.15 + (i - 6) * .012);
-      const a = time * speed + i * (lower ? 1.05 : 0.63);
-      const radius = lower ? (7.0 + i * 1.6) : (14.0 + (i - 6) * 2.0);
+      const inTherm2 = i >= 16;
+      const idx = inTherm2 ? i - 16 : i;
+      const lower = !inTherm2 && idx < 6;
+      const speed = lower ? (.28 + idx * .025) : (.15 + idx * .012);
+      const a = time * speed + idx * (lower ? 1.05 : 0.63);
+      const radius = lower ? (7.0 + idx * 1.6) : (14.0 + idx * 2.2);
       const alt = lower
-        ? (10.0 + i * 2.6 + Math.sin(a * 1.5) * 1.3)
-        : (28.0 + (i - 6) * 3.8 + Math.sin(a * 1.3) * 2.4);
+        ? (10.0 + idx * 2.6 + Math.sin(a * 1.5) * 1.3)
+        : (28.0 + idx * 3.8 + Math.sin(a * 1.3) * 2.4);
       const vx = -radius * speed * Math.sin(a);
       const vz = radius * speed * Math.cos(a);
-      root.position.set(
-        CARCASS_E + radius * Math.cos(a),
-        carcassY + alt,
-        CARCASS_S + radius * Math.sin(a)
-      );
+      const cx = inTherm2 ? 260 : CARCASS_E;
+      const cz = inTherm2 ? 75 : CARCASS_S;
+      const baseAlt = inTherm2 ? therm2Y : carcassY;
+      root.position.set(cx + radius * Math.cos(a), baseAlt + alt, cz + radius * Math.sin(a));
+      root.rotation.set(0.24, savannaHeading(vx, vz), 0, 'YXZ');
+      root.scale.setScalar(lower ? 0.85 : 0.72);
+      root.updateMatrix();
+      if (useBlender && blenderSet) {
+        blenderSet.vultures.setMatrixAt(i, root.matrix);
+        continue;
+      }
       root.rotation.set(0, savannaHeading(vx, vz), .24, 'YXZ');
       root.scale.setScalar(lower ? 0.68 : 0.54);
       root.updateMatrix();
@@ -602,9 +783,14 @@ export function createSavanna(parent: THREE.Group, terraceHeight: Height) {
         birds.setMatrixAt(2 * i + wing, part.matrix.premultiply(root.matrix));
       }
     }
-    birds.count = vultures * 2;
-    body.instanceMatrix.needsUpdate = true;
+    if (useBlender && blenderSet) {
+      blenderSet.vultures.count = vultures;
+      blenderSet.vultures.instanceMatrix.needsUpdate = true;
+    } else {
+      birds.count = vultures * 2;
+      body.instanceMatrix.needsUpdate = true;
+      birds.instanceMatrix.needsUpdate = true;
+    }
     megafauna.instanceMatrix.needsUpdate = true;
-    birds.instanceMatrix.needsUpdate = true;
   };
 }
