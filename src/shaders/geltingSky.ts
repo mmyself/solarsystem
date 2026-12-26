@@ -77,6 +77,7 @@ export function createCoastalUniforms() {
     uWeather: texture(createWeatherTexture()),
     uWind: uniform(new THREE.Vector2()),
     uConditions: uniform(new THREE.Vector4(0, 0, 0, 0)),
+    uClearSky: uniform(0),
     uCoastalHaze: uniform(new THREE.Vector4(0, 0, 0, 0)),
     uWaveTime: uniform(0),
     uTime: uniform(0),
@@ -185,7 +186,7 @@ export function createCoastalSkyTsl(uniforms: CoastalUniforms) {
     return mix(
       vec3(skyIn),
       cloudLight(light, dayIn, twilightIn, towardSun),
-      smoothstep(0.45, 0.63, mask).mul(smoothstep(0.015, 0.19, ray.y)).mul(0.83)
+      smoothstep(0.45, 0.63, mask).mul(smoothstep(0.015, 0.19, ray.y)).mul(0.83).mul(float(1.0).sub(uniforms.uClearSky))
     );
   });
 
@@ -326,7 +327,7 @@ export function createGeltingSky(uniforms: CoastalUniforms): MeshBasicNodeMateri
     const disc = float(1.0).sub(smoothstep(0.0042, 0.0051, radius));
     colVar.addAssign(tslSolarTint(sun.y).mul(16.0).mul(disc).mul(smoothstep(-0.008, 0.003, ray.y)));
 
-    If(ray.y.greaterThan(0.012).and(twilight.greaterThan(0.001)), () => {
+    If(ray.y.greaterThan(0.012).and(twilight.greaterThan(0.001)).and(uniforms.uClearSky.lessThan(0.999)), () => {
       const thin = sky.thinClouds(colVar, ray, eye, day, twilight);
       const hazeMask = smoothstep(0.012, 0.18, ray.y);
       const stepM = float(340.0).div(max(ray.y, float(0.09)).mul(12.0));
@@ -355,7 +356,7 @@ export function createGeltingSky(uniforms: CoastalUniforms): MeshBasicNodeMateri
         });
       });
       const vol = mix(colVar, colVar.mul(transmittance).add(scattered), hazeMask);
-      colVar.assign(mix(colVar, select(uniforms.uLite, thin, vol), twilight));
+      colVar.assign(mix(colVar, select(uniforms.uLite, thin, vol), twilight.mul(float(1.0).sub(uniforms.uClearSky))));
     });
 
     const horizon = exp(max(ray.y, float(0.0)).negate().mul(5.0));

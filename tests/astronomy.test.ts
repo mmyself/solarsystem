@@ -185,7 +185,7 @@ import {
   sampleGeltingWalkHeightM,
 } from '../src/scene/geltingDikeScene.ts';
 import { createGeltingVisitors, promenadePose } from '../src/scene/geltingVisitors.ts';
-import { CoastalWeather } from '../src/scene/coastalWeather.ts';
+import { CoastalWeather, weatherLabels, weatherModes } from '../src/scene/coastalWeather.ts';
 import { animatePondSplash, createLilyPad, createPadLayers, createPondSpray } from '../src/scene/pondDetails.ts';
 import { createBalticGeometry } from '../src/shaders/balticSea.ts';
 import { INTERSTELLAR_LANDMARKS, computeSolBeaconVisuals } from '../src/scene/interstellarScene.ts';
@@ -2151,6 +2151,23 @@ test('Automatic Gelting weather cycles through rain, storm and fog until manuall
   weather.select('fair');
   weather.advance(120);
   assert.equal(weather.levels.length(), 0);
+});
+
+test('Gelting clear (Wolkenfrei) weather smoothly clears sky clouds and keeps calm levels', () => {
+  assert.ok(weatherModes.includes('clear'));
+  assert.equal(weatherLabels.clear, 'Wolkenfrei');
+  const weather = new CoastalWeather();
+  assert.equal(weather.clearSky, 0);
+  weather.select('clear');
+  weather.advance(2.5);
+  assert.ok(weather.clearSky > 0.4 && weather.clearSky < 0.6, `Expected mid ramp, got ${weather.clearSky}`);
+  assert.equal(weather.levels.length(), 0);
+  weather.advance(2.5);
+  assert.equal(weather.clearSky, 1);
+  assert.equal(weather.levels.length(), 0);
+  weather.select('fair');
+  weather.advance(5);
+  assert.equal(weather.clearSky, 0);
 });
 
 test('Gelting promenade turns stay clear of barriers and keep the gait continuous across laps', () => {

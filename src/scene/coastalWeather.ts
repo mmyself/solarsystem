@@ -16,12 +16,13 @@ import {
 import { coastalEyeNode, type CoastalUniforms } from '../shaders/geltingSky.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
-export const weatherModes = ['fair', 'clouds', 'fog', 'rain', 'storm', 'auto'] as const;
+export const weatherModes = ['clear', 'fair', 'clouds', 'fog', 'rain', 'storm', 'auto'] as const;
 export type WeatherMode = typeof weatherModes[number];
-export const weatherLabels = { fair: 'Heiter', clouds: 'Wolkenfront', fog: 'Küstennebel', rain: 'Regen', storm: 'Sturm', auto: 'Auto' };
+export const weatherLabels = { clear: 'Wolkenfrei', fair: 'Heiter', clouds: 'Wolkenfront', fog: 'Küstennebel', rain: 'Regen', storm: 'Sturm', auto: 'Auto' };
 
 // Cloud cover, sea fog, precipitation and wind above the usual sea breeze.
 const presets = {
+  clear: new THREE.Vector4(0, 0, 0, 0),
   fair: new THREE.Vector4(0, 0, 0, 0),
   clouds: new THREE.Vector4(0.54, 0, 0, 0.21),
   fog: new THREE.Vector4(0.42, 1, 0, 0),
@@ -33,6 +34,8 @@ const cycle = ['clouds', 'rain', 'storm', 'rain', 'clouds', 'fog', 'fair'] as co
 export class CoastalWeather {
   readonly levels = presets.fair.clone();
   private readonly start = presets.fair.clone();
+  private clearStart = 0;
+  public clearSky = 0;
   private selection: WeatherMode = 'fair';
   private elapsed = 0;
   private step = 0;
@@ -45,18 +48,21 @@ export class CoastalWeather {
   select(mode: WeatherMode): void {
     if (mode === this.selection) return;
     this.start.copy(this.levels);
+    this.clearStart = this.clearSky;
     this.selection = mode;
     this.elapsed = this.step = 0;
   }
 
   advance(dt: number): void {
     this.elapsed += dt;
+    const t = THREE.MathUtils.smoothstep(this.elapsed, 0, 5);
+    this.clearSky = THREE.MathUtils.lerp(this.clearStart, this.selection === 'clear' ? 1 : 0, t);
     if (this.selection === 'auto') {
       this.step = Math.floor(this.elapsed / 45) % cycle.length;
       const from = this.elapsed < 45 ? this.start : presets[cycle[(this.step + cycle.length - 1) % cycle.length]];
       this.levels.lerpVectors(from, presets[cycle[this.step]], THREE.MathUtils.smoothstep(this.elapsed % 45, 0, 16));
     } else {
-      this.levels.lerpVectors(this.start, presets[this.selection], THREE.MathUtils.smoothstep(this.elapsed, 0, 5));
+      this.levels.lerpVectors(this.start, presets[this.selection], t);
     }
   }
 }

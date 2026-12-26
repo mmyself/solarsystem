@@ -167,7 +167,7 @@ export function createBalticSea(
     const sand = mix(vec3(0.38, 0.31, 0.19), vec3(0.056, 0.088, 0.047), weed.mul(float(1.0).sub(sandbank)));
     const shallowWater = mix(vec3(0.014, 0.058, 0.085), vec3(0.055, 0.136, 0.119), exp(depth.negate().mul(0.48)));
     const transmission = exp(vec3(1.02, 0.55, 0.42).negate().mul(depth).div(max(float(0.24), facing)));
-    const shadow = smoothstep(0.46, 0.66, sky.coverage(p.add(sun.xz.mul(950.0).div(max(float(0.08), sun.y)))));
+    const shadow = smoothstep(0.46, 0.66, sky.coverage(p.add(sun.xz.mul(950.0).div(max(float(0.08), sun.y))))).mul(float(1.0).sub(weather.uClearSky));
     const waterLit = mix(shallowWater, sand, transmission)
       .mul(float(1.0).sub(shadow.mul(0.45)))
       .mul(float(0.82).add(swell.r.mul(0.36)))

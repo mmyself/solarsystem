@@ -7048,6 +7048,7 @@ export class GeltingDikeScene {
     const coastalLayer = 1 - THREE.MathUtils.smoothstep(altitude, 55, 300);
     const conditions = this.weather.uConditions.value.copy(this.forecast.levels)
       .multiplyScalar(coastalLayer * THREE.MathUtils.smoothstep(groundMix, 0.62, 0.98));
+    this.weather.uClearSky.value = this.forecast.clearSky;
     const { x: cloud, y: fog, z: rain, w: storm } = conditions;
     const clearSky = 1 - Math.max(cloud, fog);
     this.starDimFactor = 1 - dark * (1 - 0.32 * moonlight) * clearSky;
