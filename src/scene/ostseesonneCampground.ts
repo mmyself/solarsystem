@@ -3,7 +3,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import { createAwningPanel, createWindowGlass } from './coastalArchitecture.ts';
 import { applySeaBreeze, createCoastalCrown, createWillowSprays } from './coastalVegetation.ts';
 import type { CoastalUniforms } from '../shaders/geltingSky.ts';
-import { mergeStaticMeshesByMaterial } from './modelLoader.ts';
+import { loadRawGlbTemplate, mergeStaticMeshesByMaterial } from './modelLoader.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
 export interface CampgroundRoadSegment {
@@ -1105,13 +1105,148 @@ export function buildOstseesonneCampground(
       }
     }
   }
-  for (const m of [trunkInst, crownInst, willowInst]) {
+  const fallbackTrees: THREE.InstancedMesh[] = [trunkInst, crownInst, willowInst];
+  for (const m of fallbackTrees) {
     m.instanceMatrix.needsUpdate = true;
     m.castShadow = true;
     m.receiveShadow = true;
     m.renderOrder = 2;
     root.add(m);
   }
+
+  // Upgrade all 78 campground alders & willows to sculpted Blender GLB trees (4 variants × trunk/foliage).
+  type TreeVariantKey = 'alderA' | 'alderB' | 'willowA' | 'willowB';
+  interface TreeInstanceRecord {
+    matrix: THREE.Matrix4;
+    foliageColor: THREE.Color;
+    trunkColor: THREE.Color;
+  }
+  const treeBuckets: Record<TreeVariantKey, TreeInstanceRecord[]> = {
+    alderA: [],
+    alderB: [],
+    willowA: [],
+    willowB: [],
+  };
+  const glbRng = makeRandom(9412);
+  const pushTreeInstance = (key: TreeVariantKey, tu: number, tz: number, sy: number, sxzMul: number) => {
+    dummy.position.set(tu, baseY, tz);
+    dummy.rotation.set(
+      (glbRng() - 0.5) * 0.055,
+      glbRng() * Math.PI * 2,
+      (glbRng() - 0.5) * 0.055
+    );
+    const sx = sy * sxzMul;
+    dummy.scale.set(sx, sy, sx * (0.94 + glbRng() * 0.12));
+    dummy.updateMatrix();
+    const isWillow = key === 'willowA' || key === 'willowB';
+    const foliageColor = new THREE.Color().setRGB(
+      isWillow ? 0.94 + glbRng() * 0.14 : 0.90 + glbRng() * 0.18,
+      isWillow ? 0.96 + glbRng() * 0.12 : 0.93 + glbRng() * 0.16,
+      isWillow ? 0.92 + glbRng() * 0.14 : 0.88 + glbRng() * 0.15
+    );
+    const trunkColor = new THREE.Color().setScalar(0.90 + glbRng() * 0.20);
+    treeBuckets[key].push({ matrix: dummy.matrix.clone(), foliageColor, trunkColor });
+  };
+
+  let alderRowIdx = 0;
+  let willowRowIdx = 0;
+  for (const [u, z, h, species] of CAMPGROUND_TREE_ROW) {
+    if (species === 'willow') {
+      const key: TreeVariantKey = willowRowIdx++ % 2 === 0 ? 'willowA' : 'willowB';
+      const sy = (h / 3.35) * (0.92 + glbRng() * 0.16);
+      pushTreeInstance(key, u, z, sy, 0.96 + glbRng() * 0.14);
+    } else {
+      const key: TreeVariantKey = alderRowIdx++ % 2 === 0 ? 'alderA' : 'alderB';
+      const sy = (h / 3.55) * (0.86 + glbRng() * 0.14);
+      pushTreeInstance(key, u, z, sy, 0.94 + glbRng() * 0.14);
+    }
+  }
+  treeCoords.forEach(([tu, tz, h], idx) => {
+    const isOuterBank = tu <= -65 || tu >= 122 || tz >= 136;
+    const isWillow = isOuterBank ? glbRng() < 0.36 : glbRng() < 0.24;
+    const key: TreeVariantKey = isWillow
+      ? idx % 2 === 0 ? 'willowA' : 'willowB'
+      : idx % 2 === 0 ? 'alderA' : 'alderB';
+    const sy = isOuterBank
+      ? (h / 3.45) * (0.88 + glbRng() * 0.18)
+      : (h / 3.65) * (0.76 + glbRng() * 0.15);
+    pushTreeInstance(key, tu, tz, sy, 0.92 + glbRng() * 0.16);
+  });
+
+  const variantSpecs: Array<{
+    key: TreeVariantKey;
+    trunkName: string;
+    foliageName: string;
+    isWillow: boolean;
+  }> = [
+    { key: 'alderA', trunkName: 'Gelting_Alder_A_Trunk', foliageName: 'Gelting_Alder_A_Foliage', isWillow: false },
+    { key: 'alderB', trunkName: 'Gelting_Alder_B_Trunk', foliageName: 'Gelting_Alder_B_Foliage', isWillow: false },
+    { key: 'willowA', trunkName: 'Gelting_Willow_A_Trunk', foliageName: 'Gelting_Willow_A_Foliage', isWillow: true },
+    { key: 'willowB', trunkName: 'Gelting_Willow_B_Trunk', foliageName: 'Gelting_Willow_B_Foliage', isWillow: true },
+  ];
+
+  const findFirstMesh = (obj: THREE.Object3D | undefined): THREE.Mesh | null => {
+    if (!obj) return null;
+    if ((obj as THREE.Mesh).isMesh) return obj as THREE.Mesh;
+    let found: THREE.Mesh | null = null;
+    obj.traverse((ch) => {
+      if (!found && (ch as THREE.Mesh).isMesh) found = ch as THREE.Mesh;
+    });
+    return found;
+  };
+
+  void loadRawGlbTemplate('/models/gelting_trees.glb', true)
+    .then((raw) => {
+      const created: THREE.InstancedMesh[] = [];
+      for (const spec of variantSpecs) {
+        const records = treeBuckets[spec.key];
+        if (!records.length) continue;
+        const trunkSrc = findFirstMesh(raw.getObjectByName(spec.trunkName));
+        const foliageSrc = findFirstMesh(raw.getObjectByName(spec.foliageName));
+        if (!trunkSrc || !foliageSrc) continue;
+
+        const baseTrunkMat = (Array.isArray(trunkSrc.material) ? trunkSrc.material[0] : trunkSrc.material) as THREE.MeshStandardMaterial;
+        const baseFolMat = (Array.isArray(foliageSrc.material) ? foliageSrc.material[0] : foliageSrc.material) as THREE.MeshStandardMaterial;
+
+        const trunkClone = baseTrunkMat.clone();
+        trunkClone.roughness = spec.isWillow ? 0.92 : 0.90;
+        const trunkNodeMat = applySeaBreeze(trunkClone, params.weather, false, spec.isWillow ? 0.12 : 0.10);
+
+        const folClone = baseFolMat.clone();
+        folClone.alphaTest = spec.isWillow ? 0.40 : 0.42;
+        folClone.side = THREE.DoubleSide;
+        folClone.transparent = false;
+        folClone.depthWrite = true;
+        folClone.roughness = spec.isWillow ? 0.64 : 0.58;
+        const folNodeMat = applySeaBreeze(folClone, params.weather, false, spec.isWillow ? 0.24 : 0.14);
+
+        params.solidMaterials.push(trunkNodeMat, folNodeMat);
+
+        const tInst = new THREE.InstancedMesh(trunkSrc.geometry, trunkNodeMat, records.length);
+        const fInst = new THREE.InstancedMesh(foliageSrc.geometry, folNodeMat, records.length);
+        records.forEach((rec, i) => {
+          tInst.setMatrixAt(i, rec.matrix);
+          tInst.setColorAt(i, rec.trunkColor);
+          fInst.setMatrixAt(i, rec.matrix);
+          fInst.setColorAt(i, rec.foliageColor);
+        });
+        for (const inst of [tInst, fInst]) {
+          inst.instanceMatrix.needsUpdate = true;
+          if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+          inst.castShadow = true;
+          inst.receiveShadow = true;
+          inst.renderOrder = 2;
+          root.add(inst);
+          created.push(inst);
+        }
+      }
+      if (created.length > 0) {
+        for (const m of fallbackTrees) m.visible = false;
+      }
+    })
+    .catch((err) => {
+      console.warn('[gelting] failed to load /models/gelting_trees.glb, keeping fallback trees', err);
+    });
 
   // Picnic tables on the open grass, including the meadow opposite Platz 162.
   const picnic = new THREE.Group();

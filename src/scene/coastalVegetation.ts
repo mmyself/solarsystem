@@ -22,7 +22,8 @@ import { makeRandom } from './proceduralTextures.ts';
 export function applySeaBreeze(
   material: THREE.MeshStandardMaterial | MeshStandardNodeMaterial,
   weather: CoastalUniforms,
-  shortGrass = false
+  shortGrass = false,
+  swayScale = 1.0
 ): MeshStandardNodeMaterial {
   const nodeMat =
     material instanceof MeshStandardNodeMaterial
@@ -30,6 +31,11 @@ export function applySeaBreeze(
       : new MeshStandardNodeMaterial({
           color: material.color,
           map: material.map,
+          normalMap: material.normalMap,
+          normalScale: material.normalScale,
+          roughnessMap: material.roughnessMap,
+          aoMap: material.aoMap,
+          alphaMap: material.alphaMap,
           vertexColors: material.vertexColors,
           roughness: material.roughness,
           metalness: material.metalness,
@@ -47,7 +53,7 @@ export function applySeaBreeze(
       .add(sin(dot(phase, vec2(0.52, 0.38))).mul(0.27))
       .add(sin(dot(phase, vec2(-0.83, 1.15))).mul(0.15));
     const flex = max(positionLocal.y, float(0.0));
-    const strength = float(shortGrass ? 0.42 : 0.15).mul(
+    const strength = float(shortGrass ? 0.42 : 0.15).mul(float(swayScale)).mul(
       float(1.0).add(weather.uConditions.w.mul(0.86)).sub(weather.uConditions.y.mul(0.65))
     );
     const bend = vec2(0.31, 0.95).mul(gust).mul(flex).mul(strength);

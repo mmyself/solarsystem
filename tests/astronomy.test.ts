@@ -4166,3 +4166,28 @@ test('ESA flagship probes (Euclid, Gaia, Hera) & Gelting wildlife GLB pack are c
   const src = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/geltingDikeScene.ts'), 'utf8');
   assert.ok(src.includes("loadRawGlbTemplate('/models/gelting_wildlife.glb'"));
 });
+
+test('Gelting sculpted alders & weeping willows GLB pack is compact, compressed and wired', () => {
+  const glbPath = path.resolve(process.cwd(), 'public/models/gelting_trees.glb');
+  assert.ok(fs.existsSync(glbPath), 'Missing public/models/gelting_trees.glb');
+  const glbBuf = fs.readFileSync(glbPath);
+  assert.ok(glbBuf.byteLength > 50_000 && glbBuf.byteLength < 1_500_000, `Unexpected gelting_trees GLB size: ${glbBuf.byteLength}`);
+  assert.equal(glbBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const glbText = glbBuf.toString('latin1');
+  for (const name of [
+    'Gelting_Alder_A_Trunk',
+    'Gelting_Alder_A_Foliage',
+    'Gelting_Alder_B_Trunk',
+    'Gelting_Alder_B_Foliage',
+    'Gelting_Willow_A_Trunk',
+    'Gelting_Willow_A_Foliage',
+    'Gelting_Willow_B_Trunk',
+    'Gelting_Willow_B_Foliage',
+  ]) {
+    assert.ok(glbText.includes(name), `Missing ${name} in gelting_trees.glb`);
+  }
+  assert.ok(glbText.includes('EXT_meshopt_compression'), 'Expected Meshopt compression in gelting_trees.glb');
+  assert.ok(glbText.includes('KHR_texture_basisu'), 'Expected KTX2 BasisU compression in gelting_trees.glb');
+  const campSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/ostseesonneCampground.ts'), 'utf8');
+  assert.ok(campSrc.includes("loadRawGlbTemplate('/models/gelting_trees.glb', true)"));
+});

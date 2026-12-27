@@ -243,6 +243,7 @@ const BLENDER_HERO_GLBS = new Set([
   'gaia.glb',
   'hera.glb',
   'gelting_wildlife.glb',
+  'gelting_trees.glb',
 ]);
 
 function collectGlbSignature(doc) {
