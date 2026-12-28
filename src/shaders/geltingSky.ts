@@ -77,7 +77,7 @@ export function createCoastalUniforms() {
     uWeather: texture(createWeatherTexture()),
     uWind: uniform(new THREE.Vector2()),
     uConditions: uniform(new THREE.Vector4(0, 0, 0, 0)),
-    uClearSky: uniform(0),
+    uClearSky: uniform(1),
     uCoastalHaze: uniform(new THREE.Vector4(0, 0, 0, 0)),
     uWaveTime: uniform(0),
     uTime: uniform(0),
@@ -100,7 +100,7 @@ export function coastalSunlight(uniforms: CoastalUniforms, x: number, z: number)
     (z + sun.z * offset + wind.y) / weatherSizeM,
     weatherSeed, 5, 8
   );
-  return 1 - 0.65 * THREE.MathUtils.smoothstep(coverage, 0.46, 0.66);
+  return 1 - 0.65 * THREE.MathUtils.smoothstep(coverage, 0.46, 0.66) * (1 - uniforms.uClearSky.value);
 }
 
 /** Camera position transformed into the unscaled local coast frame (eye-exact in XR & drone flight). */
@@ -358,6 +358,29 @@ export function createGeltingSky(uniforms: CoastalUniforms): MeshBasicNodeMateri
       const vol = mix(colVar, colVar.mul(transmittance).add(scattered), hazeMask);
       colVar.assign(mix(colVar, select(uniforms.uLite, thin, vol), twilight.mul(float(1.0).sub(uniforms.uClearSky))));
     });
+
+    // Clean summer-day default: 2-3 tiny delicate fair-weather wisps low on the far horizon (zero raymarch cost)
+    If(
+      ray.y.greaterThan(0.014)
+        .and(ray.y.lessThan(0.118))
+        .and(twilight.greaterThan(0.001))
+        .and(uniforms.uClearSky.greaterThan(0.01)),
+      () => {
+        const az = atan(ray.x, ray.z.negate());
+        const farP = eye.xz.add(ray.xz.mul(float(1100.0).div(max(ray.y, float(0.045)))));
+        const wispNoise = sky.coverage(farP.mul(0.85)).add(sky.coverage(farP.mul(2.4)).sub(0.5).mul(0.28));
+        const pocket = pow(max(float(0.0), sin(az.mul(2.0).add(0.65))), 2.6);
+        const band = smoothstep(0.016, 0.048, ray.y).mul(float(1.0).sub(smoothstep(0.068, 0.114, ray.y)));
+        const wispAlpha = smoothstep(0.60, 0.78, wispNoise)
+          .mul(pocket)
+          .mul(band)
+          .mul(0.56)
+          .mul(uniforms.uClearSky)
+          .mul(twilight);
+        const towardSun = max(float(0.0), dot(ray, sun));
+        colVar.assign(mix(colVar, sky.cloudLight(float(0.92), day, twilight, towardSun), wispAlpha));
+      }
+    );
 
     const horizon = exp(max(ray.y, float(0.0)).negate().mul(5.0));
     const moonGlow = uniforms.uMoonPhase

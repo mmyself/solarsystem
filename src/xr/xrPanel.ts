@@ -409,7 +409,7 @@ export class XRPanel {
           active: state.dikeSpot === 'entrance',
         },
         { id: 'ground:aurora', label: '🌌 Polarlicht', active: state.dikeAurora },
-        { id: 'ground:dike-weather', label: `☁️ ${state.dikeWeather}`, active: false },
+        { id: 'ground:dike-weather', label: `${state.dikeWeather === 'Sonnig' ? '☀️' : '☁️'} ${state.dikeWeather}`, active: false },
         { id: 'toggle:constellations', label: '✨ Sternbilder', active: state.constellations },
         { id: 'ground:exit', label: '🚀 Zurück in Orbit', active: false },
       ]);

@@ -18,7 +18,7 @@ import { makeRandom } from './proceduralTextures.ts';
 
 export const weatherModes = ['clear', 'fair', 'clouds', 'fog', 'rain', 'storm', 'auto'] as const;
 export type WeatherMode = typeof weatherModes[number];
-export const weatherLabels = { clear: 'Wolkenfrei', fair: 'Heiter', clouds: 'Wolkenfront', fog: 'Küstennebel', rain: 'Regen', storm: 'Sturm', auto: 'Auto' };
+export const weatherLabels = { clear: 'Sonnig', fair: 'Heiter', clouds: 'Wolkenfront', fog: 'Küstennebel', rain: 'Regen', storm: 'Sturm', auto: 'Auto' };
 
 // Cloud cover, sea fog, precipitation and wind above the usual sea breeze.
 const presets = {
@@ -32,11 +32,11 @@ const presets = {
 const cycle = ['clouds', 'rain', 'storm', 'rain', 'clouds', 'fog', 'fair'] as const;
 
 export class CoastalWeather {
-  readonly levels = presets.fair.clone();
-  private readonly start = presets.fair.clone();
-  private clearStart = 0;
-  public clearSky = 0;
-  private selection: WeatherMode = 'fair';
+  readonly levels = presets.clear.clone();
+  private readonly start = presets.clear.clone();
+  private clearStart = 1;
+  public clearSky = 1;
+  private selection: WeatherMode = 'clear';
   private elapsed = 0;
   private step = 0;
 

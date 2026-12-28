@@ -186,6 +186,7 @@ import {
 } from '../src/scene/geltingDikeScene.ts';
 import { createGeltingVisitors, promenadePose } from '../src/scene/geltingVisitors.ts';
 import { CoastalWeather, weatherLabels, weatherModes } from '../src/scene/coastalWeather.ts';
+import { coastalSunlight, createCoastalUniforms } from '../src/shaders/geltingSky.ts';
 import { animatePondSplash, createLilyPad, createPadLayers, createPondSpray } from '../src/scene/pondDetails.ts';
 import { createBalticGeometry } from '../src/shaders/balticSea.ts';
 import { INTERSTELLAR_LANDMARKS, computeSolBeaconVisuals } from '../src/scene/interstellarScene.ts';
@@ -2114,10 +2115,13 @@ test('Piebald Zwergdackel runs alongside walking observer (ahead, beside, behind
   assert.ok(dikeSrc.includes('idleLeaveSec'), 'Missing idle departure timer for dachshund');
 });
 
-test('Gelting starts fair and a manual change can interrupt a front without jumping', () => {
+test('Gelting starts sunny and clear and a manual change can interrupt a front without jumping', () => {
   const weather = new CoastalWeather();
+  assert.equal(weather.mode, 'clear');
+  assert.equal(weather.clearSky, 1);
   weather.advance(3600);
   assert.equal(weather.levels.length(), 0);
+  assert.equal(weather.clearSky, 1);
   weather.select('storm');
   weather.advance(2.5);
   const midway = weather.levels.clone();
@@ -2153,21 +2157,26 @@ test('Automatic Gelting weather cycles through rain, storm and fog until manuall
   assert.equal(weather.levels.length(), 0);
 });
 
-test('Gelting clear (Wolkenfrei) weather smoothly clears sky clouds and keeps calm levels', () => {
+test('Gelting clear (Sonnig) weather clears sky clouds and keeps full summer sunlight', () => {
   assert.ok(weatherModes.includes('clear'));
-  assert.equal(weatherLabels.clear, 'Wolkenfrei');
+  assert.equal(weatherLabels.clear, 'Sonnig');
   const weather = new CoastalWeather();
-  assert.equal(weather.clearSky, 0);
-  weather.select('clear');
+  assert.equal(weather.clearSky, 1);
+  weather.select('fair');
   weather.advance(2.5);
   assert.ok(weather.clearSky > 0.4 && weather.clearSky < 0.6, `Expected mid ramp, got ${weather.clearSky}`);
   assert.equal(weather.levels.length(), 0);
   weather.advance(2.5);
-  assert.equal(weather.clearSky, 1);
-  assert.equal(weather.levels.length(), 0);
-  weather.select('fair');
-  weather.advance(5);
   assert.equal(weather.clearSky, 0);
+  assert.equal(weather.levels.length(), 0);
+  weather.select('clear');
+  weather.advance(5);
+  assert.equal(weather.clearSky, 1);
+
+  const uniforms = createCoastalUniforms();
+  uniforms.uSunDirLocal.value.set(0.3, 0.7, 0.6).normalize();
+  assert.equal(uniforms.uClearSky.value, 1);
+  assert.equal(coastalSunlight(uniforms, 0, 0), 1);
 });
 
 test('Gelting promenade turns stay clear of barriers and keep the gait continuous across laps', () => {
