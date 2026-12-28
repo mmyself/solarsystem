@@ -63,6 +63,7 @@ import { SkyDome } from './scene/skyDome.ts';
 import { SolarSystemScene } from './scene/solarSystemScene.ts';
 import { L2_INFO, SPACECRAFT_CATALOG } from './scene/spacecraftLayer.ts';
 import { WarpStreaks } from './scene/warpStreaks.ts';
+import { SpaceshipCanopy } from './scene/spaceshipCanopy.ts';
 import { Hud } from './ui/hud.ts';
 import { XRManager } from './xr/xrManager.ts';
 import type { XrInfoSummary } from './xr/xrPanel.ts';
@@ -126,6 +127,10 @@ function disposeComposer(): void {
 }
 
 const soundscape = new CosmicSoundscape();
+const spaceshipCanopy = new SpaceshipCanopy();
+const tmpHeadPos = new THREE.Vector3();
+const tmpHeadQuat = new THREE.Quaternion();
+const tmpCanopySunDir = new THREE.Vector3(0.4, 0.6, 0.7);
 
 function createSpaceEnvironment(gpuRenderer: WebGPURenderer): THREE.Texture {
   const pmrem = new PMREMGenerator(gpuRenderer);
@@ -788,6 +793,7 @@ const hud = new Hud({
   onJourneySelectStage: (idx) => journeyCtrl.flySingleStage(idx),
   onSetJourneyPreset: (preset) => journeyCtrl.setPreset(preset),
   onToggleCinema: () => toggleCinemaMode(),
+  onToggleCanopy: () => spaceshipCanopy.toggle(),
   onCycleQuality: () => cycleQualityPreset(),
   onLandGeltingDike: () => {
     journeyCtrl.stop();
@@ -1261,6 +1267,15 @@ const xrManager: XRManager = new XRManager(
       if (solarScene.lightPulse.active) solarScene.lightPulse.stop();
       else solarScene.lightPulse.start(1.0);
     },
+    onToggleCanopy: () => {
+      const active = spaceshipCanopy.toggle();
+      hud.setCanopyActive(active);
+      return active;
+    },
+    onRecenterCanopy: () => {
+      xrManager.getHeadLocalPose(tmpHeadPos, tmpHeadQuat);
+      spaceshipCanopy.recenterSeat(tmpHeadPos, tmpHeadQuat);
+    },
     onToggleDikeAurora: () => {
       const next = !geltingDikeScene.isAuroraEnabled();
       geltingDikeScene.setAuroraEnabled(next);
@@ -1362,6 +1377,7 @@ const xrManager: XRManager = new XRManager(
         marsSunset: marsSurfaceScene.isSunsetMode(),
         prehistoric: irhoudScene.isPrehistoric,
         timeFactorLabel: getTimeFactorLabel(timeFactor),
+        canopyEnabled: spaceshipCanopy.isEnabled(),
         info: buildXrInfoSummary(),
       };
     },
@@ -1434,6 +1450,9 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyH') {
     e.preventDefault();
     toggleCinemaMode();
+  } else if (e.code === 'KeyC') {
+    e.preventDefault();
+    hud.setCanopyActive(spaceshipCanopy.toggle());
   } else if (e.code === 'KeyP' && journeyCtrl.phase !== 'idle') {
     e.preventDefault();
     journeyCtrl.togglePlayPause();
@@ -2113,6 +2132,40 @@ renderer.setAnimationLoop(() => {
   wasShadowGround = wantShadows;
 
   const useDirectRender = xrManager.inXr || qualityPreset !== 'high' || inGroundScene;
+
+  // Update optional pearlescent spacecraft canopy right after camera/XR pose & ground mixes settle
+  const canopyGroundFade = xrManager.inXr
+    ? xrGroundSite !== 'none' || xrManager.navMode === 'hologram'
+      ? 1.0
+      : 0.0
+    : Math.max(geltingMix, dustupsMix, irhoudMix, marsMix, moonMix, activeDissolveMix);
+  if (xrManager.inXr) xrManager.getHeadLocalPose(tmpHeadPos, tmpHeadQuat);
+  if (domain === 'solar-system') {
+    tmpCanopySunDir.subVectors(sunPoint.position, camera.position);
+    if (tmpCanopySunDir.lengthSq() > 1e-8) tmpCanopySunDir.normalize();
+    else tmpCanopySunDir.set(0.4, 0.6, 0.7);
+  } else {
+    tmpCanopySunDir.set(0.35, 0.62, 0.70).normalize();
+  }
+  spaceshipCanopy.update({
+    dt,
+    elapsed,
+    scene,
+    camera,
+    xrRig: xrManager.xrRig,
+    inXr: xrManager.inXr,
+    groundFade: canopyGroundFade,
+    flightSpeed: xrManager.inXr
+      ? xrManager.isJourneyMoving
+        ? 0.85
+        : 0
+      : Math.min(1, cameraCtrl.warpIntensity + (cameraCtrl.isMoving ? 0.35 : 0)),
+    camMoveActive: xrManager.inXr ? xrManager.isJourneyMoving : cameraCtrl.isMoving,
+    xrHeadLocalPos: xrManager.inXr ? tmpHeadPos : undefined,
+    xrHeadLocalQuat: xrManager.inXr ? tmpHeadQuat : undefined,
+    sunDirWorld: tmpCanopySunDir,
+  });
+
   if (activeDissolveMix > 0) {
     // Blend two live views without sharing depth between orbital and metre scales.
     renderer.getDrawingBufferSize(drawBufSize);
@@ -2150,6 +2203,12 @@ renderer.setAnimationLoop(() => {
       renderer.render(scene, camera);
     } else {
       ensureRenderPipeline().render();
+    }
+    if (!xrManager.inXr && spaceshipCanopy.isDesktopOverlayActive()) {
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      renderer.render(spaceshipCanopy.canopyScene, spaceshipCanopy.canopyCamera);
+      renderer.autoClear = true;
     }
   }
 

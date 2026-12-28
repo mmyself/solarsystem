@@ -4191,3 +4191,34 @@ test('Gelting sculpted alders & weeping willows GLB pack is compact, compressed 
   const campSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/ostseesonneCampground.ts'), 'utf8');
   assert.ok(campSrc.includes("loadRawGlbTemplate('/models/gelting_trees.glb', true)"));
 });
+
+test('Pearlescent spacecraft canopy GLB, default-OFF behavior & Desktop/Quest toggle wiring are valid', async () => {
+  const glbPath = path.resolve(process.cwd(), 'public/models/spaceship_canopy.glb');
+  assert.ok(fs.existsSync(glbPath), 'Missing public/models/spaceship_canopy.glb');
+  const glbBuf = fs.readFileSync(glbPath);
+  assert.ok(glbBuf.byteLength > 20_000 && glbBuf.byteLength < 600_000, `Unexpected spaceship_canopy GLB size: ${glbBuf.byteLength}`);
+  assert.equal(glbBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const glbText = glbBuf.toString('latin1');
+  for (const name of [
+    'Canopy_Shell_Pearl',
+    'Canopy_Seat_Pearl',
+    'Canopy_Cove_Glow',
+    'Canopy_Glass_Dome',
+  ]) {
+    assert.ok(glbText.includes(name), `Missing ${name} in spaceship_canopy.glb`);
+  }
+  assert.ok(glbText.includes('EXT_meshopt_compression'), 'Expected Meshopt compression in spaceship_canopy.glb');
+  assert.ok(glbText.includes('KHR_texture_basisu'), 'Expected KTX2 BasisU compression in spaceship_canopy.glb');
+
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  assert.ok(html.includes('id="canopyBtn"'), 'Missing canopyBtn in index.html');
+  const hudSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/ui/hud.ts'), 'utf8');
+  assert.ok(hudSrc.includes('onToggleCanopy'), 'Missing onToggleCanopy in hud.ts');
+  const xrPanelSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/xr/xrPanel.ts'), 'utf8');
+  assert.ok(xrPanelSrc.includes("'canopy:toggle'") && xrPanelSrc.includes("'canopy:recenter'"));
+  const mainSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/main.ts'), 'utf8');
+  assert.ok(mainSrc.includes('new SpaceshipCanopy()') && mainSrc.includes("e.code === 'KeyC'"));
+
+  const canopySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/spaceshipCanopy.ts'), 'utf8');
+  assert.ok(canopySrc.includes('public enabled = false'), 'Canopy must default to OFF');
+});

@@ -98,6 +98,7 @@ export interface HudCallbacks {
   onJourneySelectStage: (index: number) => void;
   onSetJourneyPreset: (preset: JourneyPreset) => void;
   onToggleCinema: () => void;
+  onToggleCanopy: () => boolean;
   onCycleQuality: () => void;
   onLandGeltingDike: () => void;
   onLaunchFromDike: () => void;
@@ -211,6 +212,7 @@ export class Hud {
   private readonly infoStatic = document.getElementById('infoStatic')!;
   private readonly infoActionBtn = document.getElementById('infoActionBtn') as HTMLButtonElement;
 
+  private readonly canopyBtn = document.getElementById('canopyBtn') as HTMLButtonElement;
   private readonly cinemaModeBtn = document.getElementById('cinemaModeBtn') as HTMLButtonElement;
   private readonly qualityBtn = document.getElementById('qualityBtn') as HTMLButtonElement;
   private readonly cinemaExitBtn = document.getElementById('cinemaExitBtn') as HTMLButtonElement;
@@ -585,6 +587,10 @@ export class Hud {
     });
 
     document.getElementById('infoClose')!.addEventListener('click', () => this.callbacks.onClearInfo());
+    this.canopyBtn.addEventListener('click', () => {
+      const active = this.callbacks.onToggleCanopy();
+      this.setCanopyActive(active);
+    });
     this.cinemaModeBtn.addEventListener('click', () => this.callbacks.onToggleCinema());
     this.cinemaExitBtn.addEventListener('click', () => this.callbacks.onToggleCinema());
     this.qualityBtn.addEventListener('click', () => this.callbacks.onCycleQuality());
@@ -1464,6 +1470,10 @@ export class Hud {
     this.irhoudCaption.textContent = find ? `Replik · ${find.name} · ${find.note} Ziehen zum Drehen.` : '';
     if (find) this.irhoudObjects.classList.remove('hidden');
     this.irhoudObjects.lastElementChild?.classList.toggle('hidden', !find);
+  }
+
+  public setCanopyActive(active: boolean): void {
+    this.canopyBtn.classList.toggle('active', active);
   }
 
   public setCinemaMode(active: boolean): void {

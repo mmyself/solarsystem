@@ -37,6 +37,8 @@ export interface XrCallbacks {
   onToggleGrid: () => void;
   onTogglePause: () => void;
   onToggleLightPulse: () => void;
+  onToggleCanopy: () => boolean;
+  onRecenterCanopy: () => void;
   onToggleDikeAurora: () => boolean;
   onCycleDikeWeather: () => void;
   onDikeDayMode: () => void;
@@ -78,6 +80,7 @@ export interface XrCallbacks {
     marsSunset: boolean;
     prehistoric: boolean;
     timeFactorLabel: string;
+    canopyEnabled: boolean;
     info: XrInfoSummary | null;
   };
   onSessionStateChange: (inXr: boolean, isAr: boolean) => void;
@@ -439,6 +442,11 @@ export class XRManager {
     }
   }
 
+  public getHeadLocalPose(outPos: THREE.Vector3, outQuat: THREE.Quaternion): void {
+    outPos.copy(this.camera.position);
+    outQuat.copy(this.camera.quaternion);
+  }
+
   public syncGroundEnuFrame(enuBasisQuat: THREE.Quaternion): void {
     if (!this.inXr || !this.navMode.startsWith('ground-')) return;
     this.tmpQuat1.setFromAxisAngle(this.tmpV0.set(0, 1, 0), this.groundYawRad);
@@ -769,7 +777,15 @@ export class XRManager {
     else if (id === 'toggle:grid') this.callbacks.onToggleGrid();
     else if (id === 'toggle:pause') this.callbacks.onTogglePause();
     else if (id === 'toggle:lightpulse') this.callbacks.onToggleLightPulse();
-    else if (id === 'action:sol') {
+    else if (id === 'canopy:toggle') {
+      const enabled = this.callbacks.onToggleCanopy();
+      if (enabled && this.navMode === 'hologram') {
+        this.applyNavMode('freeflight');
+      }
+      if (enabled) this.callbacks.onRecenterCanopy();
+    } else if (id === 'canopy:recenter') {
+      this.callbacks.onRecenterCanopy();
+    } else if (id === 'action:sol') {
       this.callbacks.onSelect({ type: 'sol' });
       if (this.navMode === 'freeflight') {
         this.xrRig.position.set(0, 14, 34);
