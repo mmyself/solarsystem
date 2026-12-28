@@ -85,6 +85,10 @@ export class SkyDome {
   private interstellarFade = 1.0;
   private modeBlend = 0.0;
   private sky2DFade = 1.0;
+  private appliedModeBlend = Number.NaN;
+  private appliedSky2DFade = Number.NaN;
+  private appliedInterstellarBrightFade = Number.NaN;
+  private appliedInterstellarVisFade = Number.NaN;
   private brightness = 0.72;
   private cubemapReady = false;
   private readonly cubemaps = new Map<MilkyWayStyle, THREE.CubeTexture>();
@@ -126,10 +130,13 @@ export class SkyDome {
     placeholderCube.needsUpdate = true;
 
     const uCubeMap = cubeTexture(placeholderCube);
+    (uCubeMap as unknown as { mergeable: boolean }).mergeable = false;
     const uBrightness = uniform(this.brightness * 1.15);
     const uGamma = uniform(0.86);
     const uParallax = uniform(new THREE.Vector3(0, 0, 0));
     const uBandSqueeze = uniform(0.0);
+    const useReversedDepth =
+      'reversedDepthBuffer' in _renderer && Boolean((_renderer as { reversedDepthBuffer?: boolean }).reversedDepthBuffer);
 
     const cubeMat = new MeshBasicNodeMaterial({
       side: THREE.BackSide,
@@ -139,7 +146,7 @@ export class SkyDome {
     });
     cubeMat.vertexNode = Fn(() => {
       const clip = cameraProjectionMatrix.mul(modelViewMatrix).mul(vec4(positionLocal, 1.0));
-      return vec4(clip.x, clip.y, float(0.0), clip.w);
+      return vec4(clip.x, clip.y, useReversedDepth ? float(0.0) : clip.w.mul(0.999999), clip.w);
     })();
     cubeMat.colorNode = Fn(() => {
       const baseDir = normalize(positionLocal);
@@ -208,18 +215,13 @@ export class SkyDome {
       cubeTex.minFilter = THREE.LinearMipmapLinearFilter;
       cubeTex.magFilter = THREE.LinearFilter;
       if (this.milkyWayStyle === style) {
-        for (const [k, oldTex] of this.cubemaps) {
-          if (k !== style) {
-            oldTex.dispose();
-            this.cubemaps.delete(k);
-          }
-        }
         this.cubemaps.set(style, cubeTex as THREE.CubeTexture);
         this.cubemapMaterial.uniforms.uCubeMap.value = cubeTex;
         this.cubemapReady = true;
+        this.applyBrightness();
         this.syncVisibility();
       } else {
-        cubeTex.dispose();
+        this.cubemaps.set(style, cubeTex as THREE.CubeTexture);
       }
     };
     const loadJpgCubemap = () => {
@@ -243,12 +245,6 @@ export class SkyDome {
     this.applyBrightness();
     const cached = this.cubemaps.get(style);
     if (cached) {
-      for (const [k, oldTex] of this.cubemaps) {
-        if (k !== style) {
-          oldTex.dispose();
-          this.cubemaps.delete(k);
-        }
-      }
       this.cubemapMaterial.uniforms.uCubeMap.value = cached;
       this.cubemapReady = true;
       this.syncVisibility();
@@ -424,6 +420,8 @@ export class SkyDome {
     this.cubemapMaterial.uniforms.uGamma.value = isGaia ? 0.86 : 1.0;
     this.cubemapMaterial.uniforms.uBrightness.value = this.brightness * styleScale * modeScale;
     this.fallbackMaterial.color.setScalar(this.brightness * 0.55 * modeScale);
+    this.appliedModeBlend = this.modeBlend;
+    this.appliedInterstellarBrightFade = this.interstellarFade;
   }
 
   public worldToGalactic(worldPos: THREE.Vector3, out = new THREE.Vector3()): THREE.Vector3 {
@@ -460,12 +458,16 @@ export class SkyDome {
         ? THREE.MathUtils.clamp(opts.interstellarFade, 0, 1)
         : this.interstellarFade;
 
+    const valueChanged = (next: number, applied: number) =>
+      !(Math.abs(next - applied) <= 0.0005) ||
+      ((next === 0 || next === 1) && next !== applied);
+
     const brightChanged =
-      Math.abs(nextMode - this.modeBlend) > 0.001 ||
-      Math.abs(nextFade - this.interstellarFade) > 0.001;
+      valueChanged(nextMode, this.appliedModeBlend) ||
+      valueChanged(nextFade, this.appliedInterstellarBrightFade);
     const visChanged =
-      Math.abs(next2D - this.sky2DFade) > 0.001 ||
-      Math.abs(nextFade - this.interstellarFade) > 0.001;
+      valueChanged(next2D, this.appliedSky2DFade) ||
+      valueChanged(nextFade, this.appliedInterstellarVisFade);
 
     this.modeBlend = nextMode;
     this.sky2DFade = next2D;
@@ -477,14 +479,20 @@ export class SkyDome {
 
   public setInterstellarFade(fade: number): void {
     const clamped = Math.max(0, Math.min(1, fade));
-    if (Math.abs(clamped - this.interstellarFade) < 0.002) return;
     this.interstellarFade = clamped;
-    this.applyBrightness();
-    this.syncVisibility();
+    const brightChanged =
+      !(Math.abs(clamped - this.appliedInterstellarBrightFade) <= 0.0005) ||
+      ((clamped === 0 || clamped === 1) && clamped !== this.appliedInterstellarBrightFade);
+    const visChanged =
+      !(Math.abs(clamped - this.appliedInterstellarVisFade) <= 0.0005) ||
+      ((clamped === 0 || clamped === 1) && clamped !== this.appliedInterstellarVisFade);
+    if (brightChanged) this.applyBrightness();
+    if (visChanged) this.syncVisibility();
   }
 
   public setMilkyWayVisible(v: boolean): void {
     this.milkyWayVisible = v;
+    this.applyBrightness();
     this.syncVisibility();
   }
 
@@ -526,8 +534,10 @@ export class SkyDome {
   }
 
   private syncVisibility(): void {
+    this.appliedSky2DFade = this.sky2DFade;
+    this.appliedInterstellarVisFade = this.interstellarFade;
     const skyFadeVis = this.interstellarFade > 0.005;
-    const showSky = this.milkyWayVisible && !this.arPassthrough && (!this.interstellarMode || skyFadeVis);
+    const showSky = this.milkyWayVisible && !this.arPassthrough && skyFadeVis;
     const show2D = !this.arPassthrough && !this.interstellarMode && this.sky2DFade > 0.005;
     this.cubemapMesh.visible = showSky && this.cubemapReady;
     this.fallbackMesh.visible = showSky && !this.cubemapReady;

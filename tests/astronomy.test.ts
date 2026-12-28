@@ -4231,3 +4231,43 @@ test('Pearlescent spacecraft canopy GLB, default-OFF behavior & Desktop/Quest to
   const canopySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/spaceshipCanopy.ts'), 'utf8');
   assert.ok(canopySrc.includes('public enabled = false'), 'Canopy must default to OFF');
 });
+
+test('SkyDome tracks applied fade values to prevent epsilon-drift blacking out Milky Way & stars', () => {
+  const skySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/skyDome.ts'), 'utf8');
+  assert.ok(skySrc.includes('appliedInterstellarBrightFade'), 'SkyDome must compare against last applied brightness fade');
+  assert.ok(skySrc.includes('appliedInterstellarVisFade'), 'SkyDome must compare against last applied visibility fade');
+  assert.ok(skySrc.includes('appliedSky2DFade'), 'SkyDome must compare against last applied 2D sky fade');
+  assert.ok(skySrc.includes('mergeable: boolean }).mergeable = false'), 'CubeTextureNode must disable UUID merging');
+  assert.ok(skySrc.includes('const showSky = this.milkyWayVisible && !this.arPassthrough && skyFadeVis;'));
+
+  // Simulate 1500 tiny ramp steps (< 0.001 per frame) down to 0 and back up to 1
+  let modeBlend = 0, sky2DFade = 1, interstellarFade = 1;
+  let appliedMode = NaN, applied2D = NaN, appliedBright = NaN, appliedVis = NaN;
+  let uBrightness = 0.72 * 1.15;
+  let cubemapVis = true;
+  const changed = (next: number, applied: number) =>
+    !(Math.abs(next - applied) <= 0.0005) || ((next === 0 || next === 1) && next !== applied);
+  const step = (next2D: number, nextFade: number) => {
+    const bCh = changed(modeBlend, appliedMode) || changed(nextFade, appliedBright);
+    const vCh = changed(next2D, applied2D) || changed(nextFade, appliedVis);
+    sky2DFade = next2D;
+    interstellarFade = nextFade;
+    if (bCh) {
+      uBrightness = 0.72 * 1.15 * interstellarFade;
+      appliedMode = modeBlend;
+      appliedBright = interstellarFade;
+    }
+    if (vCh) {
+      cubemapVis = interstellarFade > 0.005;
+      applied2D = sky2DFade;
+      appliedVis = interstellarFade;
+    }
+  };
+  for (let i = 1; i <= 1500; i++) step(1 - i / 1500, 1 - i / 1500);
+  assert.equal(uBrightness, 0);
+  assert.equal(cubemapVis, false);
+  for (let i = 1; i <= 1500; i++) step(i / 1500, i / 1500);
+  assert.ok(uBrightness > 0.8, `Expected restored Milky Way brightness, got ${uBrightness}`);
+  assert.equal(cubemapVis, true);
+  assert.equal(sky2DFade, 1);
+});
