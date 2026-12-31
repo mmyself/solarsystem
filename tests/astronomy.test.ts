@@ -4271,3 +4271,113 @@ test('SkyDome tracks applied fade values to prevent epsilon-drift blacking out M
   assert.equal(cubemapVis, true);
   assert.equal(sky2DFade, 1);
 });
+
+test('Milky Way cubemap orientation & Gelting horizon astronomy match reality year-round', async () => {
+  const galMat = getGalacticToSceneMatrix();
+  const invGal = galMat.clone().invert();
+  const gcScene = new THREE.Vector3(-1, 0, 0).applyMatrix4(galMat).normalize();
+  const acScene = new THREE.Vector3(1, 0, 0).applyMatrix4(galMat).normalize();
+
+  // 1. Gelting (54.76° N, 9.97° E) year-round horizon bounds: GC never climbs above ~6.3°
+  let maxGcAlt = -90;
+  let maxGcAz = 0;
+  for (let day = 0; day < 365; day += 15) {
+    for (let hour = 0; hour < 24; hour++) {
+      const d = new Date(Date.UTC(2026, 0, 1 + day, hour, 0, 0));
+      const earthEph = getPlanetEphemeris(Astronomy.Body.Earth, d);
+      const enu = computeLocalEnuFrame(
+        GELTING_DIKE_LOCATION.latDeg,
+        GELTING_DIKE_LOCATION.lonDeg,
+        earthEph.bodyQuaternion
+      );
+      const altDeg = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(gcScene.dot(enu.up), -1, 1)));
+      if (altDeg > maxGcAlt) {
+        maxGcAlt = altDeg;
+        const north = gcScene.dot(enu.north);
+        const east = gcScene.dot(enu.east);
+        maxGcAz = (THREE.MathUtils.radToDeg(Math.atan2(east, north)) + 360) % 360;
+      }
+    }
+  }
+  assert.ok(maxGcAlt <= 6.5 && maxGcAlt >= 5.0, `Expected Gelting max GC altitude ~6°, got ${maxGcAlt.toFixed(2)}°`);
+  assert.ok(maxGcAz >= 168 && maxGcAz <= 192, `Expected Gelting max GC near South, got az=${maxGcAz.toFixed(1)}°`);
+
+  // Late December evening: GC is deep below horizon, Anticenter is high overhead
+  const decDate = new Date('2026-12-31T21:00:00Z');
+  const decEarth = getPlanetEphemeris(Astronomy.Body.Earth, decDate);
+  const decEnu = computeLocalEnuFrame(
+    GELTING_DIKE_LOCATION.latDeg,
+    GELTING_DIKE_LOCATION.lonDeg,
+    decEarth.bodyQuaternion
+  );
+  const decGcAlt = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(gcScene.dot(decEnu.up), -1, 1)));
+  const decAcAlt = THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(acScene.dot(decEnu.up), -1, 1)));
+  assert.ok(decGcAlt < -40, `Expected GC deep below horizon in Dec evening, got ${decGcAlt.toFixed(1)}°`);
+  assert.ok(decAcAlt > 55, `Expected Anticenter high overhead in Dec evening, got ${decAcAlt.toFixed(1)}°`);
+
+  // 2. Catalog nebula-to-cubemap-face alignment (local galactic axes: -X=GC/nx, +X=AC/px, +Z=Cygnus/pz, -Z=Carina/nz)
+  const nebLocal = (id: string) => {
+    const n = NEBULAE.find((x) => x.id === id);
+    assert.ok(n, `Missing nebula ${id}`);
+    return new THREE.Vector3(n.dir[0], n.dir[1], n.dir[2]).applyMatrix4(invGal).normalize();
+  };
+  for (const id of ['lagoon', 'trifid', 'eagle', 'omega', 'rho-ophiuchi']) {
+    const v = nebLocal(id);
+    assert.ok(v.x < -0.85, `Expected ${id} on -X (nx/GC) face, got x=${v.x.toFixed(3)}`);
+  }
+  for (const id of ['orion', 'crab', 'rosette', 'pleiades', 'california']) {
+    const v = nebLocal(id);
+    assert.ok(v.x > 0.65, `Expected ${id} on +X (px/AC) face, got x=${v.x.toFixed(3)}`);
+  }
+  for (const id of ['north-america', 'veil', 'elephant-trunk']) {
+    const v = nebLocal(id);
+    assert.ok(v.z > 0.75, `Expected ${id} on +Z (pz/Cygnus) face, got z=${v.z.toFixed(3)}`);
+  }
+  assert.ok(nebLocal('carina').z < -0.85, 'Expected carina on -Z (nz) face');
+
+  // 3. Cubemap face pixel brightness guard: nx.jpg (GC) must be markedly brighter than px.jpg (Anticenter)
+  const { default: sharp } = await import('sharp');
+  const centerMeanLuma = async (relPath: string) => {
+    const imgPath = path.resolve(process.cwd(), relPath);
+    const meta = await sharp(imgPath).metadata();
+    const w = meta.width!;
+    const h = meta.height!;
+    const { data, info } = await sharp(imgPath)
+      .extract({ left: Math.floor(w * 0.25), top: Math.floor(h * 0.35), width: Math.floor(w * 0.5), height: Math.floor(h * 0.3) })
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    let sum = 0;
+    const ch = info.channels;
+    for (let i = 0; i < data.length; i += ch) {
+      sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+    }
+    return sum / (data.length / ch);
+  };
+  for (const style of ['milkyway-gaia', 'milkyway-eso']) {
+    const gcLuma = await centerMeanLuma(`public/textures/${style}/nx.jpg`);
+    const acLuma = await centerMeanLuma(`public/textures/${style}/px.jpg`);
+    assert.ok(
+      gcLuma > acLuma * 1.8,
+      `Expected ${style}/nx.jpg (GC=${gcLuma.toFixed(1)}) > 1.8x px.jpg (AC=${acLuma.toFixed(1)})`
+    );
+  }
+
+  // 4. TSL CubeTextureNode.setupUV() compensation guard (fails if Three.js changes convention!)
+  const skySrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/skyDome.ts'), 'utf8');
+  assert.ok(
+    skySrc.includes('const sampleDir = vec3(dir.x.negate(), dir.y, dir.z);') &&
+      skySrc.includes('uCubeMap.sample(sampleDir)'),
+    'skyDome.ts must negate dir.x to cancel CubeTextureNode.setupUV()'
+  );
+  const threeNodesSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'node_modules/three/build/three.webgpu.nodes.js'),
+    'utf8'
+  );
+  const setupUvIdx = threeNodesSrc.indexOf('class CubeTextureNode extends TextureNode');
+  assert.ok(setupUvIdx > 0, 'CubeTextureNode class not found in three.webgpu.nodes.js');
+  const cubeClassSnippet = threeNodesSrc.slice(setupUvIdx, setupUvIdx + 3000);
+  assert.ok(
+    cubeClassSnippet.includes('uvNode.x.negate()'),
+    'Three.js CubeTextureNode.setupUV() changed X-negation convention — update skyDome.ts sampleDir!'
+  );
+});

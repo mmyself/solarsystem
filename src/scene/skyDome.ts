@@ -164,7 +164,12 @@ export class SkyDome {
         normalize(vec3(parDir.x, parDir.y.mul(float(1.0).add(uBandSqueeze)), parDir.z)),
         parDir
       );
-      const tex = uCubeMap.sample(dir).rgb;
+      // Three.js CubeTextureNode.setupUV() unconditionally negates uvNode.x for standard cubemaps
+      // (both WebGPU & WebGL2 node backends). Our cubemap faces follow raw GLSL textureCube(dir)
+      // axes (-X = nx = Galactic Center l=0°, +X = px = Anticenter l=180°, +Z = pz = l=+90°),
+      // so negate dir.x here to restore true astronomical alignment.
+      const sampleDir = vec3(dir.x.negate(), dir.y, dir.z);
+      const tex = uCubeMap.sample(sampleDir).rgb;
       const poleDim = float(1.0).sub(
         smoothstep(0.28, 0.92, abs(dir.y)).mul(uBandSqueeze.mul(0.42).clamp(0.0, 0.55))
       );
