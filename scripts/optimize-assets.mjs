@@ -83,6 +83,7 @@ function classifyTexture(relPath, sizeBytes) {
     lower.includes('jupiter_') ||
     lower.includes('saturn') ||
     lower.includes('dustups-ranch') ||
+    lower.includes('dustups-core') ||
     lower.includes('gelting_birk') ||
     lower.includes('hero/') ||
     sizeBytes > 500_000
@@ -231,6 +232,7 @@ const BLENDER_HERO_GLBS = new Set([
   'irhoud_flora.glb',
   'dustups_rocks.glb',
   'dustups_flora.glb',
+  'dustups_cultivation.glb',
   'europa-clipper.glb',
   'falshoft_lighthouse.glb',
   'gelting_strandkorb.glb',

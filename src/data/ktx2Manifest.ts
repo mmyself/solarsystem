@@ -3,6 +3,7 @@ export const KTX2_TEXTURE_MANIFEST: ReadonlySet<string> = new Set<string>([
   '/textures/arid-gravel.webp',
   '/textures/arid-rock-normal.webp',
   '/textures/arid-rock.webp',
+  '/textures/dustups-core.webp',
   '/textures/dustups-ranch.webp',
   '/textures/dustups.webp',
   '/textures/earth_clouds_2048.jpg',

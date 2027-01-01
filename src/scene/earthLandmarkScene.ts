@@ -62,37 +62,238 @@ function jsSmoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** Centerline X (eastM) of the carved dry arroyo wash at DUSTUPS Ranch. */
+const DUSTUPS_ARROYO_PTS: ReadonlyArray<readonly [number, number]> = [
+  [-160, 38],
+  [-90, 21],
+  [-20, 18],
+  [20, 11],
+  [75, -8],
+  [130, -58],
+  [165, -125],
+];
+
+/** Centerline X (eastM) of the real eastern-flank dry arroyo wash at DUSTUPS Ranch. */
 export function dustupsArroyoCenterEastM(southM: number): number {
-  return 3.0 + Math.sin(southM * 0.036) * 6.5 + Math.cos(southM * 0.014) * 3.0;
+  const pts = DUSTUPS_ARROYO_PTS;
+  if (southM <= pts[0][0]) return pts[0][1];
+  const last = pts[pts.length - 1];
+  if (southM >= last[0]) return last[1];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [s0, e0] = pts[i];
+    const [s1, e1] = pts[i + 1];
+    if (southM <= s1) {
+      const t = (southM - s0) / Math.max(1e-6, s1 - s0);
+      // Gentle Hermite blend so wash meanders smoothly without sharp kinks
+      const u = t * t * (3 - 2 * t);
+      return e0 + (e1 - e0) * (t * 0.55 + u * 0.45);
+    }
+  }
+  return last[1];
 }
+
+interface DustupsSwaleDef {
+  id: number;
+  pts: ReadonlyArray<readonly [number, number]>;
+  troughHalfW: number;
+  troughDepth: number;
+  bermOffsetSE: number;
+  bermHeight: number;
+  bermHalfW: number;
+}
+
+const DUSTUPS_SWALES: ReadonlyArray<DustupsSwaleDef> = [
+  {
+    id: 1, // NW / upper swale
+    pts: [[-10, -72], [-21, -46], [-36, -25]],
+    troughHalfW: 3.2,
+    troughDepth: 0.42,
+    bermOffsetSE: 4.2,
+    bermHeight: 0.58,
+    bermHalfW: 2.3,
+  },
+  {
+    id: 2, // Middle — main lush green melon & restoration terrace
+    pts: [[4, -58], [-12, -25], [-46, 19]],
+    troughHalfW: 4.4,
+    troughDepth: 0.55,
+    bermOffsetSE: 5.4,
+    bermHeight: 0.72,
+    bermHalfW: 2.8,
+  },
+  {
+    id: 3, // SE / lower green terrace
+    pts: [[10, -32], [-6, 2], [-29, 33]],
+    troughHalfW: 3.6,
+    troughDepth: 0.48,
+    bermOffsetSE: 4.6,
+    bermHeight: 0.62,
+    bermHalfW: 2.5,
+  },
+];
+
+function signedDistToPolyline(
+  e: number,
+  s: number,
+  pts: ReadonlyArray<readonly [number, number]>
+): { dist: number; perpSE: number; alongT: number } {
+  let bestDist = Infinity;
+  let bestPerp = 0;
+  let bestT = 0;
+  const segCount = pts.length - 1;
+  for (let i = 0; i < segCount; i++) {
+    const [ax, az] = pts[i];
+    const [bx, bz] = pts[i + 1];
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len2 = Math.max(1e-6, dx * dx + dz * dz);
+    const rawT = ((e - ax) * dx + (s - az) * dz) / len2;
+    const t = Math.max(0, Math.min(1, rawT));
+    const px = ax + dx * t;
+    const pz = az + dz * t;
+    const d = Math.hypot(e - px, s - pz);
+    if (d < bestDist) {
+      bestDist = d;
+      const len = Math.sqrt(len2);
+      // Segment runs NE->SW (dx < 0, dz > 0); SE downhill unit normal is (dz/len, -dx/len).
+      bestPerp = ((e - px) * dz + (s - pz) * (-dx)) / len;
+      bestT = (i + t) / segCount;
+    }
+  }
+  return { dist: bestDist, perpSE: bestPerp, alongT: bestT };
+}
+
+function sampleSwalePoint(
+  swale: DustupsSwaleDef,
+  u: number
+): { e: number; s: number; seX: number; seZ: number } {
+  const segs = swale.pts.length - 1;
+  const f = Math.max(0, Math.min(1, u)) * segs;
+  const idx = Math.min(segs - 1, Math.floor(f));
+  const t = f - idx;
+  const [ax, az] = swale.pts[idx];
+  const [bx, bz] = swale.pts[idx + 1];
+  const dx = bx - ax;
+  const dz = bz - az;
+  const len = Math.max(1e-6, Math.hypot(dx, dz));
+  return {
+    e: ax + dx * t,
+    s: az + dz * t,
+    seX: dz / len,
+    seZ: -dx / len,
+  };
+}
+
+/** Signed distance to the freshly graded NW greening plateau (negative inside, 0 at perimeter edge). */
+function dustupsPlateauSignedDist(e: number, s: number): number {
+  const cx = -40;
+  const cz = -108;
+  const ang = 0.33;
+  const ca = Math.cos(ang);
+  const sa = Math.sin(ang);
+  const de = e - cx;
+  const ds = s - cz;
+  const u = de * ca + ds * sa;
+  const v = -de * sa + ds * ca;
+  const dx = Math.abs(u) - 35;
+  const dy = Math.abs(v) - 33;
+  const outside = Math.hypot(Math.max(dx, 0), Math.max(dy, 0));
+  const inside = Math.min(Math.max(dx, dy), 0);
+  return outside + inside;
+}
+
+const DUSTUPS_ROAD_POLYLINES: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
+  // West terrace spine
+  [[-36, -65], [-46, -15], [-56, 30]],
+  // Teardrop turnaround loop
+  [[-56, 30], [-76, 58], [-88, 88], [-86, 106], [-70, 113], [-52, 98], [-42, 68], [-34, 42], [-56, 30]],
+  // South connector
+  [[-34, 44], [4, 60], [38, 75]],
+  // East camp track
+  [[65, 240], [34, 145], [38, 75], [44, 15], [56, -30], [56, -88], [24, -92], [4, -96]],
+  // East ranch branch
+  [[56, -88], [112, -34]],
+  // Straight SW road
+  [[-84, -84], [-256, 84]],
+  // Winding NW road
+  [[-84, -88], [-88, -122], [-126, -144], [-195, -110], [-256, -110]],
+];
+
+function dustupsRoadDistanceM(e: number, s: number): number {
+  let minD = Infinity;
+  for (const poly of DUSTUPS_ROAD_POLYLINES) {
+    const d = signedDistToPolyline(e, s, poly).dist;
+    if (d < minD) minD = d;
+  }
+  return minD;
+}
+
+const DUSTUPS_CAMP_E = 54;
+const DUSTUPS_CAMP_S = -34;
+
+function isClearedDustupsZone(e: number, s: number): boolean {
+  if (dustupsRoadDistanceM(e, s) < 4.8) return true;
+  if (dustupsPlateauSignedDist(e, s) < 3.5) return true;
+  if (Math.hypot(e - DUSTUPS_CAMP_E, s - DUSTUPS_CAMP_S) < 15.0) return true;
+  for (const sw of DUSTUPS_SWALES) {
+    const info = signedDistToPolyline(e, s, sw.pts);
+    if (info.dist < sw.troughHalfW + 1.2 && Math.abs(info.perpSE) < sw.troughHalfW + 0.6) return true;
+  }
+  return false;
+}
+
+function dustupsBaseSlopeM(eastM: number, southM: number): number {
+  return Math.max(-4.5, (-southM) * 0.022) + Math.min(4, eastM * eastM * 0.0000144);
+}
+
+const DUSTUPS_PLATEAU_BASE_Y = dustupsBaseSlopeM(-40, -108);
 
 /**
  * Pure terrain heightfield (in metres) for DUSTUPS Ranch (Chihuahuan Desert hardpan, Eagle Mountain foothills).
  * Local ENU coords: +eastM East, +southM South (-southM = North toward Eagle Mountains).
  */
 export function sampleDustupsHeightM(eastM: number, southM: number): number {
-  // Subtle alluvial fan slope rising northward toward the Eagle Mountains
-  let y = Math.max(-4.5, (-southM) * 0.022) + Math.min(4, eastM * eastM * 0.0000144);
-  // Gentle desert undulation
-  y += Math.sin(eastM * 0.028 + southM * 0.017) * 0.42 + Math.cos(eastM * 0.062 - southM * 0.041) * 0.18;
+  const slope = dustupsBaseSlopeM(eastM, southM);
+  const undul =
+    Math.sin(eastM * 0.028 + southM * 0.017) * 0.42 +
+    Math.cos(eastM * 0.062 - southM * 0.041) * 0.18;
 
-  // Carved dry arroyo channel (~1.85 m deep)
+  // Smooth out micro-undulation along graded roads
+  const roadD = dustupsRoadDistanceM(eastM, southM);
+  const roadSmooth = 1 - jsSmoothstep(2.4, 5.2, roadD);
+  let y = slope + undul * (1 - roadSmooth * 0.85);
+
+  // Carved dry arroyo channel along the real eastern-flank drainage wash (~1.85 m deep)
   const arroyoX = dustupsArroyoCenterEastM(southM);
   const dx = Math.abs(eastM - arroyoX);
   const arroyoDepth = 1.85 * (1 - jsSmoothstep(1.8, 7.6, dx));
   y -= arroyoDepth;
 
-  // Three contour earthwork swales (trough uphill, compacted berm downhill)
-  const swaleArcs = [-16, -36, -58];
-  const offArroyo = jsSmoothstep(6.2, 11.5, dx);
-  for (const s0 of swaleArcs) {
-    const curveS = s0 + Math.sin(eastM * 0.038) * 3.4 + eastM * 0.06;
-    const ds = southM - curveS;
-    const insideSpan = 1 - jsSmoothstep(28, 48, Math.abs(eastM - (eastM < arroyoX ? -24 : 26)));
-    const berm = Math.exp(-((ds - 1.35) * (ds - 1.35)) / 1.8) * 0.56;
-    const trough = Math.exp(-((ds + 1.15) * (ds + 1.15)) / 1.6) * 0.36;
-    y += (berm - trough) * offArroyo * insideSpan;
+  // Three real NE->SW contour earthwork swales (trough uphill, compacted berm downhill SE)
+  const offArroyo = jsSmoothstep(5.5, 10.5, dx);
+  for (const sw of DUSTUPS_SWALES) {
+    const info = signedDistToPolyline(eastM, southM, sw.pts);
+    if (info.dist > sw.bermOffsetSE + sw.bermHalfW + 8) continue;
+    const endTaper =
+      jsSmoothstep(0.0, 0.09, info.alongT) * (1 - jsSmoothstep(0.91, 1.0, info.alongT));
+    const trough =
+      Math.exp(-((info.perpSE * info.perpSE) / Math.max(0.5, sw.troughHalfW * sw.troughHalfW * 0.45))) *
+      sw.troughDepth;
+    const dBerm = info.perpSE - sw.bermOffsetSE;
+    const berm =
+      Math.exp(-((dBerm * dBerm) / Math.max(0.5, sw.bermHalfW * sw.bermHalfW * 0.52))) *
+      sw.bermHeight;
+    y += (berm - trough) * endTaper * offArroyo;
+  }
+
+  // Freshly graded NW greening plateau with compacted perimeter earth berm
+  const platD = dustupsPlateauSignedDist(eastM, southM);
+  if (platD < 9.0) {
+    const flatT = 1 - jsSmoothstep(-5.0, 1.5, platD);
+    const ripples = Math.sin((eastM * 0.94 + southM * 0.32) * 0.72) * 0.04;
+    y = THREE.MathUtils.lerp(y, DUSTUPS_PLATEAU_BASE_Y + ripples, flatT);
+    const bermDist = platD - 0.5;
+    const rimBerm = Math.exp(-(bermDist * bermDist) / 7.5) * 0.55;
+    y += rimBerm;
   }
 
   return y;
@@ -102,7 +303,7 @@ export function clampDustupsWalk(
   eastM: number,
   southM: number
 ): { eastM: number; southM: number; yM: number } {
-  const maxR = 72;
+  const maxR = 185;
   const r = Math.hypot(eastM, southM);
   let e = eastM;
   let s = southM;
@@ -307,8 +508,10 @@ function createTerrainMaterial(
   const uGravelReady = uniform(0);
   const uRegion = createSwappableTextureNode(makePlaceholderTexture(128, 128, 128, 255));
   const uRanch = createSwappableTextureNode(makePlaceholderTexture(128, 128, 128, 255));
+  const uCore = createSwappableTextureNode(makePlaceholderTexture(128, 128, 128, 255));
   const uRegionReady = uniform(0);
   const uRanchReady = uniform(0);
+  const uCoreReady = uniform(0);
   const uTexas = uniform(site === 'dustups');
   const uPrehistoric = uniform(false);
   const uSunDirLocal = uniform(new THREE.Vector3(0.4, 0.6, 0.6).normalize());
@@ -351,8 +554,11 @@ function createTerrainMaterial(
     );
     const grain = uGroundTex.sample(rotG).rgb;
     const pebbles = uGravel.sample(ground.mul(0.29)).r;
-    const grit = mix(fine.r.mul(1.9), clamp(pebbles.mul(2.55), 0.16, 2.0), uGravelReady)
+    const baseGrit = mix(fine.r.mul(1.9), clamp(pebbles.mul(2.55), 0.16, 2.0), uGravelReady)
       .mul(clamp(grain.r.mul(1.94), 0.66, 1.28));
+    const texasCoreGrit = mix(fine.r.mul(1.35), clamp(pebbles.mul(1.65).add(0.32), 0.65, 1.32), uGravelReady)
+      .mul(clamp(grain.r.mul(1.15).add(0.42), 0.80, 1.16));
+    const grit = select(uTexas, mix(baseGrit, texasCoreGrit, uCoreReady), baseGrit);
     const mottling = uGroundTex.sample(ground.mul(0.008)).r;
 
     const macroA = float(0.5).add(
@@ -371,11 +577,20 @@ function createTerrainMaterial(
     const regRaw = uRegion.sample(vec2(0.5).add(northUp.div(16384.0))).rgb;
     const ranchTex = uRanch.sample(vec2(0.5).add(northUp.div(2560.0))).rgb;
     const ranchMask = uRanchReady.mul(float(1.0).sub(smoothstep(1080.0, 1280.0, max(abs(ground.x), abs(ground.y)))));
-    const regBlended = mix(regRaw, ranchTex, ranchMask);
+    const coreTex = uCore.sample(vec2(0.5).add(northUp.div(512.0))).rgb;
+    const coreMask = uCoreReady.mul(
+      float(1.0).sub(smoothstep(210.0, 252.0, max(abs(ground.x), abs(ground.y))))
+    );
+    const regBlended = mix(mix(regRaw, ranchTex, ranchMask), coreTex, coreMask);
     const region = select(uPrehistoric, sweepCol.mul(float(0.58).add(mottling.mul(0.62))), regBlended);
+    const texasCover = mix(
+      smoothstep(52.0, 122.0, radius),
+      mix(float(0.86), float(1.0), smoothstep(18.0, 82.0, radius)),
+      uCoreReady
+    );
     const cover = select(
       uTexas,
-      smoothstep(52.0, 122.0, radius),
+      texasCover,
       select(uPrehistoric, smoothstep(65.0, 420.0, radius), smoothstep(48.0, 270.0, radius))
     );
     baseAlbedo = mix(baseAlbedo, region, cover.mul(uRegionReady));
@@ -387,9 +602,11 @@ function createTerrainMaterial(
     const variation = patches.sub(0.54).mul(0.92).add(gravel.sub(0.38).mul(0.86).mul(uGravelReady));
     const scrubMask = scrub(ground);
     const farDetail = smoothstep(26.0, 92.0, radius);
+    const varFade = select(uTexas, mix(farDetail, farDetail.mul(0.5).add(smoothstep(175.0, 280.0, radius).mul(0.5)), uCoreReady), farDetail);
+    const scrubFade = select(uTexas, mix(farDetail, smoothstep(175.0, 280.0, radius), uCoreReady), farDetail);
     baseAlbedo = baseAlbedo
-      .mul(float(1.0).add(farDetail.mul(clamp(variation, -0.38, 0.35))))
-      .mul(float(1.0).sub(farDetail.mul(scrubMask.mul(0.84).min(0.83))))
+      .mul(float(1.0).add(varFade.mul(clamp(variation, -0.38, 0.35))))
+      .mul(float(1.0).sub(scrubFade.mul(scrubMask.mul(0.84).min(0.83))))
       .mul(float(1.0).sub(smoothstep(0.04, 0.38, float(1.0).sub(n.y)).mul(0.24)));
 
     const caveShade = float(1.0).sub(smoothstep(-5.0, 1.0, ground.x)).mul(float(1.0).sub(smoothstep(8.0, 17.0, abs(ground.y.add(3.0)))));
@@ -434,7 +651,7 @@ function createTerrainMaterial(
     const waterCol = mix(waterBase, reflSky.mul(ripple), fresnel).add(vec3(1.0, 0.95, 0.84).mul(glint));
     lit = mix(lit, waterCol, waterMask);
 
-    const terrainSrgb = pow(acesFilm(lit.mul(1.05)), vec3(1.0 / 2.2));
+    const terrainLin = acesFilm(lit.mul(1.18));
     const skyDayT = smoothstep(-0.12, 0.22, sunDir.y);
     const sst = abs(sunDir.y.sub(0.03)).div(0.14);
     const skySunsetT = exp(sst.mul(sst).negate());
@@ -444,10 +661,11 @@ function createTerrainMaterial(
     const horizonCol = mix(vec3(0.025, 0.032, 0.062), dayHoriz, skyDayT)
       .add(vec3(1.0, 0.44, 0.18).mul(float(0.25).add(pow(muSun, 3.0).mul(0.75))).mul(skySunsetT).mul(0.92));
     const compositedHorizon = mix(vec3(0.015, 0.020, 0.035), horizonCol, mix(float(0.12), float(0.995), skyDayT));
+    const horizonOut = acesFilm(compositedHorizon.mul(1.05));
     const hazeT = float(1.0).sub(exp(max(float(0.0), camDist.sub(80.0)).div(5700.0).negate()));
-    const aerial = mix(compositedHorizon, vec3(0.45, 0.56, 0.72), skyDayT.mul(0.72));
+    const aerial = mix(horizonOut, acesFilm(vec3(0.45, 0.56, 0.72).mul(1.05)), skyDayT.mul(0.72));
     const farFade = smoothstep(7250.0, 8160.0, radius).mul(float(1.0).sub(smoothstep(100.0, 390.0, positionLocal.y)));
-    return mix(mix(terrainSrgb, aerial, hazeT), compositedHorizon, farFade);
+    return mix(mix(terrainLin, aerial, hazeT), horizonOut, farFade);
   })();
 
   return attachUniforms(mat, {
@@ -456,8 +674,10 @@ function createTerrainMaterial(
     uGravelReady,
     uRegion,
     uRanch,
+    uCore,
     uRegionReady,
     uRanchReady,
+    uCoreReady,
     uTexas,
     uPrehistoric,
     uSunDirLocal,
@@ -544,7 +764,9 @@ export class EarthLandmarkScene {
     const cHardpan = new THREE.Color('#c99d70');
     const cRedSoil = new THREE.Color('#ad6e46');
     const cSilt = new THREE.Color('#dfd0b3');
-    const cBerm = new THREE.Color('#9a7750');
+    const cBerm = new THREE.Color('#b68c60');
+    const cCaliche = new THREE.Color('#e0ceb4');
+    const cSwaleGreen = new THREE.Color('#475c2f');
     const cTmp = new THREE.Color();
 
     for (let i = 0; i < pos.count; i++) {
@@ -558,12 +780,31 @@ export class EarthLandmarkScene {
       const patch = 0.5 + 0.5 * Math.sin(e * 0.045 + s * 0.03);
       cTmp.copy(cHardpan).lerp(cRedSoil, patch * 0.52);
       cTmp.lerp(cSilt, inWash * 0.72);
-      // Slight darkening along contour swale berms
-      for (const s0 of [-16, -36, -58]) {
-        const ds = Math.abs(s - (s0 + Math.sin(e * 0.038) * 3.4 + e * 0.06));
-        if (ds < 3.0 && arroyoDx > 6.5) {
-          cTmp.lerp(cBerm, (1 - ds / 3.0) * 0.45);
+      // Harmonize vertex colors with the real NE->SW swales (lush green troughs, compacted ochre berms)
+      for (const sw of DUSTUPS_SWALES) {
+        const info = signedDistToPolyline(e, s, sw.pts);
+        if (info.dist < sw.bermOffsetSE + sw.bermHalfW + 3) {
+          const endTaper =
+            jsSmoothstep(0.0, 0.08, info.alongT) * (1 - jsSmoothstep(0.92, 1.0, info.alongT));
+          const inTrough = 1 - jsSmoothstep(sw.troughHalfW * 0.35, sw.troughHalfW * 1.15, Math.abs(info.perpSE));
+          if (inTrough > 0.01) {
+            const greenAmt = sw.id === 2 ? 0.80 : sw.id === 3 ? 0.62 : 0.24;
+            cTmp.lerp(cSwaleGreen, inTrough * endTaper * greenAmt);
+          }
+          const dBerm = Math.abs(info.perpSE - sw.bermOffsetSE);
+          if (dBerm < sw.bermHalfW + 1.2) {
+            cTmp.lerp(cBerm, (1 - dBerm / (sw.bermHalfW + 1.2)) * endTaper * 0.55);
+          }
         }
+      }
+      // Pale sandy graded caliche on NW greening plateau & cleared roads
+      const platD = dustupsPlateauSignedDist(e, s);
+      if (platD < 5.0) {
+        cTmp.lerp(cCaliche, (1 - jsSmoothstep(-2.0, 4.5, platD)) * 0.72);
+      }
+      const roadD = dustupsRoadDistanceM(e, s);
+      if (roadD < 4.5) {
+        cTmp.lerp(cCaliche, (1 - jsSmoothstep(1.8, 4.5, roadD)) * 0.58);
       }
       colors[i * 3] = cTmp.r;
       colors[i * 3 + 1] = cTmp.g;
@@ -581,8 +822,10 @@ export class EarthLandmarkScene {
     const dustupsFloraCaps: Array<{ mesh: THREE.InstancedMesh; full: number; lite: number }> = [];
 
     const gen = this.generationId;
-    const campE = 38;
-    const campS = -26;
+    const campE = DUSTUPS_CAMP_E;
+    const campS = DUSTUPS_CAMP_S;
+    const signE = -4.5;
+    const signS = 12.5;
     const campRoot = new THREE.Group();
     const post = new THREE.Mesh(
       new THREE.BoxGeometry(0.11, 1.55, 0.11),
@@ -612,9 +855,9 @@ export class EarthLandmarkScene {
     );
     const regroundCampAndSign = () => {
       campRoot.position.y = this.groundHeight(campE, campS);
-      const pY = this.groundHeight(-6.5, -5.5);
-      post.position.set(-6.5, pY + 0.77, -5.5);
-      board.position.set(-6.5, pY + 1.38, -5.42);
+      const pY = this.groundHeight(signE, signS);
+      post.position.set(signE, pY + 0.77, signS);
+      board.position.set(signE, pY + 1.38, signS + 0.08);
     };
 
     loadLandmarkRelief('dustups', geo, this.terrainMat, sampleDustupsHeightM, sample => {
@@ -628,11 +871,14 @@ export class EarthLandmarkScene {
     // Keep fine hardpan pebbles & micro-blades only; replace all blocky bushes/cacti/ocotillos/rocks with Blender GLBs
     const rnd = makeRandom(30818);
     const plantings: THREE.Vector3[] = [];
-    for (const s0 of [-16, -36, -58]) {
-      for (let e = -42; e <= 44; e += 4.2) {
-        const arroyoDx = Math.abs(e - dustupsArroyoCenterEastM(s0));
-        if (arroyoDx < 8.5) continue;
-        const s = s0 + Math.sin(e * 0.038) * 3.4 + e * 0.06 + (rnd() - 0.5) * 0.9;
+    for (const sw of DUSTUPS_SWALES) {
+      for (let i = 0; i < 18; i++) {
+        const u = 0.06 + (i / 17) * 0.88;
+        const pt = sampleSwalePoint(sw, u);
+        const off = sw.bermOffsetSE + (rnd() - 0.5) * 1.4;
+        const e = pt.e + pt.seX * off;
+        const s = pt.s + pt.seZ * off;
+        if (Math.abs(e - dustupsArroyoCenterEastM(s)) < 6.0) continue;
         plantings.push(new THREE.Vector3(e, sampleDustupsHeightM(e, s), s));
       }
     }
@@ -660,10 +906,10 @@ export class EarthLandmarkScene {
       tint: THREE.Color;
     }
     const slabSpots: DustRockSpot[] = [];
-    const damSouthPositions = [-8, -20, -32, -45, -59, -74];
+    const damSouthPositions = [-80, -56, -34, -12, 10, 34];
     for (const sPos of damSouthPositions) {
       const cx = dustupsArroyoCenterEastM(sPos);
-      // 3–4 stacked dry-stone check dam courses following the wash curve
+      // 3–4 stacked dry-stone check dam courses following the real eastern-flank wash curve
       for (let row = 0; row < 4; row++) {
         for (let k = -8; k <= 8; k++) {
           const rx = cx + k * 0.46 + (rnd() - 0.5) * 0.14;
@@ -690,7 +936,7 @@ export class EarthLandmarkScene {
       const dist = 4.5 + Math.pow(rnd(), 0.76) * 205;
       const e = Math.cos(ang) * dist;
       const s = Math.sin(ang) * dist;
-      if (Math.hypot(e - campE, s - campS) < 13.0) continue;
+      if (isClearedDustupsZone(e, s)) continue;
       const sc = 0.45 + rnd() * 0.95;
       slabSpots.push({
         e,
@@ -713,7 +959,7 @@ export class EarthLandmarkScene {
       const dist = 5.5 + Math.pow(rnd(), 0.72) * 234;
       const e = Math.cos(ang) * dist;
       const s = Math.sin(ang) * dist;
-      if (Math.hypot(e - campE, s - campS) < 13.0 || Math.hypot(e, s) < 3.0) continue;
+      if (isClearedDustupsZone(e, s) || Math.hypot(e, s) < 3.0) continue;
       const sc = 0.38 + rnd() ** 2.0 * 2.1;
       rhyoliteSpots.push({
         e,
@@ -732,11 +978,11 @@ export class EarthLandmarkScene {
     for (let c = 0; c < 18; c++) {
       const ce = (rnd() - 0.5) * 320;
       const cs = -42 - rnd() * 175;
-      if (Math.hypot(ce - campE, cs - campS) < 16.0) continue;
+      if (isClearedDustupsZone(ce, cs)) continue;
       for (let k = 0; k < 5; k++) {
         const e = ce + (rnd() - 0.5) * 14.0;
         const s = cs + (rnd() - 0.5) * 11.0;
-        if (Math.hypot(e - campE, s - campS) < 13.0) continue;
+        if (isClearedDustupsZone(e, s)) continue;
         const sc = 1.4 + rnd() * 2.2;
         rhyoliteSpots.push({
           e,
@@ -759,7 +1005,7 @@ export class EarthLandmarkScene {
       const dist = 7.5 + Math.pow(rnd(), 0.74) * 212;
       const e = Math.cos(ang) * dist;
       const s = Math.sin(ang) * dist;
-      if (Math.hypot(e - campE, s - campS) < 13.0 || Math.hypot(e, s) < 3.5) continue;
+      if (isClearedDustupsZone(e, s) || Math.hypot(e, s) < 3.5) continue;
       const sc = 0.72 + rnd() * 1.45;
       calicheSpots.push({
         e,
@@ -835,8 +1081,8 @@ export class EarthLandmarkScene {
     interface DustFloraSpot { e: number; s: number; yaw: number; tiltX: number; tiltZ: number; scale: number; tint: THREE.Color }
     const fRng = makeRandom(44201);
     const clearSpot = (e: number, s: number) =>
-      Math.hypot(e - campE, s - campS) >= 13.0 &&
-      Math.hypot(e + 6.5, s + 5.4) >= 2.2 &&
+      !isClearedDustupsZone(e, s) &&
+      Math.hypot(e - signE, s - signS) >= 2.4 &&
       Math.hypot(e, s) >= 3.5;
 
     const scatterFlora = (count: number, minD: number, maxD: number, scMin: number, scMax: number, tintHex: string): DustFloraSpot[] => {
@@ -969,6 +1215,218 @@ export class EarthLandmarkScene {
             const groundFn = () => {
               def.spots.forEach((sp, i) => {
                 mObj.position.set(sp.e, this.groundHeight(sp.e, sp.s) - 0.03, sp.s);
+                mObj.rotation.set(sp.tiltX, sp.yaw, sp.tiltZ, 'YXZ');
+                mObj.scale.setScalar(sp.scale);
+                mObj.updateMatrix();
+                for (const im of meshes) im.setMatrixAt(i, mObj.matrix);
+              });
+              for (const im of meshes) {
+                im.instanceMatrix.needsUpdate = true;
+                im.computeBoundingSphere();
+              }
+            };
+            groundFn();
+            dustupsFloraGrounders.push(groundFn);
+          }
+        }
+        this.setDetail(dustLite);
+      })
+      .catch(() => {});
+
+    // --- 3. Cultivation & Desert Restoration Flora (dustups_cultivation.glb, GPU-instanced!) ---
+    const cRng = makeRandom(90512);
+    const melonSpots: DustFloraSpot[] = [];
+    const grassSpots: DustFloraSpot[] = [];
+    const saplingSpots: DustFloraSpot[] = [];
+
+    // Swale 2 (main lush green melon & restoration terrace): ~70 melon patches + ~145 grass tufts
+    const sw2 = DUSTUPS_SWALES[1];
+    for (let i = 0; i < 70; i++) {
+      const u = 0.05 + (i / 69) * 0.90 + (cRng() - 0.5) * 0.025;
+      const pt = sampleSwalePoint(sw2, u);
+      const off = (cRng() - 0.5) * 5.2;
+      melonSpots.push({
+        e: pt.e + pt.seX * off,
+        s: pt.s + pt.seZ * off,
+        yaw: cRng() * Math.PI * 2,
+        tiltX: (cRng() - 0.5) * 0.08,
+        tiltZ: (cRng() - 0.5) * 0.08,
+        scale: 0.78 + cRng() * 0.50,
+        tint: new THREE.Color('#f4faee').multiplyScalar(0.88 + cRng() * 0.18),
+      });
+    }
+    for (let i = 0; i < 145; i++) {
+      const u = 0.04 + cRng() * 0.92;
+      const pt = sampleSwalePoint(sw2, u);
+      const off = (cRng() - 0.5) * 6.8;
+      grassSpots.push({
+        e: pt.e + pt.seX * off,
+        s: pt.s + pt.seZ * off,
+        yaw: cRng() * Math.PI * 2,
+        tiltX: (cRng() - 0.5) * 0.10,
+        tiltZ: (cRng() - 0.5) * 0.10,
+        scale: 0.80 + cRng() * 0.55,
+        tint: new THREE.Color('#e8f4de').multiplyScalar(0.84 + cRng() * 0.24),
+      });
+    }
+
+    // Swale 3 (SE green terrace): ~35 melon patches + ~85 grass tufts
+    const sw3 = DUSTUPS_SWALES[2];
+    for (let i = 0; i < 35; i++) {
+      const u = 0.06 + (i / 34) * 0.88 + (cRng() - 0.5) * 0.03;
+      const pt = sampleSwalePoint(sw3, u);
+      const off = (cRng() - 0.5) * 4.2;
+      melonSpots.push({
+        e: pt.e + pt.seX * off,
+        s: pt.s + pt.seZ * off,
+        yaw: cRng() * Math.PI * 2,
+        tiltX: (cRng() - 0.5) * 0.08,
+        tiltZ: (cRng() - 0.5) * 0.08,
+        scale: 0.78 + cRng() * 0.44,
+        tint: new THREE.Color('#f2f8ea').multiplyScalar(0.88 + cRng() * 0.18),
+      });
+    }
+    for (let i = 0; i < 85; i++) {
+      const u = 0.05 + cRng() * 0.90;
+      const pt = sampleSwalePoint(sw3, u);
+      const off = (cRng() - 0.5) * 5.6;
+      grassSpots.push({
+        e: pt.e + pt.seX * off,
+        s: pt.s + pt.seZ * off,
+        yaw: cRng() * Math.PI * 2,
+        tiltX: (cRng() - 0.5) * 0.10,
+        tiltZ: (cRng() - 0.5) * 0.10,
+        scale: 0.76 + cRng() * 0.50,
+        tint: new THREE.Color('#eaf3dc').multiplyScalar(0.85 + cRng() * 0.22),
+      });
+    }
+
+    // Swale 1 (upper NW swale): ~30 sparser grass tufts
+    const sw1 = DUSTUPS_SWALES[0];
+    for (let i = 0; i < 30; i++) {
+      const u = 0.08 + cRng() * 0.84;
+      const pt = sampleSwalePoint(sw1, u);
+      const off = (cRng() - 0.5) * 4.4;
+      grassSpots.push({
+        e: pt.e + pt.seX * off,
+        s: pt.s + pt.seZ * off,
+        yaw: cRng() * Math.PI * 2,
+        tiltX: (cRng() - 0.5) * 0.10,
+        tiltZ: (cRng() - 0.5) * 0.10,
+        scale: 0.62 + cRng() * 0.42,
+        tint: new THREE.Color('#e6e6cf').multiplyScalar(0.86 + cRng() * 0.18),
+      });
+    }
+
+    // Young mulched restoration saplings along downhill berms of Swales 1-3 (~35)
+    for (let i = 0; i < 35; i++) {
+      const sw = DUSTUPS_SWALES[i % DUSTUPS_SWALES.length];
+      const u = 0.08 + ((Math.floor(i / 3) + 0.5) / 12) * 0.84 + (cRng() - 0.5) * 0.04;
+      const pt = sampleSwalePoint(sw, Math.min(0.94, Math.max(0.06, u)));
+      const off = sw.bermOffsetSE + (cRng() - 0.5) * 1.1;
+      const e = pt.e + pt.seX * off;
+      const s = pt.s + pt.seZ * off;
+      if (Math.abs(e - dustupsArroyoCenterEastM(s)) < 5.5) continue;
+      saplingSpots.push({
+        e,
+        s,
+        yaw: cRng() * Math.PI * 2,
+        tiltX: (cRng() - 0.5) * 0.06,
+        tiltZ: (cRng() - 0.5) * 0.06,
+        scale: 0.84 + cRng() * 0.42,
+        tint: new THREE.Color('#f7f4e8').multiplyScalar(0.90 + cRng() * 0.16),
+      });
+    }
+
+    // NW freshly graded greening plateau: ordered pioneer grass tufts (~95) + mulched saplings (~30)
+    const platAng = 0.33;
+    const platCa = Math.cos(platAng);
+    const platSa = Math.sin(platAng);
+    for (let row = 0; row < 5; row++) {
+      const v = -22 + row * 11;
+      for (let col = 0; col < 19; col++) {
+        const u = -27 + col * 3.0 + (cRng() - 0.5) * 1.1;
+        const vv = v + (cRng() - 0.5) * 2.2;
+        grassSpots.push({
+          e: -40 + u * platCa - vv * platSa,
+          s: -108 + u * platSa + vv * platCa,
+          yaw: cRng() * Math.PI * 2,
+          tiltX: (cRng() - 0.5) * 0.08,
+          tiltZ: (cRng() - 0.5) * 0.08,
+          scale: 0.54 + cRng() * 0.38,
+          tint: new THREE.Color('#eaf0d4').multiplyScalar(0.86 + cRng() * 0.18),
+        });
+      }
+    }
+    for (let row = 0; row < 5; row++) {
+      const v = -20 + row * 10;
+      for (let col = 0; col < 6; col++) {
+        const u = -24 + col * 9.6 + (cRng() - 0.5) * 1.6;
+        const vv = v + (cRng() - 0.5) * 1.4;
+        saplingSpots.push({
+          e: -40 + u * platCa - vv * platSa,
+          s: -108 + u * platSa + vv * platCa,
+          yaw: cRng() * Math.PI * 2,
+          tiltX: (cRng() - 0.5) * 0.05,
+          tiltZ: (cRng() - 0.5) * 0.05,
+          scale: 0.80 + cRng() * 0.36,
+          tint: new THREE.Color('#f7f2e4').multiplyScalar(0.90 + cRng() * 0.14),
+        });
+      }
+    }
+
+    const cultDefs: Array<{ prefix: string; spots: DustFloraSpot[]; lite: number }> = [
+      { prefix: 'Melon_Patch', spots: melonSpots, lite: 45 },
+      { prefix: 'Swale_GreenGrass', spots: grassSpots, lite: 120 },
+      { prefix: 'Young_Sapling_Mulch', spots: saplingSpots, lite: 28 },
+    ];
+
+    loadNormalizedGlb('/models/dustups_cultivation.glb', {
+      targetMaxDim: 1.8,
+      groundBase: false,
+      castShadow: false,
+      receiveShadow: true,
+      envMapIntensity: 0.72,
+    })
+      .then((group) => {
+        if (gen !== this.generationId) return;
+        const inner = group.children[0] ?? group;
+        inner.position.set(0, 0, 0);
+        inner.scale.set(1, 1, 1);
+        inner.updateMatrixWorld(true);
+        const mObj = new THREE.Object3D();
+        for (const def of cultDefs) {
+          if (!def.spots.length) continue;
+          const meshes: THREE.InstancedMesh[] = [];
+          inner.traverse((o) => {
+            const m = o as THREE.Mesh;
+            if (!m.isMesh || !(m.name || '').startsWith(def.prefix)) return;
+            const g = m.geometry.clone();
+            g.applyMatrix4(m.matrixWorld);
+            const mat = Array.isArray(m.material) ? m.material[0] : m.material;
+            if (mat && 'isMeshStandardMaterial' in mat) {
+              const std = mat as THREE.MeshStandardMaterial;
+              if (m.name.includes('Leaves') || m.name.includes('Blossoms') || m.name.includes('GreenGrass')) {
+                std.side = THREE.DoubleSide;
+              }
+              std.needsUpdate = true;
+            }
+            const inst = new THREE.InstancedMesh(g, mat, def.spots.length);
+            inst.name = `${m.name}_Inst`;
+            inst.castShadow = false;
+            inst.receiveShadow = true;
+            inst.frustumCulled = false;
+            def.spots.forEach((sp, i) => inst.setColorAt(i, sp.tint));
+            if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+            this.group.add(inst);
+            meshes.push(inst);
+            dustupsFloraCaps.push({ mesh: inst, full: def.spots.length, lite: Math.min(def.spots.length, def.lite) });
+          });
+          if (meshes.length) {
+            const ySink = def.prefix === 'Young_Sapling_Mulch' ? 0.004 : 0.015;
+            const groundFn = () => {
+              def.spots.forEach((sp, i) => {
+                mObj.position.set(sp.e, this.groundHeight(sp.e, sp.s) - ySink, sp.s);
                 mObj.rotation.set(sp.tiltX, sp.yaw, sp.tiltZ, 'YXZ');
                 mObj.scale.setScalar(sp.scale);
                 mObj.updateMatrix();

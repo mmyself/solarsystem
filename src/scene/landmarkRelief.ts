@@ -47,7 +47,10 @@ export function loadLandmarkRelief(
     uniforms.uGravel.value = map;
     uniforms.uGravelReady.value = 1;
   }, error => console.warn('Kiesstruktur nicht verfügbar, verwende Bodenmaterial.', error));
-  if (site === 'dustups') photo('dustups-ranch', 'uRanch');
+  if (site === 'dustups') {
+    photo('dustups-ranch', 'uRanch');
+    photo('dustups-core', 'uCore');
+  }
 
   void fetch(`/textures/${site}.dem`).then(async response => {
     if (!response.ok) throw new Error(`DEM: HTTP ${response.status}`);
@@ -57,7 +60,7 @@ export function loadLandmarkRelief(
     const datum = reliefHeight(data, 0, 0) - height(0, 0);
     const sample = (east: number, south: number) => {
       const distance = Math.hypot(east, south);
-      const t = site === 'dustups' ? THREE.MathUtils.smoothstep(distance, 84, 230)
+      const t = site === 'dustups' ? THREE.MathUtils.smoothstep(distance, 175, 340)
         : THREE.MathUtils.smoothstep(distance, 35, 245);
       return THREE.MathUtils.lerp(height(east, south), reliefHeight(data, east, south) - datum, t);
     };

@@ -3807,11 +3807,14 @@ test('DUSTUPS Ranch (West Texas) & Jebel Irhoud (Morocco): coordinates, local so
     assert.ok(nightAlt < -12, `${loc.name} night sun too high: ${nightAlt}`);
   }
 
-  // 3. DUSTUPS terrain: carved arroyo depression lower than bank & walk radius clamped to 72 m
+  // 3. DUSTUPS terrain: carved arroyo depression lower than bank & walk radius clamped to 185 m (NW plateau reachable)
   const arroyoE = dustupsArroyoCenterEastM(-20);
   assert.ok(sampleDustupsHeightM(arroyoE, -20) < sampleDustupsHeightM(arroyoE + 14, -20) - 1.0);
-  const cDust = clampDustupsWalk(120, 0);
-  assert.ok(Math.hypot(cDust.eastM, cDust.southM) <= 72.01);
+  const cDust = clampDustupsWalk(240, 0);
+  assert.ok(Math.hypot(cDust.eastM, cDust.southM) <= 185.01);
+  const cPlateau = clampDustupsWalk(-40, -108);
+  assert.equal(cPlateau.eastM, -40);
+  assert.equal(cPlateau.southM, -108);
 
   // 4. Walkable terrace and low plain in the procedural fallback before the DEM arrives.
   const terraceY = sampleIrhoudHeightM(0, 0);
@@ -4081,6 +4084,31 @@ test('DUSTUPS Eagle Mountains rocks & Chihuahuan Desert flora GLBs are compact a
   assert.ok(src.includes("loadNormalizedGlb('/models/dustups_rocks.glb'"));
   assert.ok(src.includes("loadNormalizedGlb('/models/dustups_flora.glb'"));
   assert.ok(src.includes("loadRawGlbTemplate('/models/dustups_camp.glb'"));
+  assert.ok(src.includes("loadNormalizedGlb('/models/dustups_cultivation.glb'"));
+  assert.ok(src.includes('uCore') && src.includes('uCoreReady'));
+
+  const reliefSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/scene/landmarkRelief.ts'), 'utf8');
+  assert.ok(reliefSrc.includes("photo('dustups-core', 'uCore')"));
+
+  for (const [rel, minBytes, maxBytes] of [
+    ['public/textures/dustups-ranch.webp', 300_000, 4_000_000],
+    ['public/textures/dustups-core.webp', 300_000, 4_000_000],
+  ] as const) {
+    const texPath = path.resolve(process.cwd(), rel);
+    assert.ok(fs.existsSync(texPath), `Missing ${rel}`);
+    const sz = fs.statSync(texPath).size;
+    assert.ok(sz > minBytes && sz < maxBytes, `Unexpected ${rel} size: ${sz}`);
+  }
+
+  const cultPath = path.resolve(process.cwd(), 'public/models/dustups_cultivation.glb');
+  assert.ok(fs.existsSync(cultPath), 'Missing public/models/dustups_cultivation.glb');
+  const cultBuf = fs.readFileSync(cultPath);
+  assert.ok(cultBuf.byteLength > 20_000 && cultBuf.byteLength < 400_000, `Unexpected dustups_cultivation GLB size: ${cultBuf.byteLength}`);
+  assert.equal(cultBuf.subarray(0, 4).toString('ascii'), 'glTF');
+  const cultText = cultBuf.toString('latin1');
+  for (const name of ['Melon_Patch', 'Swale_GreenGrass', 'Young_Sapling_Mulch']) {
+    assert.ok(cultText.includes(name), `Missing ${name} in dustups_cultivation.glb`);
+  }
 });
 
 test('Apollo 11/15/17 & Artemis III lunar landing GLB and terrain helpers are valid', async () => {
