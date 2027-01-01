@@ -63,7 +63,6 @@ import {
 import type { NamedStar, SkyDome } from '../scene/skyDome.ts';
 import type { SolarSystemScene } from '../scene/solarSystemScene.ts';
 import {
-  GELTING_DRONE_MAX_ALT_M,
   GELTING_DRONE_PREWARM_M,
   GELTING_DRONE_START_ALT_M,
   GELTING_DRONE_TOUCHDOWN_M,
@@ -78,6 +77,7 @@ import {
   computeEarthOrbitToMoonAlign,
   computeEarthOrbitalArcAltKm,
   computeGalaxyFaceOnApproachDir,
+  computeDroneWheelNextAltM,
   computeGeltingDronePhase,
   computeGeltingPhase2CameraPose,
   computeLandmarkPhase2CameraPose,
@@ -979,21 +979,20 @@ export class CameraController {
           e.preventDefault();
           if (this.isEarthGroundSite()) {
             if (this.geltingDroneActive) {
-              const factor = this.geltingDroneAltTargetM >= 5_000 ? 1.24 : 1.20;
-              if (e.deltaY > 0) {
-                this.geltingDroneAltTargetM = Math.min(
-                  GELTING_DRONE_MAX_ALT_M,
-                  this.geltingDroneAltTargetM * factor
-                );
-              } else if (e.deltaY < 0) {
-                this.geltingDroneAltTargetM = Math.max(1.67, this.geltingDroneAltTargetM / factor);
-                if (
-                  this.geltingDroneElapsedSec > 0.35 &&
-                  this.geltingDroneAltTargetM <= GELTING_DRONE_TOUCHDOWN_M &&
-                  this.geltingDroneAltCurM <= 4.5
-                ) {
-                  this.exitGeltingDroneToWalk();
-                }
+              // Brief momentum grace right after entering Drone mode so macOS trackpad inertia doesn't overshoot 12 m
+              if (this.geltingDroneElapsedSec < 0.28 && e.deltaY > 0) return;
+              this.geltingDroneAltTargetM = computeDroneWheelNextAltM(
+                this.geltingDroneAltTargetM,
+                e.deltaY,
+                e.deltaMode
+              );
+              if (
+                e.deltaY < 0 &&
+                this.geltingDroneElapsedSec > 0.35 &&
+                this.geltingDroneAltTargetM <= GELTING_DRONE_TOUCHDOWN_M &&
+                this.geltingDroneAltCurM <= 3.4
+              ) {
+                this.exitGeltingDroneToWalk();
               }
               return;
             }
@@ -4818,7 +4817,9 @@ export class CameraController {
         this.geltingDroneElapsedSec += walkDt;
         const logCur = Math.log(Math.max(1.67, this.geltingDroneAltCurM));
         const logTgt = Math.log(Math.max(1.67, this.geltingDroneAltTargetM));
-        const altDamp = 1 - Math.exp(-8.5 * walkDt);
+        const altSpeed =
+          5.2 + 3.0 * Math.min(1, Math.max(0, (logCur - Math.log(12)) / (Math.log(1000) - Math.log(12))));
+        const altDamp = 1 - Math.exp(-altSpeed * walkDt);
         this.geltingDroneAltCurM = Math.exp(logCur + (logTgt - logCur) * altDamp);
         this.geltingDronePitchCur += (this.geltingDronePitchRad - this.geltingDronePitchCur) * damp;
         const standDamp = 1 - Math.exp(-8.0 * walkDt);

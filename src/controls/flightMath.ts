@@ -852,6 +852,35 @@ export function computeGeltingDronePhase(altMeters: number): GeltingDronePhase {
   };
 }
 
+/**
+ * Computes the next Drone-Zoom target altitude (in metres) from a single wheel event.
+ * - Normalizes pixel / line / page wheel deltas (so macOS trackpad micro-events don't rocket upward).
+ * - Uses altitude-progressive logarithmic sensitivity:
+ *     - Low hover (1.67 m .. 40 m):   ~0.065 ln-units / 100 px (~6.7% per standard wheel click)
+ *     - Mid-low (40 m .. 460 m):      ramps smoothly 0.065 -> 0.13
+ *     - Regional (460 m .. 20 km):    ramps smoothly 0.13 -> 0.20
+ *     - Orbital (20 km .. 18,000 km): ramps smoothly 0.20 -> 0.27
+ */
+export function computeDroneWheelNextAltM(
+  currentTargetM: number,
+  deltaY: number,
+  deltaMode = 0
+): number {
+  const safeCur = Math.max(1.67, Math.min(GELTING_DRONE_MAX_ALT_M, currentTargetM));
+  if (!Number.isFinite(deltaY) || deltaY === 0) return safeCur;
+
+  const rawPx = deltaMode === 1 ? deltaY * 32 : deltaMode === 2 ? deltaY * 400 : deltaY;
+  const clampedUnits = Math.max(-1.2, Math.min(1.2, rawPx / 100));
+
+  const logAlt = Math.log(safeCur);
+  const tLowMid = smoothstep01((logAlt - Math.log(40)) / (Math.log(460) - Math.log(40)));
+  const tMidHigh = smoothstep01((logAlt - Math.log(460)) / (Math.log(20_000) - Math.log(460)));
+  const tHighOrb = smoothstep01((logAlt - Math.log(20_000)) / (Math.log(2_000_000) - Math.log(20_000)));
+  const logStepPer100Px = 0.065 + tLowMid * 0.065 + tMidHigh * 0.07 + tHighOrb * 0.07;
+
+  return Math.max(1.67, Math.min(GELTING_DRONE_MAX_ALT_M, safeCur * Math.exp(clampedUnits * logStepPer100Px)));
+}
+
 export interface EarthOverviewHoverResult {
   progress: number;
   hoverMix: number;

@@ -68,6 +68,7 @@ import {
   computeEarthOrbitToMoonAlign,
   computeEarthOrbitalArcAltKm,
   computeGalaxyFaceOnApproachDir,
+  computeDroneWheelNextAltM,
   computeGeltingDronePhase,
   computeGeltingPhase2CameraPose,
   computeHandoffVeilColors,
@@ -3651,6 +3652,18 @@ test('Gelting Drone-Zoom: vertical hover phases, satellite prewarm, handoff & to
   assert.ok(htmlSrc.includes('id="dikeDroneBtn"') && hudSrc.includes('onToggleDikeDrone'));
   assert.ok(hudSrc.includes('Drohnen-Zoom · Höhe'));
   assert.ok(GELTING_DRONE_TOUCHDOWN_M < GELTING_DRONE_START_ALT_M);
+
+  // 6. Calm, deltaY-normalized & altitude-progressive Drone-Zoom scroll curve
+  const microTick = computeDroneWheelNextAltM(12, 5, 0);
+  assert.ok(microTick > 12 && microTick < 12.06, `Trackpad micro-tick jumped too fast: ${microTick}`);
+  const lowStep = computeDroneWheelNextAltM(12, 100, 0) / 12;
+  const highStep = computeDroneWheelNextAltM(100_000, 100, 0) / 100_000;
+  assert.ok(lowStep > 1.05 && lowStep < 1.09, `Low hover 100px step unexpected: ${lowStep}`);
+  assert.ok(highStep > lowStep * 1.15 && highStep < 1.35, `High alt step unexpected: ${highStep}`);
+  const downStep = computeDroneWheelNextAltM(12, -100, 0);
+  assert.ok(downStep < 12 && downStep >= 1.67);
+  assert.equal(computeDroneWheelNextAltM(1.7, -500, 0), 1.67);
+  assert.ok(computeDroneWheelNextAltM(18_000_000, 500, 0) <= 18_000_000);
 });
 
 test('Irhoud replicas can be picked in a rotated ENU scene and returned by the holding controller only', () => {
