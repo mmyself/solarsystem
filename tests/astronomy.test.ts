@@ -68,6 +68,9 @@ import {
   computeEarthOrbitToMoonAlign,
   computeEarthOrbitalArcAltKm,
   computeGalaxyFaceOnApproachDir,
+  DRONE_MAX_FLY_RADIUS_M,
+  clampDroneHorizontalM,
+  computeDroneFlySpeedMps,
   computeDroneWheelNextAltM,
   computeGeltingDronePhase,
   computeGeltingPhase2CameraPose,
@@ -3664,6 +3667,21 @@ test('Gelting Drone-Zoom: vertical hover phases, satellite prewarm, handoff & to
   assert.ok(downStep < 12 && downStep >= 1.67);
   assert.equal(computeDroneWheelNextAltM(1.7, -500, 0), 1.67);
   assert.ok(computeDroneWheelNextAltM(18_000_000, 500, 0) <= 18_000_000);
+
+  // 7. WASD directional drone flight speed scaling, radial bounds & touchdown clamping
+  const lowSpd = computeDroneFlySpeedMps(12, false);
+  const highSpd = computeDroneFlySpeedMps(150, false);
+  const sprintSpd = computeDroneFlySpeedMps(12, true);
+  assert.ok(lowSpd > 8 && lowSpd < 10, `Low drone speed unexpected: ${lowSpd}`);
+  assert.ok(highSpd > 38 && highSpd < 46, `High drone speed unexpected: ${highSpd}`);
+  assert.ok(Math.abs(sprintSpd / lowSpd - 2.2) < 1e-6);
+  assert.ok(computeDroneFlySpeedMps(10_000, true) <= 140 * 2.2 + 1e-6);
+  const inside = clampDroneHorizontalM(120, -240);
+  assert.deepEqual(inside, { x: 120, z: -240 });
+  const outside = clampDroneHorizontalM(1200, 900);
+  assert.ok(Math.abs(Math.hypot(outside.x, outside.z) - DRONE_MAX_FLY_RADIUS_M) < 1e-6);
+  assert.ok(ctrlSrc.includes('computeDroneFlySpeedMps') && ctrlSrc.includes('clampDroneHorizontalM'));
+  assert.ok(hudSrc.includes('WASD/Pfeile = Fliegen'));
 });
 
 test('Irhoud replicas can be picked in a rotated ENU scene and returned by the holding controller only', () => {

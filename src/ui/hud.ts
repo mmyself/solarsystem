@@ -1991,7 +1991,7 @@ export class Hud {
         this.earthSiteTelemetry.textContent = `Drohnen-Zoom · Höhe ${altLabel} · Blick ${comp} ${Math.round(tel.azDeg)}°`;
         if (this.domain === 'solar-system') {
           this.hintEl.textContent =
-            'Scrollen = Hoch/Runter (unter 2 m = Laufen) · Ziehen = Drehen/Neigen · F = Laufen';
+            'WASD/Pfeile = Fliegen (Shift = Schnell) · Scrollen = Hoch/Runter · Ziehen = Drehen/Neigen · F = Laufen';
         }
       } else {
         const skyLabel = sunAltDeg > 5 ? 'Taghimmel' : sunAltDeg > 0 ? 'Goldene Stunde'
@@ -2029,7 +2029,7 @@ export class Hud {
       this.dikeTelemetry.textContent = `Drohnen-Zoom · Höhe ${altLabel} · Blick ${comp} ${Math.round(tel.azDeg)}°`;
       if (this.domain === 'solar-system') {
         this.hintEl.textContent =
-          'Scrollen = Hoch/Runter (unter 2 m = Laufen) · Ziehen = Drehen/Neigen · F = Laufen';
+          'WASD/Pfeile = Fliegen (Shift = Schnell) · Scrollen = Hoch/Runter · Ziehen = Drehen/Neigen · F = Laufen';
       }
     } else {
       const skyLabel = sunAltDeg > 5 ? 'Taghimmel' : sunAltDeg > 0 ? 'Goldene Stunde'

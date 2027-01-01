@@ -77,6 +77,9 @@ import {
   computeEarthOrbitToMoonAlign,
   computeEarthOrbitalArcAltKm,
   computeGalaxyFaceOnApproachDir,
+  DRONE_MAX_FLY_RADIUS_M,
+  clampDroneHorizontalM,
+  computeDroneFlySpeedMps,
   computeDroneWheelNextAltM,
   computeGeltingDronePhase,
   computeGeltingPhase2CameraPose,
@@ -510,6 +513,18 @@ export class CameraController {
     this.groundElCur = THREE.MathUtils.clamp(effectivePitch, -1.5, 0.45);
     this.groundElRad = THREE.MathUtils.clamp(this.geltingDroneSavedElRad, -0.12, 0.35);
     this.groundFov = BASE_FOV_DEG;
+    if (this.groundSite === 'dustups' || this.groundSite === 'irhoud') {
+      const clampFn = this.groundSite === 'dustups' ? clampDustupsWalk : clampIrhoudWalk;
+      const tgt = clampFn(this.groundStandCoastTarget.x, this.groundStandCoastTarget.z);
+      this.groundStandCoastTarget.set(tgt.eastM, tgt.yM, tgt.southM);
+      const cur = clampFn(this.groundStandCoastCur.x, this.groundStandCoastCur.z);
+      this.groundStandCoastCur.set(cur.eastM, cur.yM, cur.southM);
+    } else if (this.groundSite === 'gelting') {
+      const tgt = clampGeltingWalkPosition(this.groundStandCoastTarget.x, this.groundStandCoastTarget.z);
+      this.groundStandCoastTarget.set(tgt.u, tgt.y, tgt.z);
+      const cur = clampGeltingWalkPosition(this.groundStandCoastCur.x, this.groundStandCoastCur.z);
+      this.groundStandCoastCur.set(cur.u, cur.y, cur.z);
+    }
     this.onGroundStateChange('standing', this.groundSite);
   }
 
@@ -4822,7 +4837,52 @@ export class CameraController {
         const altDamp = 1 - Math.exp(-altSpeed * walkDt);
         this.geltingDroneAltCurM = Math.exp(logCur + (logTgt - logCur) * altDamp);
         this.geltingDronePitchCur += (this.geltingDronePitchRad - this.geltingDronePitchCur) * damp;
-        const standDamp = 1 - Math.exp(-8.0 * walkDt);
+        const phase = computeGeltingDronePhase(this.geltingDroneAltCurM);
+        let isFlying = false;
+        if (phase.inGroundScene) {
+          const fwd =
+            (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp') ? 1 : 0) -
+            (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown') ? 1 : 0);
+          const strafe =
+            (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight') ? 1 : 0) -
+            (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft') ? 1 : 0);
+          isFlying = fwd !== 0 || strafe !== 0;
+          if (isFlying) {
+            const invLen = 1 / Math.hypot(fwd, strafe);
+            const sprint = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+            const stepM = computeDroneFlySpeedMps(this.geltingDroneAltCurM, sprint) * walkDt;
+            const nFwd = fwd * invLen;
+            const nStrafe = strafe * invLen;
+            const sinAz = Math.sin(this.groundAzCur);
+            const cosAz = Math.cos(this.groundAzCur);
+            const dEast = (sinAz * nFwd + cosAz * nStrafe) * stepM;
+            const dSouth = (-cosAz * nFwd + sinAz * nStrafe) * stepM;
+            if (isLandmark) {
+              const clamped = clampDroneHorizontalM(
+                this.groundStandCoastTarget.x + dEast,
+                this.groundStandCoastTarget.z + dSouth,
+                DRONE_MAX_FLY_RADIUS_M
+              );
+              const yM =
+                this.groundSite === 'dustups'
+                  ? sampleDustupsHeightM(clamped.x, clamped.z)
+                  : sampleIrhoudHeightM(clamped.x, clamped.z);
+              this.groundStandCoastTarget.set(clamped.x, yM, clamped.z);
+            } else {
+              const cosT = Math.cos(DIKE_HEADING_OFFSET_RAD);
+              const sinT = Math.sin(DIKE_HEADING_OFFSET_RAD);
+              const du = dEast * cosT - dSouth * sinT;
+              const dz = dEast * sinT + dSouth * cosT;
+              const clamped = clampDroneHorizontalM(
+                this.groundStandCoastTarget.x + du,
+                this.groundStandCoastTarget.z + dz,
+                DRONE_MAX_FLY_RADIUS_M
+              );
+              this.groundStandCoastTarget.set(clamped.x, 0, clamped.z);
+            }
+          }
+        }
+        const standDamp = 1 - Math.exp(-(isFlying ? 9.5 : 5.5) * walkDt);
         this.groundStandCoastCur.lerp(this.groundStandCoastTarget, standDamp);
 
         if (
@@ -4832,7 +4892,6 @@ export class CameraController {
         ) {
           this.exitGeltingDroneToWalk();
         } else {
-          const phase = computeGeltingDronePhase(this.geltingDroneAltCurM);
           const headingDir = new THREE.Vector3()
             .addScaledVector(enu.north, Math.cos(this.groundAzCur))
             .addScaledVector(enu.east, Math.sin(this.groundAzCur))

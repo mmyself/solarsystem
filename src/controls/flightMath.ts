@@ -881,6 +881,30 @@ export function computeDroneWheelNextAltM(
   return Math.max(1.67, Math.min(GELTING_DRONE_MAX_ALT_M, safeCur * Math.exp(clampedUnits * logStepPer100Px)));
 }
 
+export const DRONE_MAX_FLY_RADIUS_M = 900;
+
+/**
+ * Computes altitude-scaled horizontal drone cruise speed (m/s).
+ * Calm near the ground (~8.9 m/s at 12 m), faster when hovering high (~42 m/s at 150 m),
+ * with a 2.2x Shift boost and safe cap.
+ */
+export function computeDroneFlySpeedMps(altMeters: number, sprint: boolean): number {
+  const base = Math.min(140, Math.max(6.0, 6.0 + Math.max(0, altMeters) * 0.24));
+  return base * (sprint ? 2.2 : 1.0);
+}
+
+/** Clamps horizontal drone coordinates radially to maxRadiusM while preserving direction. */
+export function clampDroneHorizontalM(
+  xM: number,
+  zM: number,
+  maxRadiusM = DRONE_MAX_FLY_RADIUS_M
+): { x: number; z: number } {
+  const r = Math.hypot(xM, zM);
+  if (r <= maxRadiusM || r < 1e-9) return { x: xM, z: zM };
+  const k = maxRadiusM / r;
+  return { x: xM * k, z: zM * k };
+}
+
 export interface EarthOverviewHoverResult {
   progress: number;
   hoverMix: number;
