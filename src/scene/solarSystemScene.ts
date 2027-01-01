@@ -1479,6 +1479,8 @@ export class SolarSystemScene {
     const europa = this.bodyById.get('europa');
     const neptune = this.bodyById.get('neptune')!;
     const scRefs = {
+      simDate,
+      earthBodyQuat: earth.mesh.quaternion,
       earthWorldPos: earth.worldPos,
       earthRadius: earth.currentRadius,
       earthDistAU: this.cachedEphemeris.get('earth')?.distAU ?? 1,

@@ -13,6 +13,7 @@ import {
 } from '../core/coordinates.ts';
 import type { MoonDefinition } from '../data/solarSystemData.ts';
 import { PLANETS, SUN_DATA } from '../data/solarSystemData.ts';
+import { JPL_MOON_ELEMENTS, propagateEclipticKeplerAU } from './jplEphemeris.ts';
 
 const EPOCH_TIME = Astronomy.MakeTime(new Date(0));
 const rotEqjToEcl = Astronomy.Rotation_EQJ_ECL();
@@ -132,17 +133,29 @@ export function getGalileanMoonsAU(date: Date): Record<'io' | 'europa' | 'ganyme
   };
 }
 
+export function getPlutoPositionAU(date: Date): Vec3D {
+  const time = Astronomy.MakeTime(date);
+  return eqjToScene(Astronomy.HelioVector(Astronomy.Body.Pluto, time));
+}
+
 const J2000_MS = Date.UTC(2000, 0, 1, 12, 0, 0);
 
 /**
- * Returns moon offset relative to parent planet in AU, expressed in scene coordinates,
- * rotated by the parent planet's equatorQuaternion.
+ * Returns moon offset relative to parent planet in AU, expressed in scene coordinates.
+ * Uses exact NASA JPL HORIZONS 2027-01-01 ICRF ecliptic osculating elements for all 9
+ * non-Galilean major moons (Phobos, Deimos, Mimas, Enceladus, Titan, Iapetus, Miranda,
+ * Titania, Triton), falling back to the parent equatorial plane for any unknown moon id.
  */
 export function getKeplerMoonOffsetAU(
   moon: MoonDefinition,
   date: Date,
   parentEquatorQuat: THREE.Quaternion
 ): Vec3D {
+  const jplEl = JPL_MOON_ELEMENTS[moon.id];
+  if (jplEl) {
+    return propagateEclipticKeplerAU(jplEl, date).posAU;
+  }
+
   const days = (date.getTime() - J2000_MS) / DAY_MS;
   const meanMotion = TAU / moon.orbitalDays; // negative if retrograde
   let M = (moon.initialMeanAnomalyDeg * DEG + meanMotion * days) % TAU;

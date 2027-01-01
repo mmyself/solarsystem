@@ -1,5 +1,15 @@
 import * as THREE from 'three';
-import { AU_UNITS, KM_PER_UNIT, type Vec3D, geoLerp, vec3d } from '../core/coordinates.ts';
+import { AU_UNITS, DAY_MS, KM_PER_UNIT, TAU, type Vec3D, geoLerp, vec3d } from '../core/coordinates.ts';
+import { computeIssState } from '../astronomy/issOrbit.ts';
+import {
+  EARTH_SATELLITE_TLES,
+  JPL_EPOCH_MS,
+  JPL_LAGRANGE_PHASES,
+  JPL_PROBE_ELEMENTS,
+  JPL_PROBE_STATE_VECTORS,
+  propagateEclipticKeplerAU,
+  propagateHyperbolicCruiseAU,
+} from '../astronomy/jplEphemeris.ts';
 import type { ScaleSystem } from '../core/scaleSystem.ts';
 import { SPACECRAFT_GLB_PATHS, loadNormalizedGlb } from './modelLoader.ts';
 import { getSpacecraftPbrTextures } from './spacecraftPbrTextures.ts';
@@ -388,16 +398,16 @@ export const SPACECRAFT_CATALOG: readonly SpacecraftDefinition[] = [
     id: 'europa-clipper',
     name: 'Europa Clipper',
     agency: 'NASA / JPL',
-    subtitle: 'Unterwegs / Vorbeiflüge an Eismond Europa',
-    locationLabel: 'Jupitersystem',
+    subtitle: 'Transferflug zu Jupiter · Ankunft April 2030',
+    locationLabel: 'Transfer Erde → Jupiter (Ankunft 2030)',
     description:
-      'Mit 30,5 m Spannweite die größte planetare NASA-Sonde — untersucht den subglazialen Ozean unter Europas Eiskruste.',
+      'Mit 30,5 m Spannweite die größte planetare NASA-Sonde — auf realem interplanetaren Transfer zu Jupiter (Ankunft April 2030), um den subglazialen Ozean unter Europas Eiskruste zu untersuchen.',
     color: '#9ad8ff',
     modelRadius: 0.070,
     facts: [
       ['Spannweite', '30,5 m'],
       ['Instrument', 'Eisradar REASON'],
-      ['Ziel', 'Ozean unter Europa'],
+      ['Ziel', 'Ozean unter Europa (Ankunft 2030)'],
     ],
   },
   {
@@ -420,14 +430,14 @@ export const SPACECRAFT_CATALOG: readonly SpacecraftDefinition[] = [
     id: 'new-horizons',
     name: 'New Horizons',
     agency: 'NASA / APL',
-    subtitle: 'Kuipergürtel · Nach Pluto & Arrokoth',
-    locationLabel: 'Äußerer Kuipergürtel (~60 AE)',
+    subtitle: 'Kuipergürtel · ~66 AE (nach Pluto & Arrokoth)',
+    locationLabel: 'Äußerer Kuipergürtel (~66 AE)',
     description:
       'Lieferte 2015 die ersten Nahaufnahmen von Pluto & Charon und erforscht nun den eisigen Kuipergürtel weit jenseits von Neptun.',
     color: '#d4b8ff',
     modelRadius: 0.070,
     facts: [
-      ['Entfernung', '~61 AE (> 9 Mrd. km)'],
+      ['Entfernung', '~66 AE (~9,9 Mrd. km)'],
       ['Vorbeiflüge', 'Pluto (2015), Arrokoth (2019)'],
       ['Antrieb', 'RTG Plutonium-Batterie'],
     ],
@@ -436,15 +446,15 @@ export const SPACECRAFT_CATALOG: readonly SpacecraftDefinition[] = [
     id: 'voyager-1',
     name: 'Voyager 1',
     agency: 'NASA / JPL',
-    subtitle: 'Interstellarer Raum · ~167 AE (Rekord)',
+    subtitle: 'Interstellarer Raum · ~173 AE (Rekord)',
     locationLabel: 'Jenseits der Heliopause',
     description:
       'Das am weitesten entfernte Menschenwerk überhaupt – trägt die „Golden Record“ mit Grüßen der Erde zwischen den Sternen.',
     color: '#ffe89e',
     modelRadius: 0.092,
     facts: [
-      ['Entfernung', '~167 AE (~25 Mrd. km)'],
-      ['Lichtlaufzeit', '~23 Std. 10 Min. pro Weg'],
+      ['Entfernung', '~173 AE (~25,9 Mrd. km)'],
+      ['Lichtlaufzeit', '~24 Std. pro Weg'],
       ['Nutzlast', 'Voyager Golden Record'],
     ],
   },
@@ -452,14 +462,14 @@ export const SPACECRAFT_CATALOG: readonly SpacecraftDefinition[] = [
     id: 'voyager-2',
     name: 'Voyager 2',
     agency: 'NASA / JPL',
-    subtitle: 'Interstellarer Raum · ~140 AE (Grand Tour)',
+    subtitle: 'Interstellarer Raum · ~145 AE (Grand Tour)',
     locationLabel: 'Jenseits der Heliopause',
     description:
       'Die einzige Raumsonde, die alle vier Gas- und Eisriesen (Jupiter, Saturn, Uranus, Neptun) besucht hat.',
     color: '#bfe0ff',
     modelRadius: 0.092,
     facts: [
-      ['Entfernung', '~140 AE (~21 Mrd. km)'],
+      ['Entfernung', '~145 AE (~21,7 Mrd. km)'],
       ['Grand Tour', 'Jupiter · Saturn · Uranus · Neptun'],
       ['Start', '20. August 1977'],
     ],
@@ -1056,6 +1066,8 @@ export class SpacecraftLayer {
     elapsedSec: number,
     scaleSystem: ScaleSystem,
     refs: {
+      simDate?: Date;
+      earthBodyQuat?: THREE.Quaternion;
       earthWorldPos: Vec3D;
       earthRadius: number;
       earthDistAU?: number;
@@ -1074,6 +1086,9 @@ export class SpacecraftLayer {
     const showFleet = scaleSystem.lineupMix < 0.25;
     this.group.visible = showFleet;
     if (!showFleet) return false;
+
+    const date = refs.simDate ?? new Date();
+    const dtJplDays = (date.getTime() - JPL_EPOCH_MS) / DAY_MS;
 
     const ex = refs.earthWorldPos.x;
     const ey = refs.earthWorldPos.y;
@@ -1099,6 +1114,8 @@ export class SpacecraftLayer {
     this.l2CenterWorldPos.y = ey + sunToEarthY * l2Dist;
     this.l2CenterWorldPos.z = ez + sunToEarthZ * l2Dist;
 
+    const EUROPA_CLIPPER_ARRIVAL_MS = Date.UTC(2030, 3, 11);
+
     for (const h of this.handles) {
       const id = h.def.id;
       if (id === 'iss') {
@@ -1115,18 +1132,25 @@ export class SpacecraftLayer {
           h.worldPos.y = ey + Math.sin(a) * 0.65 * offR;
           h.worldPos.z = ez + Math.sin(a) * 0.76 * offR;
         }
-      } else if (id === 'hubble') {
-        const a = elapsedSec * HUBBLE_ORBIT_SPEC.angularSpeed + HUBBLE_ORBIT_SPEC.phase;
-        const offR = refs.earthRadius * HUBBLE_ORBIT_SPEC.radiusRatio;
-        h.worldPos.x = ex + Math.cos(a) * offR;
-        h.worldPos.y = ey + Math.sin(a) * 0.48 * offR;
-        h.worldPos.z = ez + Math.sin(a) * 0.88 * offR;
-      } else if (id === 'tiangong') {
-        const a = elapsedSec * 0.044 + 0.65;
-        const offR = refs.earthRadius * 1.15;
-        h.worldPos.x = ex + Math.cos(a) * offR;
-        h.worldPos.y = ey + Math.sin(a) * 0.66 * offR;
-        h.worldPos.z = ez - Math.sin(a) * 0.75 * offR;
+      } else if (id === 'hubble' || id === 'tiangong' || id === 'sentinel-2' || id === 'galileo') {
+        const sat = computeIssState(
+          EARTH_SATELLITE_TLES[id],
+          date,
+          refs.earthBodyQuat ?? new THREE.Quaternion()
+        );
+        const overviewRatio =
+          id === 'hubble'
+            ? HUBBLE_ORBIT_SPEC.radiusRatio
+            : id === 'tiangong'
+              ? 1.14
+              : id === 'sentinel-2'
+                ? 1.30
+                : 1.62;
+        const rRatio = geoLerp(overviewRatio, sat.radiusRatio, scaleSystem.scaleT);
+        const offR = refs.earthRadius * Math.max(1.032, rRatio);
+        h.worldPos.x = ex + sat.unitDirScene.x * offR;
+        h.worldPos.y = ey + sat.unitDirScene.y * offR;
+        h.worldPos.z = ez + sat.unitDirScene.z * offR;
       } else if (id === 'crew-dragon') {
         if (refs.issUnitDirScene && refs.issVelocityDirScene) {
           const rRatio = Math.max(1.032, refs.issRadiusRatio ?? 1.065) + 0.012;
@@ -1147,26 +1171,18 @@ export class SpacecraftLayer {
           h.worldPos.y = ey + Math.sin(a) * 0.65 * offR;
           h.worldPos.z = ez + Math.sin(a) * 0.76 * offR;
         }
-      } else if (id === 'sentinel-2') {
-        const a = elapsedSec * 0.038 + 4.1;
-        const offR = refs.earthRadius * 1.30;
-        h.worldPos.x = ex + Math.sin(a) * 0.24 * offR;
-        h.worldPos.y = ey + Math.cos(a) * offR;
-        h.worldPos.z = ez + Math.sin(a) * 0.97 * offR;
-      } else if (id === 'galileo') {
-        const a = elapsedSec * 0.024 + 5.2;
-        const offR = refs.earthRadius * 1.62;
-        h.worldPos.x = ex + Math.cos(a) * offR;
-        h.worldPos.y = ey + Math.sin(a) * 0.83 * offR;
-        h.worldPos.z = ez + Math.sin(a) * 0.56 * offR;
       } else if (id === 'soho') {
         const effL1 = Math.min(eLen * 0.45, l1Dist);
-        h.worldPos.x = ex - sunToEarthX * effL1;
-        h.worldPos.y = ey - sunToEarthY * effL1 + 0.08;
-        h.worldPos.z = ez - sunToEarthZ * effL1;
+        const sp = JPL_LAGRANGE_PHASES.soho;
+        const theta = sp.phaseRad + (dtJplDays * TAU) / sp.periodDays;
+        const dt = 0.32 * Math.sin(theta);
+        const dn = 0.14 * Math.cos(theta);
+        h.worldPos.x = ex - sunToEarthX * effL1 + this.tmpRight.x * dt + this.tmpAxisUp.x * dn;
+        h.worldPos.y = ey - sunToEarthY * effL1 + this.tmpRight.y * dt + this.tmpAxisUp.y * dn;
+        h.worldPos.z = ez - sunToEarthZ * effL1 + this.tmpRight.z * dt + this.tmpAxisUp.z * dn;
       } else if (id === 'jwst' || id === 'roman' || id === 'euclid' || id === 'gaia') {
-        const spec = L2_ORBIT_SPECS[id];
-        const theta = elapsedSec * spec.angularSpeed + spec.phase;
+        const lp = JPL_LAGRANGE_PHASES[id];
+        const theta = lp.phaseRad + (dtJplDays * TAU) / lp.periodDays;
         const { dr, dt, dn } = evaluateL2OrbitLocal(id, theta);
         h.worldPos.x =
           this.l2CenterWorldPos.x +
@@ -1189,38 +1205,40 @@ export class SpacecraftLayer {
         h.worldPos.y = refs.didymosWorldPos.y + 0.18;
         h.worldPos.z = refs.didymosWorldPos.z + Math.sin(ang) * 0.95;
       } else if (id === 'juno') {
-        const ang = elapsedSec * 0.24;
-        const rP = refs.jupiterRadius * 1.55;
-        h.worldPos.x = refs.jupiterWorldPos.x + Math.cos(ang) * 0.35 * rP;
-        h.worldPos.y = refs.jupiterWorldPos.y + Math.sin(ang) * rP;
-        h.worldPos.z = refs.jupiterWorldPos.z + Math.cos(ang) * 0.92 * rP;
+        const { posAU } = propagateEclipticKeplerAU(JPL_PROBE_ELEMENTS.juno, date);
+        const rAU = Math.max(1e-6, Math.hypot(posAU.x, posAU.y, posAU.z));
+        const realR = rAU * AU_UNITS;
+        const minVisualR = refs.jupiterRadius * 1.12;
+        let offR: number;
+        if (scaleSystem.mode === 'true-distances' || scaleSystem.scaleT >= 0.999) {
+          offR = Math.max(minVisualR, realR);
+        } else {
+          // Map real perijove..apojove (0.000537..0.03885 AU) smoothly onto [1.16..3.8] × R_jup
+          const tNorm = Math.max(0, Math.min(1, Math.log(rAU / 0.000537) / Math.log(0.03885 / 0.000537)));
+          const overviewR = refs.jupiterRadius * (1.16 + tNorm * 2.64);
+          offR = Math.max(minVisualR, geoLerp(overviewR, Math.max(minVisualR, realR), scaleSystem.scaleT));
+        }
+        const s = offR / rAU;
+        h.worldPos.x = refs.jupiterWorldPos.x + posAU.x * s;
+        h.worldPos.y = refs.jupiterWorldPos.y + posAU.y * s;
+        h.worldPos.z = refs.jupiterWorldPos.z + posAU.z * s;
       } else if (id === 'europa-clipper') {
-        const eu = refs.europaWorldPos ?? refs.jupiterWorldPos;
-        const ang = elapsedSec * 0.15 + 2.1;
-        h.worldPos.x = eu.x + Math.cos(ang) * 0.65;
-        h.worldPos.y = eu.y + 0.24;
-        h.worldPos.z = eu.z + Math.sin(ang) * 0.65;
+        if (date.getTime() < EUROPA_CLIPPER_ARRIVAL_MS) {
+          const { posAU } = propagateEclipticKeplerAU(JPL_PROBE_ELEMENTS['europa-clipper'], date);
+          scaleSystem.mapHelioPosition(posAU, h.worldPos);
+        } else {
+          const eu = refs.europaWorldPos ?? refs.jupiterWorldPos;
+          const ang = elapsedSec * 0.15 + 2.1;
+          h.worldPos.x = eu.x + Math.cos(ang) * 0.65;
+          h.worldPos.y = eu.y + 0.24;
+          h.worldPos.z = eu.z + Math.sin(ang) * 0.65;
+        }
       } else if (id === 'parker') {
-        const ang = elapsedSec * 0.32 + 0.7;
-        const r = 7.2;
-        h.worldPos.x = Math.cos(ang) * r;
-        h.worldPos.y = Math.sin(ang) * 0.85;
-        h.worldPos.z = Math.sin(ang) * r;
-      } else if (id === 'new-horizons') {
-        const outerR = Math.max(92, Math.hypot(refs.neptuneWorldPos.x, refs.neptuneWorldPos.z) * 1.24);
-        h.worldPos.x = outerR * 0.72;
-        h.worldPos.y = outerR * 0.08;
-        h.worldPos.z = -outerR * 0.68;
-      } else if (id === 'voyager-1') {
-        const v1Dist = Math.max(122, scaleSystem.getOuterRadius() * 1.48, 167 * AU_UNITS * Math.min(1, scaleSystem.scaleT));
-        h.worldPos.x = -v1Dist * 0.18;
-        h.worldPos.y = v1Dist * 0.56;
-        h.worldPos.z = v1Dist * 0.81;
-      } else if (id === 'voyager-2') {
-        const v2Dist = Math.max(110, scaleSystem.getOuterRadius() * 1.34, 140 * AU_UNITS * Math.min(1, scaleSystem.scaleT));
-        h.worldPos.x = v2Dist * 0.32;
-        h.worldPos.y = -v2Dist * 0.62;
-        h.worldPos.z = v2Dist * 0.72;
+        const { posAU } = propagateEclipticKeplerAU(JPL_PROBE_ELEMENTS.parker, date);
+        scaleSystem.mapHelioPosition(posAU, h.worldPos);
+      } else if (id === 'new-horizons' || id === 'voyager-1' || id === 'voyager-2') {
+        const { posAU } = propagateHyperbolicCruiseAU(JPL_PROBE_STATE_VECTORS[id], date);
+        scaleSystem.mapHelioPosition(posAU, h.worldPos);
       }
     }
     return true;
@@ -1233,6 +1251,8 @@ export class SpacecraftLayer {
     cameraWorldPos: THREE.Vector3,
     focusedId: string | null,
     refs: {
+      simDate?: Date;
+      earthBodyQuat?: THREE.Quaternion;
       earthWorldPos: Vec3D;
       earthRadius: number;
       earthDistAU?: number;

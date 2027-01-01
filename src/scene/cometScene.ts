@@ -26,22 +26,23 @@ import {
   vec4,
 } from 'three/tsl';
 import { attachUniforms, createInstancedSpriteCloud, createPixelScaledSpriteScale } from '../shaders/tslHelpers.ts';
-import { DAY_MS, type Vec3D, vec3d } from '../core/coordinates.ts';
+import { type Vec3D, vec3d } from '../core/coordinates.ts';
+import { JPL_MINOR_BODY_ELEMENTS, propagateEclipticKeplerAU } from '../astronomy/jplEphemeris.ts';
 import type { ScaleSystem } from '../core/scaleSystem.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
 export const COMET_INFO = {
   id: 'comet',
-  name: 'Komet 67P / Halley-Klasse',
-  subtitle: 'Aktiver Komet · Ionen- & Staubschweif',
+  name: 'Komet 2P/Encke',
+  subtitle: 'Aktiver kurzperiodischer Komet · Ionen- & Staubschweif',
   description:
-    'Zweilappiger Eiskern aus Wassereis und dunklem Kohlenstoffstaub. Im Sonnenwind verdampfen Gase zu einem geraden blauen Ionenschweif exakt von der Sonne weg, während schwerere Staubkörner einen gekrümmten goldenen Schweif formen.',
-  au: 2.38,
-  orbitalDays: 2350,
-  inclinationDeg: 18.4,
+    'Einer der bekanntesten kurzperiodischen Kometen (Umlaufzeit 3,30 Jahre, Quelle des Tauriden-Stroms) auf echter NASA-JPL-Bahn. Im Sonnenwind entsteht ein gerader blauer Ionenschweif exakt von der Sonne weg, während Staubkörner einen gekrümmten goldenen Schweif hinter der Flugbahn formen.',
+  au: 2.218,
+  orbitalDays: 1206.35,
+  inclinationDeg: 11.35,
   facts: {
-    Kern: '~4,3 × 2,6 km (zweilappig)',
-    Sonnenabstand: '~2,38 AE (elliptische Bahn)',
+    Kern: '~4,8 km (dunkles Eis & Staub)',
+    'Mittl. Abstand': '2,22 AE (Perihel 0,34 AE · Aphel 4,10 AE)',
     Ionenschweif: 'Gerade (CO⁺-Plasma, bläulich)',
     Staubschweif: 'Leicht gekrümmt (Reflektierter Staub)',
   },
@@ -274,18 +275,9 @@ export class CometScene {
   }
 
   public computeWorldPos(simDate: Date, scaleSystem: ScaleSystem, out = this.worldPos): Vec3D {
-    const days = (simDate.getTime() - Date.UTC(2000, 0, 1, 12, 0, 0)) / DAY_MS;
-    const angle = -0.72 + days * ((Math.PI * 2) / COMET_INFO.orbitalDays);
-    const inc = THREE.MathUtils.degToRad(COMET_INFO.inclinationDeg);
-    const r = scaleSystem.mapBeltRadius(COMET_INFO.au) * (0.86 + 0.22 * Math.cos(angle));
-    const yTilt = Math.sin(angle) * Math.sin(inc) * r;
-    const planarR = r * Math.cos(inc * 0.35);
-
-    out.x = Math.cos(angle) * planarR;
-    out.y = yTilt;
-    out.z = Math.sin(angle) * planarR;
-
-    this.tmpVelDir.set(-Math.sin(angle), Math.cos(angle) * Math.sin(inc), Math.cos(angle)).normalize();
+    const { posAU, velAUPerDay } = propagateEclipticKeplerAU(JPL_MINOR_BODY_ELEMENTS.comet2p, simDate);
+    scaleSystem.mapHelioPosition(posAU, out);
+    this.tmpVelDir.set(velAUPerDay.x, velAUPerDay.y, velAUPerDay.z).normalize();
     return out;
   }
 

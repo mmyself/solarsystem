@@ -4409,3 +4409,122 @@ test('Milky Way cubemap orientation & Gelting horizon astronomy match reality ye
     'Three.js CubeTextureNode.setupUV() changed X-negation convention — update skyDome.ts sampleDir!'
   );
 });
+
+test('NASA JPL HORIZONS 2027 ephemerides: 9 moons, minor bodies, deep-space probes & CelesTrak satellites', async () => {
+  const { getKeplerMoonOffsetAU, getPlutoPositionAU } = await import('../src/astronomy/ephemeris.ts');
+  const {
+    EARTH_SATELLITE_TLES,
+    JPL_MINOR_BODY_ELEMENTS,
+    JPL_PROBE_ELEMENTS,
+    JPL_PROBE_STATE_VECTORS,
+    eclipticToScene,
+    propagateEclipticKeplerAU,
+    propagateHyperbolicCruiseAU,
+  } = await import('../src/astronomy/jplEphemeris.ts');
+  const { computeIssState } = await import('../src/astronomy/issOrbit.ts');
+  const { PLANETS } = await import('../src/data/solarSystemData.ts');
+  const { ScaleSystem } = await import('../src/core/scaleSystem.ts');
+  const { AU_UNITS } = await import('../src/core/coordinates.ts');
+
+  const angDeg = (a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => {
+    const la = Math.hypot(a.x, a.y, a.z);
+    const lb = Math.hypot(b.x, b.y, b.z);
+    const dot = (a.x * b.x + a.y * b.y + a.z * b.z) / (la * lb);
+    return (Math.acos(Math.max(-1, Math.min(1, dot))) * 180) / Math.PI;
+  };
+
+  const d0 = new Date(Date.UTC(2027, 0, 1, 0, 0, 0));
+  const d4 = new Date(Date.UTC(2027, 0, 5, 0, 0, 0));
+  const idQuat = new THREE.Quaternion();
+
+  // 1. All 9 Kepler moons vs raw JPL HORIZONS ICRF ecliptic state vectors (2027-01-01 & 2027-01-05)
+  const moonTruth: Array<[string, [number, number, number], [number, number, number]]> = [
+    ['phobos', [8.42556688e-6, 6.13816005e-5, -9.74093730e-7], [4.14664480e-6, -6.28763564e-5, -5.10773440e-6]],
+    ['deimos', [-3.40027723e-5, 1.50991660e-4, 2.48144689e-5], [-1.38133514e-4, 3.81556296e-5, 6.35861052e-5]],
+    ['mimas', [-4.80157814e-4, -9.98768453e-4, 6.08620900e-4], [1.10611287e-3, -5.37218379e-4, 1.81216000e-4]],
+    ['enceladus', [1.26020202e-3, -9.01746496e-4, 3.50524729e-4], [6.37232623e-4, -1.31739136e-3, 6.28530850e-4]],
+    ['titan', [3.82798664e-3, -6.40516393e-3, 2.92177225e-3], [6.62455984e-3, 3.68084212e-3, -2.55674217e-3]],
+    ['iapetus', [1.92556627e-2, -1.31112179e-2, -8.53077484e-4], [2.21101078e-2, -6.29868238e-3, -2.99233819e-3]],
+    ['miranda', [4.44582315e-4, -2.33908062e-4, -7.09228334e-4], [8.30240179e-4, -2.38930503e-4, 8.58453716e-5]],
+    ['titania', [2.83800911e-3, -6.45235003e-4, -1.68816716e-4], [-2.81200533e-3, 5.38634282e-4, -5.54336406e-4]],
+    ['triton', [-1.05654846e-3, 1.05999455e-3, 1.83913171e-3], [-1.10744008e-3, -1.93318063e-3, -8.13042555e-4]],
+  ];
+  const allMoons = PLANETS.flatMap((p) => p.moons);
+  for (const [id, v0, v4] of moonTruth) {
+    const def = allMoons.find((m) => m.id === id);
+    assert.ok(def, `Missing moon definition ${id}`);
+    const err0 = angDeg(getKeplerMoonOffsetAU(def, d0, idQuat), eclipticToScene(...v0));
+    const err4 = angDeg(getKeplerMoonOffsetAU(def, d4, idQuat), eclipticToScene(...v4));
+    assert.ok(err0 < 0.05, `${id} epoch error ${err0.toFixed(4)}° >= 0.05°`);
+    assert.ok(err4 < 0.5, `${id} +4d error ${err4.toFixed(4)}° >= 0.5°`);
+  }
+
+  // 2. Pluto + 8 minor bodies / comets vs raw JPL HORIZONS 2027-01-01 vectors
+  const plutoPos = getPlutoPositionAU(d0);
+  const plutoR = Math.hypot(plutoPos.x, plutoPos.y, plutoPos.z);
+  assert.ok(plutoR > 30 && plutoR < 40, `Unexpected Pluto 2027 distance: ${plutoR} AU`);
+
+  const minorTruth: Array<[string, [number, number, number], number, number]> = [
+    ['ceres', [-0.68270983, 2.5094542, 0.20519881], 2.5, 2.75],
+    ['vesta', [1.95126605, 1.57798739, -0.28444231], 2.4, 2.65],
+    ['psyche', [-2.80547352, 1.45796089, 0.00772801], 3.0, 3.3],
+    ['didymos', [0.91119819, 0.44552816, -0.04419848], 0.95, 1.1],
+    ['arrokoth', [19.17007364, -38.51868316, 1.24587798], 42.5, 44.0],
+    ['comet67p', [0.44779917, -4.07670875, -0.23997458], 3.9, 4.3],
+    ['oumuamua', [51.1061254, 8.11208475, 21.65568944], 54.0, 58.0],
+    ['comet2p', [0.65304468, 0.68696622, 0.18134551], 0.9, 1.05],
+  ];
+  for (const [id, truthEcl, minAU, maxAU] of minorTruth) {
+    const { posAU } = propagateEclipticKeplerAU(JPL_MINOR_BODY_ELEMENTS[id], d0);
+    const err = angDeg(posAU, eclipticToScene(...truthEcl));
+    const rAU = Math.hypot(posAU.x, posAU.y, posAU.z);
+    assert.ok(err < 0.05, `${id} JPL error ${err.toFixed(4)}° >= 0.05°`);
+    assert.ok(rAU >= minAU && rAU <= maxAU, `${id} distance ${rAU.toFixed(3)} AU outside [${minAU}, ${maxAU}]`);
+  }
+
+  // 3. Deep-space probes (Voyager 1/2, New Horizons, Parker, Europa Clipper, Hera, Juno)
+  const v1 = propagateHyperbolicCruiseAU(JPL_PROBE_STATE_VECTORS['voyager-1'], d0).posAU;
+  const v2 = propagateHyperbolicCruiseAU(JPL_PROBE_STATE_VECTORS['voyager-2'], d0).posAU;
+  const nh = propagateHyperbolicCruiseAU(JPL_PROBE_STATE_VECTORS['new-horizons'], d0).posAU;
+  const v1AU = Math.hypot(v1.x, v1.y, v1.z);
+  const v2AU = Math.hypot(v2.x, v2.y, v2.z);
+  const nhAU = Math.hypot(nh.x, nh.y, nh.z);
+  assert.ok(v1AU > 171 && v1AU < 175 && v1.y > 0, `Voyager 1 unexpected: ${v1AU} AU, y=${v1.y}`);
+  assert.ok(v2AU > 143 && v2AU < 147 && v2.y < 0, `Voyager 2 unexpected: ${v2AU} AU, y=${v2.y}`);
+  assert.ok(nhAU > 65 && nhAU < 68, `New Horizons unexpected: ${nhAU} AU`);
+  for (const id of ['parker', 'europa-clipper', 'hera', 'juno'] as const) {
+    const p = propagateEclipticKeplerAU(JPL_PROBE_ELEMENTS[id], d0).posAU;
+    assert.ok(Number.isFinite(p.x) && Number.isFinite(p.y) && Number.isFinite(p.z), `${id} non-finite pos`);
+  }
+
+  // ScaleSystem.mapHelioPosition preserves exact 3D direction & monotonic radii
+  const scale = new ScaleSystem();
+  scale.setMode('overview');
+  let prevR = 0;
+  for (const rTest of [0.05, 0.39, 1.0, 2.5, 5.2, 19.2, 30.07, 44.0, 66.4, 145.0, 172.8]) {
+    const mapped = scale.mapHelioPosition({ x: rTest * 0.6, y: rTest * 0.3, z: -rTest * Math.sqrt(0.55) });
+    const mr = Math.hypot(mapped.x, mapped.y, mapped.z);
+    assert.ok(mr > prevR, `mapHelioPosition not monotonic at ${rTest} AU: ${mr} <= ${prevR}`);
+    assert.ok(angDeg(mapped, { x: 0.6, y: 0.3, z: -Math.sqrt(0.55) }) < 1e-6);
+    prevR = mr;
+  }
+  scale.setMode('true-distances');
+  const exactMapped = scale.mapHelioPosition(v1);
+  assert.ok(Math.abs(Math.hypot(exactMapped.x, exactMapped.y, exactMapped.z) - v1AU * AU_UNITS) < 1e-3);
+
+  // 4. CelesTrak NORAD GP Earth satellites (Hubble, Tiangong, Sentinel-2, Galileo)
+  const { getPlanetEphemeris } = await import('../src/astronomy/ephemeris.ts');
+  const earthQuat = getPlanetEphemeris(Astronomy.Body.Earth, d0).bodyQuaternion;
+  const expectedInc: Array<[keyof typeof EARTH_SATELLITE_TLES, number, number, number]> = [
+    ['hubble', 28.5, 450, 600],
+    ['tiangong', 41.5, 340, 460],
+    ['sentinel-2', 98.6, 750, 820],
+    ['galileo', 55.6, 22500, 24000],
+  ];
+  for (const [id, inc, minAlt, maxAlt] of expectedInc) {
+    const st = computeIssState(EARTH_SATELLITE_TLES[id], d0, earthQuat);
+    assert.ok(Math.abs(st.unitDirScene.length() - 1) < 1e-5, `${id} unitDir not normalized`);
+    assert.ok(Math.abs(st.inclinationDeg - inc) < 0.5, `${id} inc=${st.inclinationDeg} != ${inc}`);
+    assert.ok(st.altitudeKm >= minAlt && st.altitudeKm <= maxAlt, `${id} alt=${st.altitudeKm} outside [${minAlt},${maxAlt}]`);
+  }
+});

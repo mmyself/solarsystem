@@ -27,7 +27,8 @@ import {
   vec4,
 } from 'three/tsl';
 import { attachUniforms, createInstancedSpriteCloud, createPixelScaledSpriteScale } from '../shaders/tslHelpers.ts';
-import { DAY_MS, type Vec3D, vec3d } from '../core/coordinates.ts';
+import { type Vec3D, vec3d } from '../core/coordinates.ts';
+import { JPL_MINOR_BODY_ELEMENTS, propagateEclipticKeplerAU } from '../astronomy/jplEphemeris.ts';
 import type { ScaleSystem } from '../core/scaleSystem.ts';
 import { makeRandom } from './proceduralTextures.ts';
 
@@ -891,18 +892,8 @@ export class DetailAsteroidScene {
   }
 
   public computeWorldPos(simDate: Date, scaleSystem: ScaleSystem, out = this.worldPos): Vec3D {
-    const days = (simDate.getTime() - Date.UTC(2000, 0, 1, 12, 0, 0)) / DAY_MS;
-    const meanMotion = (Math.PI * 2) / DIDYMOS_INFO.orbitalDays;
-    const angle = 0.88 + days * meanMotion;
-    const inc = THREE.MathUtils.degToRad(DIDYMOS_INFO.inclinationDeg);
-
-    // Position along inner Asteroid Belt region respecting ScaleSystem mapping
-    const auR = scaleSystem.mapBeltRadius(DIDYMOS_INFO.au);
-
-    out.x = Math.cos(angle) * auR;
-    out.y = Math.sin(angle) * Math.sin(inc) * auR;
-    out.z = Math.sin(angle) * Math.cos(inc) * auR;
-    return out;
+    const { posAU } = propagateEclipticKeplerAU(JPL_MINOR_BODY_ELEMENTS.didymos, simDate);
+    return scaleSystem.mapHelioPosition(posAU, out);
   }
 
   public update(

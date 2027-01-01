@@ -202,6 +202,68 @@ export class ScaleSystem {
     return this.mode === 'true-distances' ? real : geoLerp(artistic, real, this.scaleT);
   }
 
+  /**
+   * Smoothly and strictly monotonically maps any heliocentric AU radius (from Parker Solar Probe
+   * at ~0.045 AU inside Mercury all the way to Voyager 1 at >170 AU) into scene units.
+   */
+  public mapHelioRadius(rAU: number): number {
+    const safeR = Math.max(1e-6, rAU);
+    const realR = safeR * AU_UNITS;
+    if (this.mode === 'true-distances' || this.scaleT >= 0.999) {
+      return realR;
+    }
+
+    const first = PLANETS[0]; // Mercury ~0.387 AU -> 10.5
+    const last = PLANETS[PLANETS.length - 1]; // Neptune ~30.07 AU -> 86
+    let artisticR: number;
+
+    if (safeR <= first.au) {
+      const minAU = 0.045;
+      const minArtistic = SUN_SCENE_RADIUS * 1.18;
+      if (safeR <= minAU) {
+        artisticR = minArtistic * Math.max(0.2, safeR / minAU);
+      } else {
+        const k = Math.log(safeR / minAU) / Math.log(first.au / minAU);
+        artisticR = minArtistic + (first.artisticDistance - minArtistic) * k;
+      }
+    } else if (safeR >= last.au) {
+      artisticR = last.artisticDistance + 24.0 * Math.log2(safeR / last.au);
+    } else {
+      artisticR = last.artisticDistance;
+      for (let i = 0; i < PLANETS.length - 1; i++) {
+        const p0 = PLANETS[i];
+        const p1 = PLANETS[i + 1];
+        if (safeR <= p1.au) {
+          const k = Math.log(safeR / p0.au) / Math.log(p1.au / p0.au);
+          artisticR = p0.artisticDistance * Math.pow(p1.artisticDistance / p0.artisticDistance, k);
+          break;
+        }
+      }
+    }
+
+    return geoLerp(artisticR, realR, this.scaleT);
+  }
+
+  /**
+   * Maps any heliocentric AU position vector onto scene units while preserving
+   * its exact 3D unit direction (0.000° error) in every scale mode.
+   */
+  public mapHelioPosition(posAU: Vec3D, out: Vec3D = { x: 0, y: 0, z: 0 }): Vec3D {
+    const rAU = Math.hypot(posAU.x, posAU.y, posAU.z);
+    if (rAU < 1e-12) {
+      out.x = 0;
+      out.y = 0;
+      out.z = 0;
+      return out;
+    }
+    const targetR = this.mapHelioRadius(rAU);
+    const s = targetR / rAU;
+    out.x = posAU.x * s;
+    out.y = posAU.y * s;
+    out.z = posAU.z * s;
+    return out;
+  }
+
   public getBeltArtisticRadius(rAU: number): number {
     const mars = PLANETS[3];
     const jup = PLANETS[4];

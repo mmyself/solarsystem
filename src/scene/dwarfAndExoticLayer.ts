@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import { MeshBasicNodeMaterial } from 'three/webgpu';
 import { Discard, Fn, If, clamp, float, mix, pow, sin, uniform, uv, vec3, vec4 } from 'three/tsl';
 import { attachUniforms } from '../shaders/tslHelpers.ts';
-import { AU_UNITS, DAY_MS, type Vec3D, vec3d } from '../core/coordinates.ts';
-import { geoLerp } from '../core/coordinates.ts';
+import { DAY_MS, type Vec3D, vec3d } from '../core/coordinates.ts';
+import { getPlutoPositionAU } from '../astronomy/ephemeris.ts';
+import { JPL_MINOR_BODY_ELEMENTS, propagateEclipticKeplerAU } from '../astronomy/jplEphemeris.ts';
 import type { ScaleSystem } from '../core/scaleSystem.ts';
 import { makeRandom } from './proceduralTextures.ts';
 import { getSpacecraftPbrTextures } from './spacecraftPbrTextures.ts';
@@ -188,7 +189,7 @@ export const DWARF_EXOTIC_CATALOG: readonly DwarfExoticDefinition[] = [
       Herkunft: 'Interstellarer Raum (ungebunden!)',
       Form: 'Extrem langgestreckt (~400 × 40 m)',
       Geschwindigkeit: '~26,3 km/s Überschuss-Tempo',
-      Bahn: 'Hyperbolisch (e ≈ 1,20 · ungebunden)',
+      Position: '~56 AE (Ausflugbahn · e ≈ 1,21)',
     },
   },
 ];
@@ -527,6 +528,8 @@ export class DwarfAndExoticLayer {
   public readonly selectableMeshes: THREE.Mesh[] = [];
 
   private readonly tmpPos = vec3d();
+  private lastOrbitScaleT = Number.NaN;
+  private lastOrbitMode = '';
 
   constructor() {
     this.group.name = 'DwarfAndExoticLayer';
@@ -580,43 +583,8 @@ export class DwarfAndExoticLayer {
   }
 
   private buildSpecialOrbitLine(def: DwarfExoticDefinition): THREE.Line {
-    const segs = def.hyperbolic ? 96 : 160;
+    const segs = def.hyperbolic ? 128 : 160;
     const pts = new Float32Array((segs + (def.hyperbolic ? 0 : 1)) * 3);
-    const inc = THREE.MathUtils.degToRad(def.inclinationDeg);
-    const asc = THREE.MathUtils.degToRad(def.ascendingNodeDeg);
-    const cosA = Math.cos(asc);
-    const sinA = Math.sin(asc);
-    const cosI = Math.cos(inc);
-    const sinI = Math.sin(inc);
-
-    if (def.hyperbolic) {
-      // Open hyperbolic arc dipping steeply near inner solar system (q ≈ 1.35 AE equivalent visual arc)
-      const q = def.artisticDistance * 0.62;
-      const e = 1.24;
-      for (let i = 0; i < segs; i++) {
-        const nu = THREE.MathUtils.lerp(-1.42, 1.42, i / (segs - 1));
-        const r = Math.min(def.artisticDistance * 2.8, (q * (1 + e)) / Math.max(0.18, 1 + e * Math.cos(nu)));
-        const ox = r * Math.cos(nu);
-        const oz = r * Math.sin(nu);
-        const x1 = ox * cosA - oz * cosI * sinA;
-        const y1 = oz * sinI;
-        const z1 = ox * sinA + oz * cosI * cosA;
-        pts[i * 3] = x1;
-        pts[i * 3 + 1] = y1;
-        pts[i * 3 + 2] = -z1;
-      }
-    } else {
-      const r = def.artisticDistance;
-      for (let i = 0; i <= segs; i++) {
-        const th = (i / segs) * Math.PI * 2;
-        const ox = Math.cos(th) * r;
-        const oz = Math.sin(th) * r;
-        pts[i * 3] = ox * cosA - oz * cosI * sinA;
-        pts[i * 3 + 1] = oz * sinI;
-        pts[i * 3 + 2] = -(ox * sinA + oz * cosI * cosA);
-      }
-    }
-
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pts, 3));
     const mat = new THREE.LineBasicMaterial({
@@ -901,38 +869,52 @@ export class DwarfAndExoticLayer {
     h.pivot.add(grp);
   }
 
-  public computeWorldPositions(simDate: Date, scaleSystem: ScaleSystem): void {
-    const days = (simDate.getTime() - Date.UTC(2000, 0, 1, 12, 0, 0)) / DAY_MS;
+  private rebuildSpecialOrbitLine(h: DwarfExoticHandle, scaleSystem: ScaleSystem): void {
+    if (!h.orbitLine) return;
+    const posAttr = h.orbitLine.geometry.attributes.position as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    const mapped = this.tmpPos;
 
+    if (h.def.id === 'oumuamua') {
+      const el = JPL_MINOR_BODY_ELEMENTS.oumuamua;
+      const segs = posAttr.count;
+      // Real hyperbolic trajectory from pre-perihelion (2016) through perihelion (Sep 2017) & outbound past 2032
+      const startMs = Date.UTC(2016, 6, 1);
+      const endMs = Date.UTC(2032, 0, 1);
+      for (let i = 0; i < segs; i++) {
+        const tMs = startMs + (i / (segs - 1)) * (endMs - startMs);
+        const { posAU } = propagateEclipticKeplerAU(el, new Date(tMs));
+        scaleSystem.mapHelioPosition(posAU, mapped);
+        arr[i * 3] = mapped.x;
+        arr[i * 3 + 1] = mapped.y;
+        arr[i * 3 + 2] = mapped.z;
+      }
+    } else if (h.def.id === 'pluto') {
+      const segs = posAttr.count - 1;
+      const baseMs = Date.UTC(2027, 0, 1);
+      const periodMs = 90560 * DAY_MS;
+      for (let i = 0; i <= segs; i++) {
+        const posAU = getPlutoPositionAU(new Date(baseMs + (i / segs) * periodMs));
+        scaleSystem.mapHelioPosition(posAU, mapped);
+        arr[i * 3] = mapped.x;
+        arr[i * 3 + 1] = mapped.y;
+        arr[i * 3 + 2] = mapped.z;
+      }
+    }
+    posAttr.needsUpdate = true;
+    h.orbitLine.geometry.computeBoundingSphere();
+  }
+
+  public computeWorldPositions(simDate: Date, scaleSystem: ScaleSystem): void {
     for (const h of this.handles) {
       const d = h.def;
-      const inc = THREE.MathUtils.degToRad(d.inclinationDeg);
-      const asc = THREE.MathUtils.degToRad(d.ascendingNodeDeg);
-      const cosA = Math.cos(asc);
-      const sinA = Math.sin(asc);
-      const cosI = Math.cos(inc);
-      const sinI = Math.sin(inc);
-
-      if (d.hyperbolic) {
-        const nu = 0.48 + ((days * 0.00025) % 0.8);
-        const targetR = geoLerp(d.artisticDistance, d.au * AU_UNITS, scaleSystem.scaleT);
-        const ox = Math.cos(nu) * targetR;
-        const oz = Math.sin(nu) * targetR;
-        h.worldPos.x = ox * cosA - oz * cosI * sinA;
-        h.worldPos.y = oz * sinI;
-        h.worldPos.z = -(ox * sinA + oz * cosI * cosA);
-      } else {
-        const th = THREE.MathUtils.degToRad(d.initialMeanAnomalyDeg) + (days / d.orbitalDays) * Math.PI * 2;
-        const targetR = geoLerp(d.artisticDistance, d.au * AU_UNITS, scaleSystem.scaleT);
-        const ox = Math.cos(th) * targetR;
-        const oz = Math.sin(th) * targetR;
-        h.worldPos.x = ox * cosA - oz * cosI * sinA;
-        h.worldPos.y = oz * sinI;
-        h.worldPos.z = -(ox * sinA + oz * cosI * cosA);
-      }
+      const posAU =
+        d.id === 'pluto'
+          ? getPlutoPositionAU(simDate)
+          : propagateEclipticKeplerAU(JPL_MINOR_BODY_ELEMENTS[d.id], simDate).posAU;
+      scaleSystem.mapHelioPosition(posAU, h.worldPos);
 
       if (scaleSystem.lineupMix > 0) {
-        this.tmpPos.x = h.worldPos.x;
         h.worldPos.x += (0 - h.worldPos.x) * scaleSystem.lineupMix;
       }
     }
@@ -984,11 +966,19 @@ export class DwarfAndExoticLayer {
           orbitsVisible && (id === 'pluto' || isFocused || distCam < 18);
         h.orbitLine.visible = showOrbit;
         if (showOrbit) {
-          const orbitScale =
-            geoLerp(h.def.artisticDistance, h.def.au * AU_UNITS, scaleSystem.scaleT) /
-            Math.max(1e-4, h.def.artisticDistance);
+          if (
+            !Number.isFinite(this.lastOrbitScaleT) ||
+            Math.abs(scaleSystem.scaleT - this.lastOrbitScaleT) > 0.002 ||
+            scaleSystem.mode !== this.lastOrbitMode
+          ) {
+            for (const oh of this.handles) {
+              if (oh.orbitLine) this.rebuildSpecialOrbitLine(oh, scaleSystem);
+            }
+            this.lastOrbitScaleT = scaleSystem.scaleT;
+            this.lastOrbitMode = scaleSystem.mode;
+          }
           h.orbitLine.position.set(-originWorldPos.x, -originWorldPos.y, -originWorldPos.z);
-          h.orbitLine.scale.setScalar(orbitScale);
+          h.orbitLine.scale.setScalar(1);
         }
       }
     }
